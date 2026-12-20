@@ -28,6 +28,146 @@ function pdf(content, opts = {}) {
   return file('doc.pdf', [bytes], 'application/pdf');
 }
 
+// A minimal zip container: raw-deflate entries by default, `store` for
+// stored ones. Built here rather than downloaded so the reader is tested
+// against exactly what the spec says, with no fixture files.
+function zip(entries) {
+  const chunks = [];
+  const central = [];
+  let offset = 0;
+  for (const e of entries) {
+    const name = Buffer.from(e.name);
+    const data = e.store ? e.data : zlib.deflateRawSync(e.data);
+    const stored = e.store ? e.data.length : data.length;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(e.store ? 0 : 8, 8);
+    local.writeUInt32LE(0, 14); // crc — the reader does not check it
+    local.writeUInt32LE(stored, 18);
+    local.writeUInt32LE(e.data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    chunks.push(local, name, data);
+    const cen = Buffer.alloc(46);
+    cen.writeUInt32LE(0x02014b50, 0);
+    cen.writeUInt16LE(20, 4);
+    cen.writeUInt16LE(20, 6);
+    cen.writeUInt16LE(e.store ? 0 : 8, 10);
+    cen.writeUInt32LE(0, 16);
+    cen.writeUInt32LE(stored, 20);
+    cen.writeUInt32LE(e.data.length, 24);
+    cen.writeUInt16LE(name.length, 28);
+    cen.writeUInt32LE(offset, 42);
+    central.push(cen, name);
+    offset += 30 + name.length + stored;
+  }
+  const cd = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...chunks, cd, eocd]);
+}
+
+const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const PPTX_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
+function office(name, parts, type) {
+  return file(name, [zip(parts)], type);
+}
+
+const docx = (documentXml, opts = {}) => office(`doc.${opts.ext || 'docx'}`, [
+  { name: '[Content_Types].xml', data: Buffer.from('<?xml version="1.0"?><Types/>') },
+  { name: 'word/document.xml', data: Buffer.from(documentXml), store: opts.store },
+], DOCX_TYPE);
+
+const xlsx = (sharedStringsXml, sheetXml, opts = {}) => office('book.xlsx', [
+  { name: 'xl/workbook.xml', data: Buffer.from('<?xml?><workbook/>') },
+  { name: 'xl/sharedStrings.xml', data: Buffer.from(sharedStringsXml || '<?xml?><sst/>'), store: opts.store },
+  { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(sheetXml || '<?xml?><worksheet/>') },
+], XLSX_TYPE);
+
+const pptx = (slideXml) => office('deck.pptx', [
+  { name: 'ppt/presentation.xml', data: Buffer.from('<?xml?><presentation/>') },
+  { name: 'ppt/slides/slide1.xml', data: Buffer.from(slideXml) },
+], PPTX_TYPE);
+
+test('office documents are scanned: docx text parts', async () => {
+  const scan = await SR.scanFiles([docx(
+    '<w:body><w:p><w:r><w:t>PAN ABCDE1234F</w:t></w:r>' +
+    '<w:r><w:t>account 123456789012</w:t></w:r></w:p></w:body>'
+  )]);
+  assert.equal(scan.classes.pan, 1);
+  assert.equal(scan.classes.bank, 1);
+  assert.equal(scan.kinds['doc.docx'], 'docx');
+  assert.ok(scan.scannedBytes > 0);
+  assert.equal(scan.unscannedFiles, 0);
+});
+
+test('xlsx: shared strings and sheet values', async () => {
+  const scan = await SR.scanFiles([xlsx(
+    '<sst><si><t>call 9876543210</t></si></sst>',
+    '<worksheet><row><v>123456789012</v></row></worksheet>'
+  )]);
+  assert.equal(scan.classes.mobile, 1);
+  assert.equal(scan.classes.bank, 1);
+});
+
+test('pptx: slide text', async () => {
+  const scan = await SR.scanFiles([pptx('<p:sp><a:t>pay rajesh@okhdfcbank</a:t></p:sp>')]);
+  assert.equal(scan.classes.upi, 1);
+});
+
+test('stored (uncompressed) parts are read too', async () => {
+  const scan = await SR.scanFiles([docx('<w:p><w:t>account 123456789012</w:t></w:p>', { store: true })]);
+  assert.equal(scan.classes.bank, 1);
+});
+
+test('adjacent cells never fuse into a number that was never there', async () => {
+  // Three cells that concatenate into a PAN; spaced out (as the reader
+  // joins them) no PAN shape exists, because PANs are never written with
+  // spaces. Fusing text nodes would report a PAN the document never held.
+  const scan = await SR.scanFiles([docx('<w:p><w:t>ABCDE</w:t><w:t>1234</w:t><w:t>F</w:t></w:p>')]);
+  assert.equal(scan.total, 0, 'space-joined, not concatenated');
+});
+
+test('xml entities are decoded before scanning', async () => {
+  const scan = await SR.scanFiles([docx('<w:p><w:t>&#65;BCDE1234F</w:t></w:p>')]);
+  assert.equal(scan.classes.pan, 1, '&#65; -> A');
+});
+
+test('macro-enabled variants are the same container', async () => {
+  const scan = await SR.scanFiles([docx('<w:p><w:t>account 123456789012</w:t></w:p>', { ext: 'docm' })]);
+  assert.equal(scan.classes.bank, 1);
+  assert.equal(scan.kinds['doc.docm'], 'docx');
+});
+
+test('a docx that is not a zip is reported unscanned', async () => {
+  const junk = file('doc.docx', [Buffer.from('this is not a zip file at all........')], DOCX_TYPE);
+  const scan = await SR.scanFiles([junk]);
+  assert.equal(scan.total, 0);
+  assert.equal(scan.scannedBytes, 0);
+  assert.equal(scan.unscannedFiles, 1);
+  assert.equal(scan.kinds['doc.docx'], 'docx');
+});
+
+test('legacy binary office formats stay size-only', async () => {
+  const legacy = file('old.doc', [Buffer.from('binary .doc contents')]);
+  const scan = await SR.scanFiles([legacy]);
+  assert.equal(scan.scannedBytes, 0);
+  assert.equal(scan.unscannedFiles, 0, 'never promised as scannable, so not counted as a miss');
+  assert.equal(scan.kinds['old.doc'], 'unscanned');
+});
+
+test('office files past the cap are size-only', async () => {
+  const big = docx('<w:p><w:t>account 123456789012</w:t></w:p>');
+  const scan = await SR.scanFiles([big], { limitBytes: 10 });
+  assert.equal(scan.total, 0);
+  assert.equal(scan.unscannedFiles, 1);
+});
+
 test('text uploads are scanned like pastes', async () => {
   const csv = file('clients.csv', ['name,id\nPriya,ABCDE1234F\nsupport@example.com\n']);
   const scan = await SR.scanFiles([csv]);

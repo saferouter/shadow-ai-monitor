@@ -115,15 +115,18 @@
     try {
       chrome.runtime.sendMessage({
         type: 'sam:event',
-        event: SR.buildEvent({
-          site: host,
-          app: app.name,
-          type: 'exception-request',
-          action: ctx.action,
-          classes: ctx.classes,
-          bytes: ctx.bytes,
-          relatedEventId: ctx.eventId,
-        }),
+        event: SR.buildEvent(Object.assign(
+          {
+            site: host,
+            app: app.name,
+            type: 'exception-request',
+            action: ctx.action,
+            classes: ctx.classes,
+            bytes: ctx.bytes,
+            relatedEventId: ctx.eventId,
+          },
+          policy.subject ? { subject: policy.subject } : {}
+        )),
       });
     } catch (e) { return; /* extension context invalidated */ }
     link.remove();
@@ -137,6 +140,9 @@
     try {
       const event = SR.buildEvent(Object.assign(
         { site: host, app: app.name, type, action, classes, bytes },
+        // The administrator-set identity rides on every event (composePolicy
+        // guarantees it can only come from managed/remote policy).
+        policy.subject ? { subject: policy.subject } : {},
         extra || {}
       ));
       chrome.runtime.sendMessage({ type: 'sam:event', event });

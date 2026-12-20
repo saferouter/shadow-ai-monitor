@@ -1,0 +1,165 @@
+// End-to-end tests: the REAL extension (manifest, service worker, content
+// script, reporter) against a mock chat page and a local event stub.
+//
+// These are the tests the code review asked for — they exercise the
+// site-specific behaviour that unit tests cannot: actual content-script
+// injection, a real DOM, the real message pipe to the service worker, and
+// a real HTTPS POST leaving the browser. The mock page is served for a
+// registry host via route fulfillment, so the extension believes it is on
+// chatgpt.com while nothing leaves the machine.
+//
+// Run: npm run test:e2e   (needs a Playwright Chromium; see the CI job)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import zlib from 'node:zlib';
+import { chromium } from 'playwright';
+
+import {
+  MOCK_PAGE, configurePolicy, flush, launchWithExtension, makeCert,
+  pollFor, startStub, tmpdir,
+} from './helpers.mjs';
+
+const cert = makeCert(tmpdir('sam-e2e-cert-'));
+
+// One browser per test (fresh profile = clean storage), stub per test.
+async function start(t, overrides) {
+  const stub = await startStub(cert);
+  const profile = tmpdir('sam-e2e-profile-');
+  const { context, worker } = await launchWithExtension({ chromium, profileDir: profile });
+  t.after(async () => {
+    await context.close();
+    await stub.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  await configurePolicy(worker, {
+    governance: { endpoint: stub.url, token: 'e2e-token' },
+    ...overrides,
+  });
+  const page = await context.newPage();
+  await page.route('https://chatgpt.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: MOCK_PAGE }));
+  await page.goto('https://chatgpt.com/', { waitUntil: 'load' });
+  return { stub, worker, page };
+}
+
+// Dispatch a paste with text into the composer, from inside the page. A
+// synthetic event is untrusted, so the browser performs no clipboard
+// insertion of its own — the only paste handling on the page is the
+// extension's, which is exactly what we are testing.
+async function pasteText(page, text) {
+  return page.evaluate((content) => {
+    const target = document.getElementById('composer');
+    const dt = new DataTransfer();
+    dt.setData('text/plain', content);
+    return target.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
+    );
+  }, text);
+}
+
+const allEvents = (stub) => stub.batches.flatMap((b) => b.events);
+
+async function flushAndAwait(stub, worker, predicate) {
+  await new Promise((r) => setTimeout(r, 250)); // the sam:event message lands
+  await flush(worker);
+  const found = await pollFor(() => allEvents(stub).find(predicate));
+  assert.ok(found, 'the event reached the stub endpoint');
+  return found;
+}
+
+test('a paste is scanned, warned about and reported', async (t) => {
+  const { stub, worker, page } = await start(t, {});
+  const notPrevented = await pasteText(page, 'PAN ABCDE1234F, call 9876543210');
+  assert.equal(notPrevented, true, 'warn policy lets the submission through');
+  // The warn toast appears after the toast-gate roundtrip (blocks show
+  // synchronously; warns are gated one-per-tab). The host is a zero-size
+  // div — its content lives in a closed shadow root — so "attached", not
+  // "visible", is the observable state.
+  await page.waitForSelector('#sam-toast', { state: 'attached', timeout: 5000 });
+
+  const event = await flushAndAwait(stub, worker, (e) => e.type === 'paste');
+  assert.equal(event.action, 'warned');
+  assert.equal(event.schemaVersion, 1);
+  assert.equal(event.site, 'chatgpt.com');
+  assert.equal(event.classes.pan, 1);
+  assert.equal(event.classes.mobile, 1);
+  assert.equal(event.totalIdentifiers, 2);
+  assert.ok(typeof event.deviceId === 'string' && event.deviceId.length > 8, 'device id attached by the worker');
+  assert.ok(event.eventId, 'the event has an id');
+  assert.match(event.agentVersion, /^\d+\.\d+\.\d+$/);
+  assert.equal('scannedBytes' in event, false, 'pastes carry no scan metrics');
+});
+
+test('a per-class block prevents the paste', async (t) => {
+  const { stub, worker, page } = await start(t, { perClass: { pan: 'block' } });
+  const notPrevented = await pasteText(page, 'PAN ABCDE1234F, harmless text');
+  assert.equal(notPrevented, false, 'the submission is prevented');
+  assert.ok(await page.evaluate(() => Boolean(document.getElementById('sam-toast'))),
+    'a block always shows its toast');
+
+  const event = await flushAndAwait(stub, worker, (e) => e.type === 'paste');
+  assert.equal(event.action, 'blocked');
+  assert.equal(event.classes.pan, 1);
+});
+
+test('a blocking file input is cleared and the change handler stopped', async (t) => {
+  const { stub, worker, page } = await start(t, { uploadAction: 'block' });
+  await page.setInputFiles('#attachment', {
+    name: 'clients.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('name,id\nPriya,ABCDE1234F\n'),
+  });
+
+  // The input is cleared synchronously for a block decision; the event
+  // arrives enriched by the on-device scan.
+  const cleared = await pollFor(async () =>
+    (await page.evaluate(() => document.getElementById('attachment').value)) === ''
+      ? true : undefined);
+  assert.equal(cleared, true, 'the selection is cleared');
+
+  const event = await flushAndAwait(stub, worker, (e) => e.type === 'upload');
+  assert.equal(event.action, 'blocked');
+  assert.equal(event.classes.pan, 1, 'the CSV was scanned on-device');
+  assert.ok(event.scannedBytes > 0, 'scan coverage is reported');
+  assert.equal(event.unscannedFiles, 0);
+});
+
+test('an office document is unpacked and scanned in the real browser', async (t) => {
+  const { stub, worker, page } = await start(t, {});
+  // Build the same minimal DOCX the unit tests use: a zip with one deflate
+  // part carrying document text.
+  const xml = '<w:p><w:r><w:t>PAN ABCDE1234F</w:t></w:r></w:p>';
+  const name = Buffer.from('word/document.xml');
+  const data = zlib.deflateRawSync(Buffer.from(xml));
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(8, 8);
+  local.writeUInt32LE(data.length, 18);
+  local.writeUInt32LE(xml.length, 22);
+  local.writeUInt16LE(name.length, 26);
+  const cen = Buffer.alloc(46);
+  cen.writeUInt32LE(0x02014b50, 0);
+  cen.writeUInt16LE(8, 10);
+  cen.writeUInt32LE(data.length, 20);
+  cen.writeUInt32LE(xml.length, 24);
+  cen.writeUInt16LE(name.length, 28);
+  cen.writeUInt32LE(0, 42);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(46 + name.length, 12);
+  eocd.writeUInt32LE(30 + name.length + data.length, 16);
+  const docx = Buffer.concat([local, name, data, cen, name, eocd]);
+
+  await page.setInputFiles('#attachment', {
+    name: 'kyc.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: docx,
+  });
+
+  const event = await flushAndAwait(stub, worker, (e) => e.type === 'upload');
+  assert.equal(event.action, 'warned');
+  assert.equal(event.classes.pan, 1, 'the identifier inside the DOCX was found');
+  assert.ok(event.scannedBytes > 0, 'the office text was really scanned');
+});

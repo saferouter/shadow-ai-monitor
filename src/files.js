@@ -8,11 +8,12 @@
  *
  * Limits: at most SR.SCAN_LIMIT bytes per submission are scanned (larger
  * text files are scanned up to the cap; larger PDFs are size-only), and
- * PDF decompression is capped to bound zip bombs. Extraction is
- * best-effort: image-only or encrypted PDFs yield no text and fall back to
- * size-only reporting — `unscannedFiles` on the aggregate makes that
- * visible instead of silent. Office documents (DOCX/XLSX), images,
- * archives and UTF-16 text stay size-only.
+ * decompression is capped to bound zip bombs — both for PDF streams and
+ * for Office Open XML parts. Extraction is best-effort: image-only or
+ * encrypted PDFs and containers with no readable text yield nothing and
+ * fall back to size-only reporting — `unscannedFiles` on the aggregate
+ * makes that visible instead of silent. Images, archives, legacy binary
+ * office formats (.doc/.xls/.ppt) and UTF-16 text stay size-only.
  */
 (function () {
   'use strict';
@@ -35,10 +36,23 @@
 
   function kindOf(file) {
     const type = String(file.type || '');
-    if (type === 'application/pdf' || extensionOf(file.name) === 'pdf') return 'pdf';
+    const ext = extensionOf(file.name);
+    if (type === 'application/pdf' || ext === 'pdf') return 'pdf';
+    if (
+      type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      ext === 'docx' || ext === 'docm'
+    ) return 'docx';
+    if (
+      type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+      ext === 'xlsx' || ext === 'xlsm'
+    ) return 'xlsx';
+    if (
+      type === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+      ext === 'pptx' || ext === 'pptm'
+    ) return 'pptx';
     if (type.startsWith('text/')) return 'text';
-    if (TEXT_EXTENSIONS.has(extensionOf(file.name))) return 'text';
-    return null; // images, archives, office docs, unknown: size-only
+    if (TEXT_EXTENSIONS.has(ext)) return 'text';
+    return null; // images, archives, legacy binary office formats, unknown: size-only
   }
 
   // Heuristic binary check: near-random bytes decode to control characters.
@@ -54,6 +68,10 @@
 
   function latin1(bytes) {
     return new TextDecoder('latin1').decode(bytes);
+  }
+
+  function utf8(bytes) {
+    return new TextDecoder('utf-8').decode(bytes);
   }
 
   // Decompress one zlib (RFC 1950) stream — PDF FlateDecode. Rejects past
@@ -74,6 +92,26 @@
     let at = 0;
     for (const part of parts) { out.set(part, at); at += part.length; }
     return latin1(out);
+  }
+
+  // Decompress one raw DEFLATE stream — the zip container format (Office
+  // Open XML parts) has no zlib wrapper. Parts are UTF-8 by spec.
+  async function inflateRaw(bytes, cap) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('no DecompressionStream');
+    const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+    const parts = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > cap) throw new Error('decompressed stream too large');
+      parts.push(value);
+    }
+    const out = new Uint8Array(size);
+    let at = 0;
+    for (const part of parts) { out.set(part, at); at += part.length; }
+    return utf8(out);
   }
 
   // Best-effort PDF text: decompress FlateDecode streams, pull the literal
@@ -158,6 +196,110 @@
     });
   }
 
+  // ---- Office Open XML (DOCX / XLSX / PPTX) ------------------------------
+  //
+  // These are zip containers. A minimal reader walks the central directory,
+  // inflates the parts that carry document text, and pulls the text nodes
+  // out of the XML. Not an OOXML parser — enough to find identifiers in
+  // the files people actually upload.
+
+  // The parts that carry human-readable document text, per format.
+  const OFFICE_TEXT_PARTS = [
+    /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml$/,
+    /^xl\/(?:sharedStrings\.xml|worksheets\/sheet\d+\.xml)$/,
+    /^ppt\/(?:slides|notesSlides)\/(?:slide|notesSlide)\d+\.xml$/,
+  ];
+
+  function isOfficeTextPart(name) {
+    return OFFICE_TEXT_PARTS.some((re) => re.test(name));
+  }
+
+  // Decode the entities XML requires; numeric references included, since
+  // some generators escape everything.
+  function decodeXmlEntities(s) {
+    return s.replace(/&(?:#x([0-9A-Fa-f]+)|#(\d+)|amp|lt|gt|quot|apos);/g, (all, hex, dec) => {
+      if (hex) return String.fromCodePoint(parseInt(hex, 16));
+      if (dec) return String.fromCodePoint(parseInt(dec, 10));
+      return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[all.slice(1)];
+    });
+  }
+
+  // Pull the text out of an OOXML part. Word keeps prose in <w:t>, sheets
+  // put cell values in <v> (and inline strings in <t>), slides use <a:t>.
+  // Nodes are joined with a space, never concatenated: adjacent cells like
+  // <v>98765</v><v>43210</v> must not fuse into a number that was never
+  // in the document.
+  function xmlText(xml) {
+    const parts = [];
+    const re = /<(?:\w+:)?(?:t|v)(?:\s[^>]*)?>([^<]*)<\/(?:\w+:)?(?:t|v)>/g;
+    let m;
+    while ((m = re.exec(xml)) !== null) {
+      const value = decodeXmlEntities(m[1]);
+      if (value) parts.push(value);
+    }
+    return parts.join(' ');
+  }
+
+  // Walk a zip's central directory and return the text parts.
+  //   { name, text } for every part matching isOfficeTextPart, inflated
+  // under the stream cap (zip bombs) with a total cap across parts.
+  async function zipTextParts(bytes, caps) {
+    if (bytes.length < 22) throw new Error('not a zip');
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    // End-of-central-directory: scan back past a possible trailing comment.
+    let eocd = -1;
+    const floor = Math.max(0, bytes.length - 22 - 65535);
+    for (let i = bytes.length - 22; i >= floor; i--) {
+      if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error('not a zip');
+    const count = view.getUint16(eocd + 10, true);
+    let ptr = view.getUint32(eocd + 16, true);
+    const parts = [];
+    let total = 0;
+    for (let n = 0; n < count && ptr + 46 <= bytes.length; n++) {
+      if (view.getUint32(ptr, true) !== 0x02014b50) break;
+      const method = view.getUint16(ptr + 10, true);
+      const compSize = view.getUint32(ptr + 20, true);
+      const nameLen = view.getUint16(ptr + 28, true);
+      const extraLen = view.getUint16(ptr + 30, true);
+      const commentLen = view.getUint16(ptr + 32, true);
+      const localOff = view.getUint32(ptr + 42, true);
+      const name = latin1(bytes.subarray(ptr + 46, ptr + 46 + nameLen));
+      ptr += 46 + nameLen + extraLen + commentLen;
+      if (!isOfficeTextPart(name)) continue;
+      // Local header: its name/extra lengths can differ from the central
+      // entry's, so the data offset must come from the local record.
+      if (localOff + 30 > bytes.length || view.getUint32(localOff, true) !== 0x04034b50) continue;
+      const dataAt = localOff + 30 + view.getUint16(localOff + 26, true) + view.getUint16(localOff + 28, true);
+      const raw = bytes.subarray(dataAt, dataAt + compSize);
+      if (raw.length < compSize) continue;
+      let text = null;
+      if (method === 0) {
+        text = utf8(raw); // stored
+      } else if (method === 8) {
+        try { text = await inflateRaw(raw, caps.stream); } catch (e) { continue; }
+      }
+      if (text === null) continue;
+      // OOXML parts are UTF-8 by spec; inflated bytes are decoded as UTF-8
+      // by inflateRaw's final step as well.
+      total += text.length;
+      if (total > caps.total) throw new Error('decompressed document too large');
+      parts.push(text);
+    }
+    return parts;
+  }
+
+  // Best-effort office text: concatenate the extracted text nodes of the
+  // document parts. (Scanning the raw XML instead "works" for plain
+  // identifiers — `<` and `>` bound the matches — but skips anything
+  // entity-encoded and invites attribute-value false matches, so the
+  // text-node pass is not optional.)
+  async function officeText(buffer, caps) {
+    const parts = await zipTextParts(new Uint8Array(buffer), caps);
+    return parts.map(xmlText).join('\n');
+  }
+
   async function scanOne(file, limitBytes) {
     const kind = kindOf(file);
     const result = { kind, scannedBytes: 0, unscanned: false, counts: {}, total: 0, strongCounts: {}, strongTotal: 0 };
@@ -171,6 +313,27 @@
           // Image-only, scanned or encrypted PDF: no text was extracted, so
           // nothing was scanned — claiming the file's bytes here would
           // overstate coverage on the dashboard.
+          result.unscanned = true;
+          return result;
+        }
+        result.scannedBytes = file.size;
+        const found = SR.countMatches(text);
+        result.counts = found.counts;
+        result.total = found.total;
+        result.strongCounts = found.strongCounts;
+        result.strongTotal = found.strongTotal;
+        return result;
+      }
+      if (kind === 'docx' || kind === 'xlsx' || kind === 'pptx') {
+        // Office Open XML: the document's text parts are inflated and
+        // scanned like any other text. Legacy .doc/.xls/.ppt (binary, not
+        // zip) never reach this branch — they stay size-only.
+        if (file.size > limitBytes) { result.unscanned = true; return result; }
+        const buffer = await file.arrayBuffer();
+        const text = await officeText(buffer, { stream: 8 * 1024 * 1024, total: 16 * 1024 * 1024 });
+        if (!text) {
+          // A valid container with no readable text parts (or one whose
+          // parts would not inflate) — report it, don't claim it.
           result.unscanned = true;
           return result;
         }

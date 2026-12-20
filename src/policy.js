@@ -9,7 +9,7 @@
 (function () {
   'use strict';
   const SR = (globalThis.SR = globalThis.SR || {});
-  SR.VERSION = '0.4.0';
+  SR.VERSION = '0.5.0';
 
   SR.ACTIONS = Object.freeze(['allow', 'audit', 'warn', 'block']);
   const RANK = Object.freeze({ allow: 0, audit: 1, warn: 2, block: 3 });
@@ -55,6 +55,20 @@
   const strictest = (a, b) => (RANK[a] >= RANK[b] ? a : b);
   const nonEmpty = (o) => Boolean(o) && typeof o === 'object' && Object.keys(o).length > 0;
 
+  // Identity (a monitored person's name/email on the event stream) is
+  // administrative-only: managed policy wins over a remote document, and a
+  // local override can never set it — the monitored user must not be able
+  // to relabel their own events, and local-only mode must not leak an
+  // identity at all.
+  function subjectFrom(source) {
+    const s = source && source.subject;
+    if (!s || typeof s !== 'object') return null;
+    const user = String(s.user || '').slice(0, 200);
+    const email = String(s.email || '').slice(0, 254);
+    if (!user && !email) return null;
+    return { user, email };
+  }
+
   // Compose the effective policy from its raw sources:
   // `{ local, managed, remote }`.
   //
@@ -74,8 +88,21 @@
     const local = s.local || {};
     const managed = nonEmpty(s.managed) ? s.managed : null;
     const remote = nonEmpty(s.remote) ? s.remote : null;
-    if (!managed && !remote) return SR.mergePolicy(SR.defaultPolicy(), local);
+    let composed;
+    if (!managed && !remote) {
+      composed = SR.mergePolicy(SR.defaultPolicy(), local);
+    } else {
+      composed = composeAdmin(local, managed, remote);
+    }
+    // Identity is resolved after every merge: only administrative sources
+    // may set it, and whatever a merge dragged in from `local` is dropped.
+    const subject = subjectFrom(managed) || subjectFrom(remote);
+    delete composed.subject;
+    if (subject) composed.subject = subject;
+    return composed;
+  };
 
+  function composeAdmin(local, managed, remote) {
     let admin = managed ? SR.mergePolicy(SR.defaultPolicy(), managed) : SR.defaultPolicy();
     if (remote) {
       const over = SR.mergePolicy(admin, remote);

@@ -69,3 +69,25 @@ test('events carry strongIdentifiers when given, never otherwise', () => {
   });
   assert.equal(request.type, 'exception-request');
 });
+
+test('subject is carried only when an administrator set it, and is capped', () => {
+  const named = SR.buildEvent({
+    site: 'x.com', type: 'paste', action: 'warned', classes: {}, bytes: 0,
+    subject: { user: 'priya', email: 'priya@corp.example' },
+  });
+  assert.deepEqual(named.subject, { user: 'priya', email: 'priya@corp.example' });
+  const capped = SR.buildEvent({
+    site: 'x.com', type: 'paste', action: 'warned', classes: {}, bytes: 0,
+    subject: { user: 'u'.repeat(400), email: 'e'.repeat(400) },
+  });
+  assert.equal(capped.subject.user.length, 200);
+  assert.equal(capped.subject.email.length, 254);
+  // an empty or garbage subject must not put an empty object on the stream
+  const empty = SR.buildEvent({
+    site: 'x.com', type: 'paste', action: 'warned', classes: {}, bytes: 0,
+    subject: { user: '', email: '' },
+  });
+  assert.equal('subject' in empty, false);
+  const none = SR.buildEvent({ site: 'x.com', type: 'paste', action: 'warned', classes: {}, bytes: 0 });
+  assert.equal('subject' in none, false);
+});

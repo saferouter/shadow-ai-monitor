@@ -198,3 +198,24 @@ test('local-only mode offers no escape hatch', async () => {
   await settle();
   assert.ok(!page.created.some((el) => el.tagName === 'A'), 'nothing would be sent, so no link');
 });
+
+test('the administrator-set identity rides on events', async () => {
+  const policy = Object.assign(SR.defaultPolicy(), {
+    subject: { user: 'priya', email: 'priya@corp.example' },
+  });
+  const page = makePage(policy);
+  await settle();
+  page.fire('paste', pasteEvent({ getData: () => 'reach me at 9876543210' }));
+  await settle();
+  const named = page.sent.find((ev) => ev.type === 'paste');
+  // field-wise: the event was built inside the sandbox realm
+  assert.equal(named.subject.user, 'priya');
+  assert.equal(named.subject.email, 'priya@corp.example');
+
+  const plain = makePage(SR.defaultPolicy());
+  await settle();
+  plain.fire('paste', pasteEvent({ getData: () => 'reach me at 9876543210' }));
+  await settle();
+  const unnamed = plain.sent.find((ev) => ev.type === 'paste');
+  assert.equal('subject' in unnamed, false, 'no identity without an administrator');
+});

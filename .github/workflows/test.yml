@@ -23,3 +23,15 @@ jobs:
         run: |
           curl -fsSL https://raw.githubusercontent.com/saferouter/indian-pii-recognizers/60ac76ad2363e9ee15f8fc14339b057bde6ecdc1/js/indian-pii.js -o /tmp/indian-pii.js
           diff -u /tmp/indian-pii.js src/pii-classes.js
+
+  e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Install Playwright Chromium (with system deps)
+        run: npx playwright install --with-deps chromium
+      - name: End-to-end suite (real extension in Chromium)
+        run: npm run test:e2e

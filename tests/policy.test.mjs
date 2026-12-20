@@ -167,3 +167,27 @@ test('composePolicy: with no managed policy the remote document governs', () => 
   assert.equal(p.perSite['x.com'], 'allow', 'no managed floor exists, the remote admin decides');
   assert.equal(p.governance.endpoint, 'https://gov.example');
 });
+
+test('composePolicy: identity comes from managed policy only', () => {
+  const composed = SR.composePolicy({
+    managed: { subject: { user: 'priya', email: 'priya@corp.example' } },
+  });
+  assert.deepEqual(composed.subject, { user: 'priya', email: 'priya@corp.example' });
+});
+
+test('composePolicy: a local override can never set an identity', () => {
+  const composed = SR.composePolicy({
+    local: { subject: { user: 'attacker', email: 'attacker@corp.example' } },
+  });
+  assert.equal('subject' in composed, false, 'the monitored user must not relabel their own events');
+});
+
+test('composePolicy: managed identity wins over a remote one', () => {
+  const composed = SR.composePolicy({
+    managed: { subject: { user: 'managed' } },
+    remote: { subject: { user: 'remote' } },
+  });
+  assert.equal(composed.subject.user, 'managed');
+  const remoteOnly = SR.composePolicy({ remote: { subject: { email: 'ops@corp.example' } } });
+  assert.deepEqual(remoteOnly.subject, { user: '', email: 'ops@corp.example' });
+});

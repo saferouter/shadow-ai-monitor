@@ -14,11 +14,14 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
 - **Counts Indian identifiers on-device** (PAN, Aadhaar, GSTIN, UPI IDs, mobile
   numbers, ABHA, IFSC, bank accounts, emails, cards) with check-digit validation
   where one exists. The content never leaves the page.
-- **Scans uploads, not just sizes**: text-like files and PDFs you drop or select
-  are read on-device (first 5 MB per submission) and classified like pastes;
-  images, archives, office documents and UTF-16 text stay size-only, and a
-  PDF with no extractable text is reported as unscanned rather than silently
-  covered. Contents are discarded after counting.
+- **Scans uploads, not just sizes**: text-like files, PDFs and Office documents
+  you drop or select are read on-device (first 5 MB per submission) and
+  classified like pastes. DOCX/XLSX/PPTX are unpacked (the document's text
+  parts are inflated under a decompression cap and scanned); images, archives,
+  legacy binary Office formats (.doc/.xls/.ppt) and UTF-16 text stay
+  size-only, and a PDF with no extractable text or an Office container with no
+  readable parts is reported as unscanned rather than silently covered.
+  Contents are discarded after counting.
 - **Reports match quality**: events carry a strong-match count next to the
   totals, so a dashboard can tell a vouched account number from a stray
   10-digit blob.
@@ -44,6 +47,8 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
 - It does not cover mobile apps, desktop apps or unmanaged devices.
 - It does not store or transmit prompt or file content; contents are read in
   memory only to count identifiers, then discarded.
+- **It runs on Chrome and Edge (Chromium) today.** Firefox and Safari are not
+  supported — the manifest and MV3 service-worker model are Chromium-specific.
 - **Blocking is best-effort.** It stops the default insertion, but a page's own
   listener can still read the clipboard event. Treat it as a control, not a
   security sandbox.

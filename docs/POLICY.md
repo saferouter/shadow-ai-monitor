@@ -81,6 +81,24 @@ The last good remote document is cached in `chrome.storage.local`, so a
 restarted service worker composes policy from it until the next fetch
 resolves, instead of falling back to local overrides alone.
 
+## Identity (`subject`)
+
+An administrator can stamp an identity onto every event so reports map to
+people or teams, not just device ids:
+
+```json
+{
+  "subject": { "user": "priya.sharma", "email": "priya@corp.example" }
+}
+```
+
+Accepted from **managed policy or the remote document only**. A local override
+setting `subject` is ignored — the monitored user must not be able to relabel
+their own events — and local-only mode never carries an identity. Values are
+truncated to 200 (user) and 254 (email) characters. Set it per-OU in Google
+Workspace or Intune so the value is correct for each user without any
+per-device work.
+
 **Tamper resistance requires managed policy.** Everything in
 `chrome.storage.local` — the options-page overrides, the cached remote
 document, the endpoint — is writable by the local user (and by any extension

@@ -230,3 +230,22 @@ test('the toast gate allows one toast per tab window', async () => {
   const frameless = await w.send({ type: 'sam:toast-gate' }, {});
   assert.equal(frameless.gated, false, 'no tab context (devtools, popup): show');
 });
+
+test('managed identity reaches content scripts; local overrides cannot forge it', async () => {
+  const w = makeWorker({
+    managed: { subject: { user: 'priya', email: 'priya@corp.example' } },
+  });
+  const resp = await w.send({ type: 'sam:policy-request' });
+  // field-wise: the policy object is built inside the worker's vm realm, so
+  // a deepStrictEqual against a host-realm literal rejects on prototype
+  assert.equal(resp.policy.subject.user, 'priya');
+  assert.equal(resp.policy.subject.email, 'priya@corp.example');
+
+  // the monitored user setting `subject` locally must not relabel events:
+  // identity is administrative-only
+  const w2 = makeWorker({
+    stored: { policyOverrides: { subject: { user: 'attacker', email: 'attacker@corp.example' } } },
+  });
+  const resp2 = await w2.send({ type: 'sam:policy-request' });
+  assert.equal('subject' in resp2.policy, false);
+});

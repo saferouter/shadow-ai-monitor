@@ -43,6 +43,14 @@
       ...(input.unscannedFiles === undefined ? {} : { unscannedFiles: Number(input.unscannedFiles) || 0 }),
       // Exception requests only: the eventId of the event being contested.
       ...(input.relatedEventId === undefined ? {} : { relatedEventId: String(input.relatedEventId || '') }),
+      // Only when an administrator set an identity (managed policy or the
+      // remote document): maps events to people or teams instead of just
+      // device ids. Never accepted from local overrides — see composePolicy.
+      ...(input.subject === undefined ? {} : (() => {
+        const user = String((input.subject && input.subject.user) || '').slice(0, 200);
+        const email = String((input.subject && input.subject.email) || '').slice(0, 254);
+        return user || email ? { subject: { user, email } } : {};
+      })()),
       deviceId: input.deviceId || null,
       agentVersion: SR.VERSION || '0.1.0',
     };
