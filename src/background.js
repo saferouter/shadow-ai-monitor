@@ -221,6 +221,7 @@ async function recordFlush(result) {
       reporterHealth: {
         lastFlushAt: new Date().toISOString(),
         lastFlushOk: !result.error,
+        paused: result.paused || '',
         lastError: result.error || '',
         queueDepth: reporter.size(),
         droppedTotal: reporter.droppedTotal(),
@@ -231,10 +232,11 @@ async function recordFlush(result) {
 }
 
 // A flush triggered by a person ("Send now") may cut through the retry
-// backoff; scheduled flushes wait it out.
+// backoff; scheduled flushes wait it out. A paused result is recorded even
+// though it is deferred — the popup must show why delivery is stopped.
 async function flushNow(force) {
   const result = await reporter.flush({ force });
-  if (!result.deferred) await recordFlush(result);
+  if (!result.deferred || result.paused) await recordFlush(result);
 }
 
 chrome.runtime.onInstalled.addListener(() => { ready(); });

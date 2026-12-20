@@ -108,6 +108,102 @@ test('Retry-After is honoured', async () => {
   assert.equal(calls, 2, 'forced flush still goes out');
 });
 
+test('Retry-After as an HTTP-date is honoured too', async () => {
+  let calls = 0;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    baseDelayMs: 0,
+    fetchImpl: async () => {
+      calls += 1;
+      const inTwoHours = new Date(Date.now() + 2 * 60 * 60 * 1000).toUTCString();
+      return { ok: false, status: 429, headers: { get: (h) => (h === 'retry-after' ? inTwoHours : null) } };
+    },
+  });
+  r.enqueue(event(1));
+  await r.flush();
+  const second = await r.flush();
+  // With baseDelayMs 0, deferral here can only come from the parsed date
+  // (2 h, clamped to the 1 h cap) — an unparsed Retry-After would have
+  // contributed 0 and the flush would have gone out.
+  assert.equal(second.deferred, true, 'deferred for the server-requested date');
+  assert.equal(calls, 1);
+});
+
+test('a payload rejection still drops, but auth failures pause instead', async () => {
+  let status = 400;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    maxBatch: 2,
+    baseDelayMs: 0,
+    fetchImpl: async () => ({ ok: status < 400, status }),
+  });
+  for (let i = 1; i <= 2; i++) r.enqueue(event(i));
+  const dropped = await r.flush();
+  assert.equal(dropped.dropped, 2, '400 judges the payload: dropped');
+  assert.equal(r.paused(), null);
+
+  status = 401;
+  r.enqueue(event(3));
+  const paused = await r.flush();
+  assert.equal(paused.paused, 'auth', '401 judges the configuration');
+  assert.equal(r.size(), 1, 'the batch is kept, not destroyed');
+  assert.match(paused.error, /check the bearer token/);
+
+  // Scheduled flushes wait out the pause hour; a forced flush retries now.
+  const waiting = await r.flush();
+  assert.equal(waiting.paused, 'auth');
+  assert.equal(r.size(), 1);
+  status = 200;
+  await r.flush({ force: true });
+  assert.equal(r.size(), 0, 'recovery delivers the retained batch');
+  assert.equal(r.paused(), null, 'a success clears the pause');
+});
+
+test('403 pauses with the auth message; 404 pauses with the config message', async () => {
+  let status = 403;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    baseDelayMs: 0,
+    fetchImpl: async () => ({ ok: false, status }),
+  });
+  r.enqueue(event(1));
+  const auth = await r.flush();
+  assert.equal(auth.paused, 'auth');
+  assert.match(auth.error, /authentication rejected/);
+
+  status = 404;
+  r.enqueue(event(2));
+  const config = await r.flush({ force: true });
+  assert.equal(config.paused, 'config', '404 means the endpoint moved, not that events are bad');
+  assert.match(config.error, /check the endpoint configuration/);
+  assert.equal(r.size(), 2, 'both batches are still queued');
+});
+
+test('a token reconfiguration resumes a paused reporter', async () => {
+  let status = 401;
+  const calls = [];
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    token: 'expired',
+    baseDelayMs: 0,
+    fetchImpl: async (url, opts) => {
+      calls.push(opts.headers.authorization);
+      return status === 401 ? { ok: false, status } : { ok: true, status: 200 };
+    },
+  });
+  r.enqueue(event(1));
+  await r.flush();
+  assert.equal(r.paused(), 'auth');
+  assert.equal(r.size(), 1, 'the batch survived the auth failure');
+
+  r.configure({ token: 'fresh' }); // rotation resolves the pause
+  status = 200;
+  const result = await r.flush({ force: true });
+  assert.equal(result.sent, 1, 'the retained batch is delivered under the new token');
+  assert.equal(calls.at(-1), 'Bearer fresh');
+  assert.equal(r.paused(), null);
+});
+
 test('a batch that never succeeds is dead-lettered after maxAttempts', async () => {
   let calls = 0;
   const r = SR.createReporter({

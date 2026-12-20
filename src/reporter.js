@@ -7,13 +7,20 @@
  * service-worker restarts, and the queue cap bounds growth.
  *
  * Failure handling:
- *   - Permanent rejections (any 4xx but 408/429) drop the batch. The
- *     collector has said it will never accept these events; keeping them
- *     would block every event queued behind them.
+ *   - Rejections that judged the *payload* (400, 413, 422 …) drop the
+ *     batch: the collector has seen these events and said it will never
+ *     accept them; keeping them would block every event queued behind.
+ *   - Rejections that judge the *configuration* (401, 403, 404) pause
+ *     reporting instead: a token rotation in progress or a moved endpoint
+ *     is not a reason to destroy compliance telemetry. The queue is kept,
+ *     the popup shows why delivery stopped, a forced flush (popup's
+ *     "Send now") retries immediately, and a scheduled retry self-heals
+ *     hourly so a transient auth hiccup recovers without a person.
  *   - Retryable failures (network errors, 408, 429, 5xx) keep the batch
- *     and back off exponentially, honouring Retry-After when present.
- *     After maxAttempts tries the batch is dead-lettered too, so one
- *     stuck batch can never block the queue forever.
+ *     and back off exponentially, honouring Retry-After when present
+ *     (seconds or an HTTP-date). After maxAttempts tries the batch is
+ *     dead-lettered too, so one stuck batch can never block the queue
+ *     forever.
  *   - While backing off, flush() defers — the alarm keeps firing every
  *     minute but no request is made. A forced flush (the popup's
  *     "Send now") cuts through the backoff.
@@ -34,8 +41,11 @@
   'use strict';
   const SR = (globalThis.SR = globalThis.SR || {});
 
-  // Statuses meaning "try again later"; every other 4xx is permanent.
+  // Statuses meaning "try again later"; other 4xx judge the payload.
   const RETRYABLE_STATUS = new Set([408, 429]);
+  // Statuses judging the *configuration*, not the events: pause, don't drop.
+  const PAUSE_STATUS = new Set([401, 403, 404]);
+  const PAUSE_RETRY_MS = 60 * 60000; // hourly self-heal attempt
 
   // A destination's identity is its origin: https://gov.example/events and
   // https://gov.example/other are one collector; a different origin is a
@@ -64,6 +74,7 @@
     let inFlight = false;
     let headAttempts = 0; // consecutive failures of the current head batch
     let nextAttemptAt = 0; // epoch ms; flush defers until then
+    let paused = null; // 'auth' | 'config' while a 401/403/404 is unresolved
     let dropped = 0; // events dead-lettered (never accepted, never resent)
     let droppedOverflow = 0; // events lost to the queue cap
 
@@ -112,7 +123,14 @@
           save();
         }
       }
-      if (typeof next.token === 'string') token = next.token;
+      if (typeof next.token === 'string' && next.token !== token) {
+        token = next.token;
+        // A new token is the resolution of a 401/403 pause (rotation);
+        // let the next flush try immediately.
+        paused = null;
+        headAttempts = 0;
+        nextAttemptAt = 0;
+      }
       return quarantine;
     }
 
@@ -162,14 +180,26 @@
       return { sent: 0, dropped: batch.length, error: why };
     }
 
-    // Retry-After is seconds (an HTTP-date is ignored; the backoff covers
-    // it), capped at an hour.
+    function pausedMessage() {
+      return paused === 'config'
+        ? 'reporting paused: governance endpoint not found (404) — check the endpoint configuration'
+        : 'reporting paused: authentication rejected — check the bearer token';
+    }
+
+    // Retry-After: seconds or an HTTP-date, capped at an hour.
     function retryAfterMs(res) {
-      const value = res && res.headers && typeof res.headers.get === 'function'
-        ? Number(res.headers.get('retry-after'))
-        : NaN;
-      if (Number.isNaN(value) || value <= 0) return 0;
-      return Math.min(value * 1000, 60 * 60000);
+      const raw = res && res.headers && typeof res.headers.get === 'function'
+        ? res.headers.get('retry-after')
+        : null;
+      if (raw == null) return 0;
+      const seconds = Number(raw);
+      if (!Number.isNaN(seconds)) {
+        if (seconds <= 0) return 0;
+        return Math.min(seconds * 1000, 60 * 60000);
+      }
+      const when = Date.parse(raw);
+      if (Number.isNaN(when)) return 0;
+      return Math.max(0, Math.min(when - Date.now(), 60 * 60000));
     }
 
     async function flush(opts) {
@@ -181,6 +211,9 @@
         return { sent: 0, deferred: true, offline: true };
       }
       if (!(opts && opts.force) && Date.now() < nextAttemptAt) {
+        if (paused) {
+          return { sent: 0, deferred: true, paused, error: pausedMessage() };
+        }
         return { sent: 0, deferred: true, error: 'backing off before the next retry' };
       }
       inFlight = true;
@@ -196,6 +229,16 @@
         });
         if (!res.ok) {
           const status = res.status;
+          if (PAUSE_STATUS.has(status)) {
+            // The collector judged the configuration, not the events: the
+            // queue is kept and reporting pauses. The hourly schedule
+            // self-heals a transient credential problem; a person (or a
+            // reconfiguration) can force it sooner.
+            paused = status === 404 ? 'config' : 'auth';
+            headAttempts = 0;
+            nextAttemptAt = Date.now() + PAUSE_RETRY_MS;
+            return { sent: 0, deferred: true, paused, error: pausedMessage() };
+          }
           if (status >= 400 && status < 500 && !RETRYABLE_STATUS.has(status)) {
             return dropBatch(
               batch,
@@ -214,6 +257,7 @@
         queue = queue.slice(batch.length);
         headAttempts = 0;
         nextAttemptAt = 0;
+        paused = null; // the destination accepts us again
         save();
         return { sent: batch.length };
       } catch (e) {
@@ -243,6 +287,7 @@
       size: () => queue.length,
       droppedTotal: () => dropped + droppedOverflow,
       droppedOverflow: () => droppedOverflow,
+      paused: () => paused,
     };
   };
 })();

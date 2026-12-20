@@ -83,9 +83,16 @@
           const flush = $('flush');
           if (reporterHealth && reporterHealth.lastFlushAt) {
             const when = new Date(reporterHealth.lastFlushAt);
-            flush.textContent = `${reporterHealth.lastFlushOk ? 'ok' : 'FAILED'} · ${when.toLocaleTimeString()}`;
-            flush.className = reporterHealth.lastFlushOk ? 'ok' : 'bad';
-            if (!reporterHealth.lastFlushOk && reporterHealth.lastError) flush.title = reporterHealth.lastError;
+            const paused = reporterHealth.paused;
+            flush.textContent = paused
+              ? `PAUSED · ${when.toLocaleTimeString()}`
+              : `${reporterHealth.lastFlushOk ? 'ok' : 'FAILED'} · ${when.toLocaleTimeString()}`;
+            flush.className = reporterHealth.lastFlushOk && !paused ? 'ok' : 'bad';
+            if (paused || (!reporterHealth.lastFlushOk && reporterHealth.lastError)) {
+              flush.title = paused
+                ? reporterHealth.lastError || 'Reporting paused — delivery is stopped, the queue is kept.'
+                : reporterHealth.lastError;
+            }
           } else {
             flush.textContent = governed ? 'not yet' : '—';
             flush.className = '';
