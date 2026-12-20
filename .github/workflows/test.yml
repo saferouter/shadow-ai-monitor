@@ -31,6 +31,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      - name: Install dependencies (including the playwright package)
+        run: npm ci
       - name: Install Playwright Chromium (with system deps)
         run: npx playwright install --with-deps chromium
       - name: End-to-end suite (real extension in Chromium)
