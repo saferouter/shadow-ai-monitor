@@ -12,6 +12,7 @@
     "128": "icons/icon128.png"
   },
   "permissions": ["storage", "alarms"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
   "storage": {
     "managed_schema": "managed-schema.json"
   },

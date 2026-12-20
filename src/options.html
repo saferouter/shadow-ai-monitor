@@ -50,6 +50,12 @@
     <label for="policyUrl">Remote policy URL</label>
     <input id="policyUrl" type="url" placeholder="https://governance.example.com/ai/policy.json">
     <div class="hint">Optional JSON policy merged over the local settings below (see <code>docs/POLICY.md</code>).</div>
+    <div class="hint" style="margin-top:10px">
+      Saving asks for <strong>site access</strong> to these two origins only. With it, reports
+      reach your collector regardless of its CORS configuration. Without it, delivery still
+      works against collectors that send permissive CORS headers (limited mode — the popup
+      shows which is in effect). Nothing is granted for any other site.
+    </div>
   </fieldset>
 
   <fieldset>
@@ -89,6 +95,7 @@
   <div class="actions">
     <button id="save" class="primary">Save</button>
     <button id="reset" class="ghost">Reset</button>
+    <button id="grant" class="ghost">Grant site access</button>
     <span id="status"></span>
   </div>
 </main>

@@ -26,7 +26,19 @@ test('manifest loads every module content.js needs', () => {
 test('the manifest runs the content script in all frames', () => {
   const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url)));
   assert.equal(manifest.content_scripts[0].all_frames, true, 'embedded iframed chats must be covered');
-  assert.equal(manifest.host_permissions, undefined, 'no host_permissions: no cross-origin fetches to registry sites');
+});
+
+test('the manifest declares optional — never standing — host permissions', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url)));
+  // Nothing is granted at install: the user grants per-origin access at
+  // options-save time. Host permissions gate the service worker's
+  // cross-origin fetches; CORS alone is only ever a fallback.
+  assert.equal(manifest.host_permissions, undefined, 'no standing host_permissions');
+  assert.deepEqual(
+    [...manifest.optional_host_permissions].sort(),
+    ['http://*/*', 'https://*/*'],
+    'optional_host_permissions must cover the configurable origins'
+  );
 });
 
 test('the loaded modules expose the content-script API', () => {

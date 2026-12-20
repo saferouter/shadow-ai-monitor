@@ -36,6 +36,9 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
   may act before the agent can stop them).
 - **Reports** a metadata event to any HTTPS endpoint you configure, with a
   bearer token. No governance endpoint configured = local-only mode.
+- **Never reports silently broken**: site access (optional host permissions
+  for the configured origins only), delivery mode, queue depth, dropped and
+  held-event counts are all visible in the popup. See "Site access" below.
 - **Stays out of the request path**: it does not rewrite prompts, replace
   identifiers or proxy AI traffic. It observes submissions and applies policy.
 
@@ -76,6 +79,26 @@ Click the extension → **Open settings**:
 
 With no governance system configured, the agent never silently allows: an
 `allow` policy degrades to `warn`.
+
+### Site access (host permissions)
+
+The manifest holds **no standing host permissions**. Saving the settings
+asks the browser for site access to **only the origins you configured**
+(endpoint + policy URL). Two delivery modes result, and the popup shows
+which is in effect:
+
+- **full** — access granted: the service worker's cross-origin requests
+  bypass CORS entirely, so any collector works, including ones behind
+  proxies that strip CORS headers.
+- **limited** — access declined: requests fall back to ordinary CORS.
+  A collector that sends permissive CORS headers (like the reference
+  collector) still works; one that does not will silently refuse, which is
+  exactly what the popup is there to tell you.
+
+The **Grant site access** button in settings works even when the
+organisation's managed policy locks the rest of the form — granting access
+to the admin-pushed destinations is a browser permission, not a policy
+change. Nothing is ever granted for any other site.
 
 Policy reference: [`docs/POLICY.md`](docs/POLICY.md). Event envelope:
 [`docs/EVENT-SCHEMA.md`](docs/EVENT-SCHEMA.md).

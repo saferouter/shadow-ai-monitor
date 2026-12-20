@@ -25,8 +25,9 @@ function makeWorker(opts = {}) {
     createdAlarms: [],
     fetches: [],
     sets: [],
+    grantedSet: new Set(opts.grantedOrigins || []),
   };
-  const listeners = { message: [], alarm: [], installed: [], startup: [], changed: [] };
+  const listeners = { message: [], alarm: [], installed: [], startup: [], changed: [], permissionsRemoved: [] };
   let uuids = 0;
   const sandbox = {
     console,
@@ -76,6 +77,16 @@ function makeWorker(opts = {}) {
         onInstalled: { addListener: (f) => listeners.installed.push(f) },
         onStartup: { addListener: (f) => listeners.startup.push(f) },
         onMessage: { addListener: (f) => listeners.message.push(f) },
+      },
+      permissions: {
+        contains: async ({ origins }) => {
+          await tick();
+          for (const o of origins) {
+            if (!state.grantedSet.has(o)) return false;
+          }
+          return true;
+        },
+        onRemoved: { addListener: (f) => listeners.permissionsRemoved.push(f) },
       },
     },
   };
@@ -331,4 +342,40 @@ test('a worker restart adopts the current queue without re-quarantining', async 
   await w.settle();
   assert.equal(w.state.local['eventQueue:quarantined'], undefined, 'no quarantine on restart');
   assert.equal(w.state.local.eventQueue.length, 1, 'the queue is intact');
+});
+
+// --- delivery mode: optional host permissions -------------------------------
+
+test('delivery mode is full when the configured origins are granted', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events', policyUrl: 'https://gov.example/policy.json' } },
+    grantedOrigins: ['https://gov.example/*'],
+  });
+  await w.settle();
+  const dm = w.state.local.deliveryMode;
+  assert.equal(dm.mode, 'full');
+  assert.deepEqual([...dm.origins], ['https://gov.example/*'], 'one origin pattern for both URLs');
+});
+
+test('delivery mode is limited without the grant — never a silent failure', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events' } },
+  });
+  await w.settle();
+  const dm = w.state.local.deliveryMode;
+  assert.equal(dm.mode, 'limited', 'CORS fallback applies; the popup must say so');
+});
+
+test('revoking the permission downgrades the visible delivery mode', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events' } },
+    grantedOrigins: ['https://gov.example/*'],
+  });
+  await w.settle();
+  assert.equal(w.state.local.deliveryMode.mode, 'full');
+  w.state.grantedSet.delete('https://gov.example/*');
+  assert.equal(w.listeners.permissionsRemoved.length, 1, 'the revocation listener is registered');
+  await w.listeners.permissionsRemoved[0]();
+  await w.settle();
+  assert.equal(w.state.local.deliveryMode.mode, 'limited', 'the downgrade is recorded');
 });

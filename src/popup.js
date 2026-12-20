@@ -23,8 +23,8 @@
       // Quarantined events were queued for a previous reporting destination
       // and are held — never sent — until a person discards them here.
       chrome.storage.local.get(
-        ['eventQueue', 'reporterHealth', 'eventQueue:quarantined', 'quarantineStats'],
-        ({ eventQueue, reporterHealth, 'eventQueue:quarantined': quarantine, quarantineStats }) => {
+        ['eventQueue', 'reporterHealth', 'eventQueue:quarantined', 'quarantineStats', 'deliveryMode'],
+        ({ eventQueue, reporterHealth, 'eventQueue:quarantined': quarantine, quarantineStats, deliveryMode }) => {
           const depth = (eventQueue || []).length;
           if (governed) {
             $('queue').textContent = depth
@@ -59,6 +59,26 @@
           const discardedTotal = (quarantineStats && quarantineStats.discardedTotal) || 0;
           $('discardedRow').style.display = discardedTotal > 0 ? 'flex' : 'none';
           $('discarded').textContent = String(discardedTotal);
+
+          // Delivery mode: full = host permission granted for the collector
+          // (CORS-independent); limited = relying on the collector's CORS
+          // headers. Visible so a delivery problem is never a mystery.
+          const dm = (deliveryMode && deliveryMode.mode) || 'none';
+          if (governed && dm !== 'none') {
+            $('accessRow').style.display = 'flex';
+            const el = $('access');
+            if (dm === 'full') {
+              el.textContent = 'full';
+              el.className = 'ok';
+              el.title = 'Site access granted for the configured collector: delivery works regardless of its CORS configuration.';
+            } else {
+              el.textContent = 'limited';
+              el.className = 'bad';
+              el.title = 'No site access granted: delivery relies on the collector sending permissive CORS headers. Grant access in settings for full reliability.';
+            }
+          } else {
+            $('accessRow').style.display = 'none';
+          }
 
           const flush = $('flush');
           if (reporterHealth && reporterHealth.lastFlushAt) {

@@ -13,6 +13,50 @@
     return value;
   }
 
+  // Optional host permissions for exactly the configured origins. With
+  // them, the service worker's cross-origin fetches bypass CORS entirely
+  // (works against any collector, e.g. behind a corporate proxy). Without
+  // them, requests use ordinary CORS — the reference collector sends
+  // permissive headers, so delivery usually still works (limited mode,
+  // visible in the popup). Nothing is ever granted for other sites.
+  function originsFor(urls) {
+    const out = new Set();
+    for (const u of urls) {
+      if (!u) continue;
+      try {
+        const origin = new URL(u).origin;
+        if (origin.startsWith('https:') || origin.startsWith('http:')) out.add(origin + '/*');
+      } catch (e) { /* validation already rejected malformed URLs */ }
+    }
+    return [...out];
+  }
+
+  async function requestSiteAccess(urls) {
+    const origins = originsFor(urls);
+    if (!origins.length || !chrome.permissions || !chrome.permissions.request) return null;
+    try {
+      return await chrome.permissions.request({ origins });
+    } catch (e) {
+      return false; // prompt declined or unavailable: limited mode
+    }
+  }
+
+  // The effective policy (managed takes precedence) — also used by the
+  // grant button, which must work even when the managed lock disables the
+  // settings form: granting site access is not a policy change.
+  async function configuredEndpoints() {
+    let managed = null;
+    try {
+      managed = await chrome.storage.managed.get(null);
+    } catch (e) { /* managed storage unavailable */ }
+    const { policyOverrides } = await chrome.storage.local.get('policyOverrides');
+    let p = window.SR.mergePolicy(window.SR.defaultPolicy(), policyOverrides || {});
+    if (managed && Object.keys(managed).length) {
+      p = window.SR.mergePolicy(p, managed);
+    }
+    return [p.governance.endpoint, p.governance.policyUrl];
+  }
+
   async function load() {
     // Administrators push policy via chrome.storage.managed; when present it
     // overrides local settings, so lock the UI.
@@ -59,8 +103,37 @@
         },
       };
       await chrome.storage.local.set({ policyOverrides: overrides });
-      status.textContent = 'Saved. Reload open AI tabs to pick it up.';
-      setTimeout(() => { status.textContent = ''; }, 4000);
+      const granted = await requestSiteAccess([endpoint, policyUrl]);
+      status.style.color = '';
+      if (granted === true) {
+        status.textContent = 'Saved with site access (full mode). Reload open AI tabs to pick it up.';
+      } else if (granted === false && (endpoint || policyUrl)) {
+        status.textContent = 'Saved in limited mode: delivery relies on the collector sending permissive CORS headers. "Grant site access" below enables full mode.';
+      } else {
+        status.textContent = 'Saved. Reload open AI tabs to pick it up.';
+      }
+      setTimeout(() => { status.textContent = ''; }, 6000);
+    } catch (e) {
+      status.textContent = String(e.message || e);
+      status.style.color = '#ef4444';
+    }
+  });
+
+  // Works even when the managed lock disables the form: granting site
+  // access for the (admin-pushed) destinations is a browser permission,
+  // not a policy change.
+  $('grant').addEventListener('click', async () => {
+    try {
+      const granted = await requestSiteAccess(await configuredEndpoints());
+      status.style.color = '';
+      if (granted === true) {
+        status.textContent = 'Site access granted (full mode).';
+      } else if (granted === false) {
+        status.textContent = 'Not granted: delivery stays in limited mode (collector CORS).';
+      } else {
+        status.textContent = 'No destinations configured.';
+      }
+      setTimeout(() => { status.textContent = ''; }, 6000);
     } catch (e) {
       status.textContent = String(e.message || e);
       status.style.color = '#ef4444';

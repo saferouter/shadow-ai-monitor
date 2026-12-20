@@ -43,10 +43,11 @@ fs.writeFileSync(
 
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.template.json'), 'utf8'));
 manifest.content_scripts[0].matches = sorted;
-// No host_permissions: the extension makes no cross-origin fetches to
-// registry sites (event POSTs go to the governance endpoint, which is
-// granted by the user at options-save time via CORS, not host perms).
-delete manifest.host_permissions;
+// No standing host_permissions: the extension holds none at install time.
+// The user grants optional per-origin host permissions for the configured
+// collector/policy origins at options-save time (full mode, CORS-free
+// fetches); without the grant the worker falls back to ordinary CORS, so
+// a collector that sends permissive headers keeps working either way.
 fs.writeFileSync(path.join(root, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 
 console.log(`registry: ${apps.length} apps, ${sorted.length} match patterns`);

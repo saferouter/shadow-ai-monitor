@@ -97,6 +97,42 @@ async function rebuild() {
     } catch (e) { /* quarantine persistence is best-effort, like the queue */ }
   }
   ensureAlarms();
+  recordDeliveryMode();
+}
+
+// Delivery mode records whether the extension holds optional host
+// permissions for the configured destinations. With them, cross-origin
+// fetches bypass CORS entirely — any collector works. Without them the
+// worker falls back to ordinary CORS (the reference collector sends
+// permissive headers, so delivery usually still works). The popup shows
+// the mode, so a delivery problem is never a mystery.
+async function recordDeliveryMode() {
+  const patterns = new Set();
+  for (const u of [policy.governance.endpoint, policy.governance.policyUrl]) {
+    if (u && isHttps(u)) {
+      try { patterns.add(new URL(u).origin + '/*'); } catch (e) { /* sanitize() validated this */ }
+    }
+  }
+  const origins = [...patterns];
+  let mode = 'none';
+  if (origins.length) {
+    mode = 'limited';
+    try {
+      if (await chrome.permissions.contains({ origins })) mode = 'full';
+    } catch (e) { /* permissions API unavailable: CORS fallback applies */ }
+  }
+  try {
+    await chrome.storage.local.set({
+      deliveryMode: { mode, origins, checkedAt: new Date().toISOString() },
+    });
+  } catch (e) { /* diagnostics are best-effort */ }
+}
+
+// A revocation (chrome://extensions) must downgrade the visible state.
+if (chrome.permissions && chrome.permissions.onRemoved) {
+  chrome.permissions.onRemoved.addListener(() => {
+    ready().then(() => recordDeliveryMode(), () => {});
+  });
 }
 
 async function readManaged() {
