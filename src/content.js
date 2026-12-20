@@ -65,9 +65,14 @@
       toastBox.replaceChildren(msg);
       toastBox.style.borderColor = kind === 'block' ? '#ef4444' : '#f59e0b';
       toastBox.style.display = 'block';
-      if (ctx && SR.isGoverned(policy)) {
+      if (ctx && ctx.eventId && SR.isGoverned(policy)) {
         // The escape hatch only exists when a governance stream is listening
-        // to receive the contest — in local-only mode nothing would be sent.
+        // to receive the contest — in local-only mode nothing would be sent —
+        // AND when the flagged event actually reported: the collector
+        // requires relatedEventId on an exception-request, so a contest
+        // without an event to reference would be rejected at the collector
+        // while the employee watched it claim success (2026-12-20 review
+        // §1-ter follow-up 4 — the rare report()-returned-null path).
         const link = document.createElement('a');
         link.href = '#';
         link.textContent = 'Not sensitive? Report a false positive';
@@ -112,6 +117,11 @@
   // submission — and lands in the same governance stream for review, linked
   // to the event it contests.
   function reportException(ctx, link) {
+    // Belt and braces: the link is only ever created with an eventId (see
+    // showToast), but if that invariant ever regresses this contest would
+    // be rejected by the collector — fail visibly-by-absence instead of
+    // claiming success.
+    if (!ctx || !ctx.eventId) return;
     try {
       chrome.runtime.sendMessage({
         type: 'sam:event',

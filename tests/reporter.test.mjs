@@ -356,6 +356,49 @@ test('the rejected counter survives a restart', async () => {
   assert.equal(r2.rejectedTotal(), 2, 'refusals are not forgotten across a worker restart');
 });
 
+test('a storage failure holds the batch for retry instead of dropping it (follow-up 1)', async () => {
+  const saved = [];
+  const bodies = [
+    // First flush: one event could not be stored (disk full / locked db).
+    // Retryable by contract — the response separates it from `invalid`.
+    {
+      ok: true,
+      json: async () => ({
+        accepted: 2, duplicates: 0, invalid: 0, storageFailed: 1,
+        errors: [{ eventId: 'e-2', error: 'storage: database is locked', kind: 'storage' }],
+      }),
+    },
+    // Retry: the held batch goes back out; accepted members return as
+    // duplicates the collector dedupes by eventId.
+    {
+      ok: true,
+      json: async () => ({ accepted: 1, duplicates: 2, invalid: 0, storageFailed: 0, errors: [] }),
+    },
+  ];
+  let call = 0;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    persist: (q, meta) => saved.push({ q, meta }),
+    fetchImpl: async () => ({ ...bodies[call++] }),
+  });
+  r.enqueue(event(1));
+  r.enqueue(event(2));
+  r.enqueue(event(3));
+  const first = await r.flush();
+  assert.equal(first.sent, 2, 'the events that stored cleanly count as sent');
+  assert.equal(first.rejected, 0, 'a storage failure is not a permanent rejection');
+  assert.equal(first.retryQueued, 3, 'the whole batch is held (errors are capped at 20 — matching could silently miss)');
+  assert.match(first.error, /storage failure/);
+  assert.equal(r.rejectedTotal(), 0, 'nothing was counted as refused');
+  assert.equal(r.size(), 3, 'the batch is still queued for retry');
+  assert.equal(saved.at(-1).q.length, 3, 'the held batch is persisted');
+
+  const second = await r.flush();
+  assert.equal(second.sent, 3, 'the retry reports the batch as delivered');
+  assert.equal(second.retryQueued, 0, 'no hold on a healthy response');
+  assert.equal(r.size(), 0, 'the queue drains once storage recovers');
+});
+
 test('being offline defers without counting an attempt', async () => {
   const realNavigator = globalThis.navigator;
   Object.defineProperty(globalThis, 'navigator', { value: { onLine: false }, configurable: true });

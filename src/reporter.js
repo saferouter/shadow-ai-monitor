@@ -191,7 +191,6 @@
         const pendingRestore = restored; // a failed quarantine must not consume
         endpoint = next.endpoint; // the restored queue's pending decision
         const nextIdentity = destinationOf(endpoint);
-        (globalThis.__dbg = globalThis.__dbg || []).push(`configure prev=${previous || '(unset)'} next=${next.endpoint} queue=${queue.length} prevIdentity=${previousIdentity || '(none)'}`);
         let adopt = true;
         let adoptFrom = previous;
         if (restored !== null) {
@@ -344,7 +343,6 @@
     }
 
     async function flush(opts) {
-      (globalThis.__dbg = globalThis.__dbg || []).push(`flush enter force=${!!(opts && opts.force)} queue=${queue.length} ep=${endpoint}`);
       if (inFlight || queue.length === 0 || !endpoint) return { sent: 0 };
       // An unresolved quarantine holds EVERYTHING: the queued events belong
       // to the previous destination and were never safely parked, so not
@@ -403,7 +401,6 @@
           const minutes = scheduleRetry(retryAfterMs(res));
           return { sent: 0, error: `governance endpoint ${status} (retry ${headAttempts} in ~${minutes}m)` };
         }
-        queue = queue.slice(batch.length);
         headAttempts = 0;
         nextAttemptAt = 0;
         paused = null; // the destination accepts us again
@@ -414,29 +411,57 @@
         // keeping them would resend forever; they leave the queue, but
         // the refusal is counted and named — a rejection must never be
         // silent the way it was before this parse (the only trace used
-        // to be a dashboard footer total). An unparseable 200 body
-        // (never the collector's shape) falls back to treating the
-        // batch as sent.
+        // to be a dashboard footer total). `storageFailed` ones are the
+        // opposite (review follow-up 1): a disk-full or locked database
+        // is retryable, so the batch is held whole and resent — accepted
+        // members come back as duplicates the collector dedupes by
+        // eventId. Held whole rather than matched against the reported
+        // errors because that array is capped at 20 and would silently
+        // miss the rest of a large batch.
         let rejectedNow = 0;
         let rejectedWhy = '';
+        let retryQueued = 0;
+        let sent = batch.length;
         try {
           const body = await res.json();
-          const n = Number(body && body.invalid);
-          if (Number.isFinite(n) && n > 0) {
-            rejectedNow = Math.min(n, batch.length);
-            rejected += rejectedNow;
-            const first = body.errors && body.errors[0];
-            rejectedWhy = first && first.error
-              ? `collector rejected ${rejectedNow} event(s), first: ${first.eventId || '?'}: ${first.error}`
-              : `collector rejected ${rejectedNow} event(s)`;
+          if (body && typeof body === 'object') {
+            const n = Number(body.invalid);
+            if (Number.isFinite(n) && n > 0) {
+              rejectedNow = Math.min(n, batch.length);
+              rejected += rejectedNow;
+              const first = body.errors && body.errors[0];
+              rejectedWhy = first && first.error
+                ? `collector rejected ${rejectedNow} event(s), first: ${first.eventId || '?'}: ${first.error}`
+                : `collector rejected ${rejectedNow} event(s)`;
+            }
+            const s = Number(body.storageFailed);
+            if (Number.isFinite(s) && s > 0) {
+              // Not sliced: the batch stays queued for the next flush.
+              // A permanent refusal inside a storage-failing batch is
+              // held too — reclassifying it here would drop an event on
+              // a guess, which is exactly what this parse exists to
+              // prevent. The collector dedupes on redelivery.
+              retryQueued = batch.length;
+              sent = Math.max(0, Math.min(Number(body.accepted) || 0, batch.length));
+              rejectedWhy = `collector storage failure: ${s} event(s) held for retry`;
+            }
           }
         } catch (e) { /* body not JSON: nothing to parse, batch stands as sent */ }
-        // Persist the trimmed queue (and the rejection counter) before
-        // returning: a worker death here must not resurrect the batch the
-        // collector already judged.
+        if (retryQueued === 0) queue = queue.slice(batch.length);
+        // Persist the queue (and the counters) before returning: a worker
+        // death here must not resurrect a batch the collector already
+        // judged, nor lose one it told us to hold.
         const saved = await save();
-        (globalThis.__dbg = globalThis.__dbg || []).push(`flush sent=${batch.length} status=${res.status} rejected=${rejectedNow}`);
-        return { sent: batch.length - rejectedNow, rejected: rejectedNow, error: rejectedWhy || undefined, durable: saved.durable };
+        return {
+          // Held batch: `sent` is what this request actually stored (the
+          // held remainder rides again). Normal path: the batch minus the
+          // per-event refusals, as before.
+          sent: retryQueued > 0 ? sent : batch.length - rejectedNow,
+          rejected: rejectedNow,
+          retryQueued,
+          error: rejectedWhy || undefined,
+          durable: saved.durable,
+        };
       } catch (e) {
         if (headAttempts + 1 >= maxAttempts) {
           return await dropBatch(batch, `${e}: ${maxAttempts} attempts failed, dropped ${batch.length}`);

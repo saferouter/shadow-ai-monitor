@@ -139,4 +139,6 @@ test('every emitted event type is accepted and stored by the real collector, and
   const stats = await api(collector, '/api/stats?days=1');
   assert.equal(stats.ingest.invalidEvents, 0, 'no event was refused by the schema');
   assert.equal(stats.ingest.rejectedBatches, 0, 'no batch was refused wholesale');
+  assert.equal(stats.ingest.storageFailures, 0, 'no storage failure occurred');
+  assert.deepEqual(stats.ingest.topRejectionReasons, [], 'no rejection reasons recorded');
 });

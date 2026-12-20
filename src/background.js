@@ -344,7 +344,6 @@ function ready() {
 // is the source of truth for depth, this records the last flush outcome.
 async function recordFlush(result) {
   try {
-    (globalThis.__dbg = globalThis.__dbg || []).push(`recordFlush at=${new Date().toISOString().slice(11, 23)} sent=${result.sent} deferred=${!!result.deferred} err=${result.error || ''}`);
     await chrome.storage.local.set({
       reporterHealth: {
         lastFlushAt: new Date().toISOString(),

@@ -51,6 +51,7 @@ function makePage(policy) {
   const created = [];
   const listeners = {};
   const sent = [];
+  const state = { failSends: false }; // simulates an invalidated context
   let uuids = 0;
   const documentStub = {
     body: makeElement('body'),
@@ -70,7 +71,10 @@ function makePage(policy) {
     document: documentStub,
     chrome: {
       runtime: {
+        // failSends simulates an invalidated extension context: the send
+        // itself throws (report() catches and returns null).
         sendMessage: (msg, cb) => {
+          if (state.failSends && msg.type === 'sam:event') throw new Error('Extension context invalidated.');
           setImmediate(() => {
             let reply;
             if (msg.type === 'sam:policy-request') reply = { policy };
@@ -98,7 +102,7 @@ function makePage(policy) {
     assert.ok(listeners[type] && listeners[type].length, `a ${type} listener is registered`);
     for (const fn of listeners[type]) fn(event);
   };
-  return { created, listeners, sent, fire };
+  return { created, listeners, sent, fire, state };
 }
 
 const fakeFile = (name, size) => ({ name, size, type: '' });
@@ -195,6 +199,26 @@ test('the escape-hatch link exists when governed and links to the event', async 
   assert.deepEqual({ ...contest.classes }, { mobile: 1 }, 'classes is the counts object');
   assert.equal(contest.totalIdentifiers, 1, 'the total is the real count, not NaN');
   assert.ok(link.removed, 'the link is spent after one click');
+});
+
+test('a toast whose report failed offers no escape hatch (follow-up 4)', async () => {
+  // report() returns null when the extension context is invalidated; a
+  // contest built from that state carries no relatedEventId and the
+  // collector rejects it. The link must not be offered when there is no
+  // event to reference.
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+  }));
+  // The sandbox records sends; make the event send FAIL like an
+  // invalidated context does.
+  page.state.failSends = true;
+  await settle();
+  const e = pasteEvent({ getData: () => 'reach me at 9876543210' });
+  page.fire('paste', e);
+  await settle();
+  assert.equal(page.sent.length, 0, 'the paste event was not delivered');
+  assert.ok(!page.created.some((el) => el.tagName === 'A'), 'no link without an event to link to');
+  assert.ok(page.created.some((el) => el.id === 'sam-toast'), 'the block/warn toast itself still shows');
 });
 
 test('local-only mode offers no escape hatch', async () => {
