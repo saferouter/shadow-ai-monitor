@@ -1,0 +1,97 @@
+# Changelog
+
+Format roughly follows Keep a Changelog; dates are the commit dates.
+
+## 0.6.0 — 2026-12-20
+
+Two development lines merged: the v0.4.0/v0.5.0 roadmap work (combined-paste
+scanning, Office documents, identity, e2e suite) and a same-day independent
+security review of v0.3.1 with a real-Chrome acceptance pass
+(`scripts/chrome-pass.mjs`, 19/19 automated checks) that found four more
+defects no unit suite could see.
+
+### Security
+
+- **Optional per-origin site access** — the manifest carries no standing host
+  permissions; the user grants access for the configured collector/policy
+  origins at save time. Without a grant, delivery falls back to the collector's
+  CORS headers (limited mode); with one, cross-origin delivery works against any
+  collector (full mode). The popup shows which mode is active.
+- **Cross-tenant queue isolation** — when the reporting destination moves to a
+  different origin, events queued for the old destination are quarantined and
+  never delivered to the new one; the popup offers an explicit discard, which is
+  recorded. A token rotation on the same endpoint keeps the queue flowing.
+- **Auth failures pause instead of destroying telemetry** — 401/403/404 pause
+  reporting (popup shows `PAUSED` with the reason), keep the queue, and self-heal
+  hourly. A token rotation clears the pause immediately. `Retry-After` (seconds
+  or HTTP-date) is honoured, capped at an hour.
+- **Queue-cap overflow is counted** — events dropped at the cap surface in the
+  popup's dropped counter like every other loss.
+- `optional_host_permissions` are https-only, matching the endpoint contract
+  (http endpoints were never configurable).
+
+### Fixed
+
+- `managed-schema.json` no longer uses `additionalProperties` in any form —
+  Chrome's schema validator rejected the boolean form (v0.5.0 fixed that part)
+  and **also the schema-object form**; the attribute is gone entirely and a
+  wiring test pins it. Found by loading the extension in a real browser: every
+  release before this would have failed to install.
+- A fresh site-access grant upgrades the recorded delivery mode immediately
+  (`permissions.onAdded` was not wired).
+- A failed enqueue-time delivery is recorded in the reporter health immediately —
+  previously the popup could show nothing wrong for up to a minute.
+- Exception-request events carry `relatedEventId` pointing at the contested
+  event (introduced in 0.5.0; kept, with the appeal-link governance gating).
+
+### Added in 0.5.0 (kept verbatim)
+
+- DOCX/XLSX/PPTX upload scanning: minimal zip reader, central-directory walk,
+  inflate under a decompression cap, text-node extraction (`w:t`, `v`, `a:t`)
+  with XML entity decoding and space-joined adjacent nodes. Legacy .doc/.xls/.ppt
+  stay size-only, honestly reported via `unscannedFiles`.
+- Identity (`subject: {user, email}`) stamped onto every event from managed
+  policy or the remote document — never from local overrides; caps 200/254.
+- E2E suite (`test/e2e`, Playwright, 4 tests) running in CI as a second job.
+- `docs/DEPLOYMENT.md` (force-install, managed policy examples, audit rollout)
+  and `docs/THREAT-MODEL.md`.
+
+### Added in 0.4.0 (kept verbatim)
+
+- Combined pastes: a clipboard carrying files **and** text scans both — the
+  text keeps its own policy decision. Drops stay files-or-text (a file drag
+  exposes the local path as text; scanning it would report a filename).
+- Honest scan coverage: `scannedBytes` is what the scan actually read;
+  `unscannedFiles` counts text/PDF files that yielded nothing.
+- Durable reporter state: the retry state (backoff deadline, attempt count,
+  dropped total) persists with the queue; being offline defers without
+  counting an attempt.
+- The last good remote policy document is cached and composed from on restart.
+- Vendored engine updated to library v0.3.0: interval-index span claiming
+  (a 1.1 MB dense CSV went from ~29 s to ~130 ms) and lowercase IFSC is no
+  longer counted strong.
+
+## 0.3.1 — 2026-12-20
+
+Cold-start races, queue wedging, a policy floor (independent policy sources
+cannot loosen the managed-policy floor), and a quadratic email local-part scan
+bound.
+
+## 0.3.0 — 2026-12-19
+
+Drag-text scanning, strength tiers, popup diagnostics, the exception-request
+path; vendored PII implementation updated.
+
+## 0.2.0 — 2026-12-19
+
+On-device upload content scanning, including PDFs (contents are never
+transmitted; only identifier counts are).
+
+## 0.1.1 — 2026-12-19
+
+Queue persistence across worker restarts, policy precedence, managed mode,
+hardening.
+
+## 0.1.0 — 2026-12-19
+
+Initial release.
