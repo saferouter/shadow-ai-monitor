@@ -65,6 +65,7 @@
     let headAttempts = 0; // consecutive failures of the current head batch
     let nextAttemptAt = 0; // epoch ms; flush defers until then
     let dropped = 0; // events dead-lettered (never accepted, never resent)
+    let droppedOverflow = 0; // events lost to the queue cap
 
     function save() {
       try {
@@ -76,8 +77,14 @@
       } catch (e) { /* persistence is best-effort */ }
     }
 
+    // The cap bounds storage; dropping the oldest is the only choice left,
+    // but it is accounted like every other loss — a compliance popup that
+    // under-reports lost events is worse than none.
     function trim() {
-      while (queue.length > maxQueue) queue.shift();
+      while (queue.length > maxQueue) {
+        queue.shift();
+        droppedOverflow += 1;
+      }
     }
 
     // Update the destination (the service worker may reload whenever policy
@@ -234,7 +241,8 @@
       enqueue,
       flush,
       size: () => queue.length,
-      droppedTotal: () => dropped,
+      droppedTotal: () => dropped + droppedOverflow,
+      droppedOverflow: () => droppedOverflow,
     };
   };
 })();

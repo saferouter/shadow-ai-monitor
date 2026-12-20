@@ -224,6 +224,7 @@ async function recordFlush(result) {
         lastError: result.error || '',
         queueDepth: reporter.size(),
         droppedTotal: reporter.droppedTotal(),
+        droppedOverflow: reporter.droppedOverflow(),
       },
     });
   } catch (e) { /* diagnostics are best-effort */ }

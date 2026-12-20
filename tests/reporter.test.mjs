@@ -352,4 +352,19 @@ test('the queue cap drops the oldest, never the newest', () => {
   r.enqueue(event(2));
   r.enqueue(event(3));
   assert.equal(r.size(), 2);
+  assert.equal(r.droppedTotal(), 1, 'the overflow loss is accounted, not silent');
+  assert.equal(r.droppedOverflow(), 1);
+  assert.equal(r.droppedOverflow(), r.droppedTotal(), 'no dead-letter drops have happened here');
+});
+
+test('mergeStored overflow is accounted like live-queue overflow', () => {
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    maxQueue: 2,
+    persist: () => {},
+  });
+  r.mergeStored([event(1), event(2), event(3), event(4)]);
+  assert.equal(r.size(), 2);
+  assert.equal(r.droppedTotal(), 2, 'two restored events were dropped by the cap');
+  assert.equal(r.droppedOverflow(), 2);
 });
