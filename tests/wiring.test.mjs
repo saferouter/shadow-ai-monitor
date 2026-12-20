@@ -41,6 +41,25 @@ test('the manifest declares optional — never standing — host permissions', (
   );
 });
 
+test('the managed schema uses only attributes Chrome validates', () => {
+  // Chrome's managed-storage schema validator rejects
+  // `additionalProperties` (boolean or schema object) outright with
+  // "Invalid type for attribute 'additionalProperties'" — which refused to
+  // install the whole extension (found by the real-Chrome pass). Value
+  // validation for perSite/perClass lives in policy.js instead.
+  const schema = JSON.parse(fs.readFileSync(new URL('../managed-schema.json', import.meta.url)));
+  const hasAdditionalProperties = (node) => {
+    if (Array.isArray(node)) return node.some(hasAdditionalProperties);
+    if (node && typeof node === 'object') {
+      return Object.entries(node).some(([k, v]) =>
+        k === 'additionalProperties' || hasAdditionalProperties(v));
+    }
+    return false;
+  };
+  assert.equal(hasAdditionalProperties(schema), false,
+    'no additionalProperties: Chrome refuses to install the extension with it');
+});
+
 test('the loaded modules expose the content-script API', () => {
   for (const m of ['pii-classes', 'registry', 'policy', 'events', 'files']) {
     require(`../src/${m}.js`);
