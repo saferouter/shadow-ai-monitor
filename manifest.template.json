@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Shadow AI Monitor",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Warns when sensitive information is pasted or uploaded to AI websites, reports metadata to any governance system, and blocks by policy.",
   "minimum_chrome_version": "120",
   "homepage_url": "https://saferouter.in",

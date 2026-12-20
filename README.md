@@ -22,6 +22,9 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
   10-digit blob.
 - **Lets employees contest a flag**: one click on the warning reports a
   suspected false positive to the same governance stream (metadata only).
+- **Treats administrator policy as a floor**: once managed or remote policy
+  exists, nothing can loosen it — the strictest value wins per field, and a
+  local override cannot carve exceptions out of a managed block.
 - **Warns** the employee in-page. **Blocks** the submission when policy says so.
 - **Reports** a metadata event to any HTTPS endpoint you configure, with a
   bearer token. No governance endpoint configured = local-only mode.

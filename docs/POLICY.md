@@ -40,6 +40,19 @@ Sources merge loosest to strictest:
 4. the remote policy document (may shape detection policy; its `governance`
    keys are ignored so it can never re-point reporting)
 
+with one hard rule on top (`SR.composePolicy`): **once an administrative
+source exists — managed policy or a fetched remote document — it is the
+authority for actions, and the strictest value wins.** Neither the remote
+document over managed policy, nor a user override over an administrator's
+floor, can loosen an action: a remote `defaultAction: allow` cannot undo a
+managed `block`, and a local `perSite: allow` cannot carve an exception out
+of a managed `defaultAction: block`. A remote entry for a site or class the
+managed policy did not mention can only tighten it, never loosen what
+managed policy alone would decide. Local `governance` keys still fill gaps
+no administrative source set — small deployments bootstrap the endpoint
+from the options page. With no administrative source, local overrides
+apply as before.
+
 ## Resolution
 
 1. Start from the site action (`perSite[host]` or `defaultAction`).

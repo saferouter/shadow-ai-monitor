@@ -1,0 +1,207 @@
+// Background service-worker tests.
+//
+// background.js is a classic worker script wired to chrome.* events, so it
+// runs in a `vm` sandbox: `importScripts` evaluates the shared modules into
+// one context, the chrome stubs answer asynchronously like the real APIs
+// (every storage read takes a macrotask), and the message/alarm listeners
+// are captured so tests can drive the worker directly — including during
+// the cold-start window, before the first load() finishes.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const read = (f) => fs.readFileSync(path.join(root, 'src', f), 'utf8');
+const tick = () => new Promise((r) => setImmediate(r));
+
+function makeWorker(opts = {}) {
+  const state = {
+    local: { ...(opts.stored || {}) },
+    managed: { ...(opts.managed || {}) },
+    alarms: { ...(opts.alarms || {}) },
+    createdAlarms: [],
+    fetches: [],
+    sets: [],
+  };
+  const listeners = { message: [], alarm: [], installed: [], startup: [], changed: [] };
+  let uuids = 0;
+  const sandbox = {
+    console,
+    Date,
+    URL,
+    crypto: { randomUUID: () => `uuid-${++uuids}` },
+    fetch: async (url, o) => {
+      state.fetches.push({ url, opts: o });
+      return opts.fetch ? opts.fetch(url, o) : { ok: false, status: 599 };
+    },
+    chrome: {
+      storage: {
+        local: {
+          get: async (keys) => {
+            await tick();
+            const out = {};
+            for (const k of [].concat(keys)) out[k] = state.local[k];
+            return out;
+          },
+          set: async (obj) => {
+            await tick();
+            state.sets.push(Object.keys(obj));
+            Object.assign(state.local, obj);
+          },
+        },
+        managed: {
+          get: async () => {
+            await tick();
+            return state.managed;
+          },
+        },
+        onChanged: { addListener: (f) => listeners.changed.push(f) },
+      },
+      alarms: {
+        get: async (name) => state.alarms[name],
+        create: async (name, schedule) => {
+          state.createdAlarms.push({ name, ...schedule });
+          state.alarms[name] = { name, ...schedule };
+        },
+        onAlarm: { addListener: (f) => listeners.alarm.push(f) },
+      },
+      runtime: {
+        onInstalled: { addListener: (f) => listeners.installed.push(f) },
+        onStartup: { addListener: (f) => listeners.startup.push(f) },
+        onMessage: { addListener: (f) => listeners.message.push(f) },
+      },
+    },
+  };
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext('var self = this;', ctx);
+  ctx.importScripts = (...files) => {
+    for (const f of files) vm.runInContext(read(f), ctx);
+  };
+  vm.runInContext(read('background.js'), ctx);
+
+  const send = (msg, sender = { tab: { id: 1 } }) =>
+    new Promise((resolve) => {
+      assert.equal(listeners.message.length, 1, 'one message listener registered');
+      listeners.message[0](msg, sender, resolve);
+    });
+  const settle = async () => {
+    for (let i = 0; i < 25; i++) await tick();
+  };
+  return { state, listeners, send, settle, SR: sandbox.SR };
+}
+
+const pasteEvent = (id) => ({
+  eventId: id,
+  site: 'x.com',
+  type: 'paste',
+  action: 'warned',
+  classes: {},
+  bytes: 3,
+});
+
+test('a cold wake does not drop the first event', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example', token: 't' }, defaultAction: 'block' },
+  });
+  // The worker is still awaiting its first storage read when the event
+  // arrives — exactly the cold-start race. The reply comes only after the
+  // worker is ready, and the event must be in the queue by then.
+  const resp = await w.send({ type: 'sam:event', event: pasteEvent('e1') });
+  assert.equal(resp.ok, true);
+  await w.settle();
+  const queue = w.state.local.eventQueue;
+  assert.equal(queue.length, 1, 'the event was captured, not dropped');
+  assert.match(queue[0].deviceId, /^uuid-/, 'a device id was set before the event was stamped');
+});
+
+test('a cold wake answers policy requests with the real policy', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example', token: 'secret' }, defaultAction: 'block' },
+  });
+  const resp = await w.send({ type: 'sam:policy-request' });
+  assert.equal(resp.policy.defaultAction, 'block', 'managed policy, not the built-in default');
+  assert.equal(resp.policy.governance.endpoint, 'https://gov.example');
+  assert.equal(resp.policy.governance.token, '', 'tokens never leave the worker');
+});
+
+test('two events racing the first load share one device id', async () => {
+  const w = makeWorker({ managed: { governance: { endpoint: 'https://gov.example' } } });
+  const a = w.send({ type: 'sam:event', event: pasteEvent('e1') });
+  const b = w.send({ type: 'sam:event', event: pasteEvent('e2') });
+  await Promise.all([a, b]);
+  await w.settle();
+  const queue = w.state.local.eventQueue;
+  assert.equal(queue.length, 2);
+  assert.match(queue[0].deviceId, /^uuid-/);
+  assert.equal(queue[0].deviceId, queue[1].deviceId, 'one id, not two racing generations');
+  const idWrites = w.state.sets.filter((keys) => keys.includes('deviceId')).length;
+  assert.equal(idWrites, 1, 'the device id is written once');
+});
+
+test('alarms are not reset on a plain cold wake', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example' } },
+    alarms: {
+      'sam-flush': { name: 'sam-flush', periodInMinutes: 1 },
+      'sam-policy': { name: 'sam-policy', periodInMinutes: 15 },
+    },
+  });
+  await w.settle();
+  assert.deepEqual(w.state.createdAlarms, [], 'existing alarms with the right periods are left alone');
+});
+
+test('missing alarms are created; a changed period is updated', async () => {
+  const fresh = makeWorker({ managed: { governance: { endpoint: 'https://gov.example' } } });
+  await fresh.settle();
+  assert.deepEqual(
+    fresh.state.createdAlarms.map((a) => a.name).sort(),
+    ['sam-flush', 'sam-policy'],
+    'both alarms created once'
+  );
+
+  const stale = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example' } },
+    alarms: {
+      'sam-flush': { name: 'sam-flush', periodInMinutes: 1 },
+      'sam-policy': { name: 'sam-policy', periodInMinutes: 5 },
+    },
+  });
+  await stale.settle();
+  assert.deepEqual(
+    stale.state.createdAlarms.map((a) => a.name),
+    ['sam-policy'],
+    'only the alarm whose period changed is recreated; the flush alarm keeps its schedule'
+  );
+});
+
+test('the flush alarm drains the queue once the worker is ready', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example' } },
+    stored: { eventQueue: [pasteEvent('e0')] }, // restored from a previous worker life
+    fetch: async () => ({ ok: true, status: 200 }),
+  });
+  await w.settle();
+  assert.equal(w.state.local.eventQueue.length, 1, 'restored events wait for the alarm');
+  await w.listeners.alarm[0]({ name: 'sam-flush' });
+  await w.settle();
+  assert.equal(w.state.local.eventQueue.length, 0, 'flushed to the endpoint');
+  const health = w.state.local.reporterHealth;
+  assert.equal(health.lastFlushOk, true);
+  assert.equal(health.queueDepth, 0);
+  assert.equal(w.state.fetches.length, 1, 'exactly one POST, from the alarm');
+});
+
+test('the toast gate allows one toast per tab window', async () => {
+  const w = makeWorker({});
+  const first = await w.send({ type: 'sam:toast-gate' }, { tab: { id: 1 } });
+  assert.equal(first.gated, false);
+  const second = await w.send({ type: 'sam:toast-gate' }, { tab: { id: 1 } });
+  assert.equal(second.gated, true, 'same tab inside the window: gated');
+  const other = await w.send({ type: 'sam:toast-gate' }, { tab: { id: 2 } });
+  assert.equal(other.gated, false, 'another tab is independent');
+  const frameless = await w.send({ type: 'sam:toast-gate' }, {});
+  assert.equal(frameless.gated, false, 'no tab context (devtools, popup): show');
+});

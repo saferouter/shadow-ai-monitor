@@ -35,6 +35,7 @@ system they already run.
 | FR-12 | A PII-rewrite hook may be attached by a downstream build; the public build ships no rewriting. |
 | FR-13 | The registry is data: `npm run build` generates the extension's matches from it. |
 | FR-14 | A warned or blocked employee can contest the flag with one click ("Report a false positive"); the request is a metadata-only `exception-request` event in the same stream. |
+| FR-15 | Managed and remote policy are a floor: once an administrative source exists, nothing above it can loosen an action — the strictest value wins per field, and local overrides cannot carve exceptions. |
 
 ## 4. Non-functional requirements
 

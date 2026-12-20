@@ -40,31 +40,7 @@
   let toastHost = null;
   let toastBox = null;
 
-  // One employee-facing escape hatch: contest a flag. The request is
-  // metadata only — the contested action and the class counts, never the
-  // submission — and lands in the same governance stream for review.
-  function reportException(ctx, link) {
-    try {
-      chrome.runtime.sendMessage({
-        type: 'sam:event',
-        event: SR.buildEvent({
-          site: host,
-          app: app.name,
-          type: 'exception-request',
-          action: ctx.action,
-          classes: ctx.classes,
-          bytes: ctx.bytes,
-        }),
-      });
-    } catch (e) { return; /* extension context invalidated */ }
-    link.remove();
-    const done = document.createElement('div');
-    done.textContent = 'Reported for review.';
-    done.style.cssText = 'margin-top:8px;color:#34d399;font-size:12px';
-    toastBox.appendChild(done);
-  }
-
-  function toast(message, kind, ctx) {
+  function showToast(message, kind, ctx) {
     try {
       const now = Date.now();
       // Throttle repeats, but a block must always be shown.
@@ -102,6 +78,53 @@
       }
       setTimeout(() => { toastBox.style.display = 'none'; }, 8000);
     } catch (e) { /* page protections: never break the page */ }
+  }
+
+  // The script runs in all frames: mirrored editors and embedded chats can
+  // let two frames observe one submission and toast twice. Warn toasts ask
+  // the worker to gate one-per-tab; blocks always show. If the worker is
+  // unreachable the toast still shows — warning the user beats silence.
+  function toast(message, kind, ctx) {
+    if (kind === 'block') {
+      showToast(message, kind, ctx);
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage({ type: 'sam:toast-gate' }, (resp) => {
+        if (chrome.runtime.lastError) {
+          showToast(message, kind, ctx);
+          return;
+        }
+        if (resp && resp.gated) return;
+        showToast(message, kind, ctx);
+      });
+    } catch (e) {
+      showToast(message, kind, ctx);
+    }
+  }
+
+  // One employee-facing escape hatch: contest a flag. The request is
+  // metadata only — the contested action and the class counts, never the
+  // submission — and lands in the same governance stream for review.
+  function reportException(ctx, link) {
+    try {
+      chrome.runtime.sendMessage({
+        type: 'sam:event',
+        event: SR.buildEvent({
+          site: host,
+          app: app.name,
+          type: 'exception-request',
+          action: ctx.action,
+          classes: ctx.classes,
+          bytes: ctx.bytes,
+        }),
+      });
+    } catch (e) { return; /* extension context invalidated */ }
+    link.remove();
+    const done = document.createElement('div');
+    done.textContent = 'Reported for review.';
+    done.style.cssText = 'margin-top:8px;color:#34d399;font-size:12px';
+    toastBox.appendChild(done);
   }
 
   function report(type, action, classes, bytes, extra) {

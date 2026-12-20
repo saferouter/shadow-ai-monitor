@@ -85,3 +85,85 @@ test('upload scan decision: the stricter of size-only and per-class rules', () =
   const localOnly = SR.mergePolicy(SR.defaultPolicy(), { defaultAction: 'allow', uploadAction: 'allow' });
   assert.equal(SR.uploadScanDecision(localOnly, 'x.com', []), 'warn', 'local-only never silently allows');
 });
+
+// --- composePolicy: the administrative floor -----------------------------
+
+test('composePolicy with no admin sources is defaults plus local, unchanged', () => {
+  const p = SR.composePolicy({ local: { defaultAction: 'audit' }, managed: {}, remote: {} });
+  assert.equal(p.defaultAction, 'audit');
+  assert.equal(SR.isGoverned(p), false);
+  const empty = SR.composePolicy({});
+  assert.equal(empty.defaultAction, 'warn');
+});
+
+test('composePolicy: the remote document cannot loosen managed policy', () => {
+  const managed = { defaultAction: 'block', perSite: { 'chatgpt.com': 'block' }, uploadAction: 'block' };
+  const remote = {
+    defaultAction: 'allow',
+    uploadAction: 'allow',
+    perSite: { 'chatgpt.com': 'allow', 'x.com': 'allow' },
+  };
+  const p = SR.composePolicy({ managed, remote });
+  assert.equal(p.defaultAction, 'block', 'remote cannot loosen the default');
+  assert.equal(p.perSite['chatgpt.com'], 'block', 'remote cannot loosen a managed site rule');
+  assert.equal(p.perSite['x.com'], 'block', 'a new remote entry cannot undercut the managed default');
+  assert.equal(p.uploadAction, 'block');
+});
+
+test('composePolicy: the remote document may tighten managed policy', () => {
+  const managed = { defaultAction: 'warn' };
+  const remote = { defaultAction: 'block', perClass: { pan: 'block' } };
+  const p = SR.composePolicy({ managed, remote });
+  assert.equal(p.defaultAction, 'block');
+  assert.equal(p.perClass.pan, 'block');
+});
+
+test('composePolicy: a local override cannot carve exceptions out of managed policy', () => {
+  const local = { defaultAction: 'allow', perSite: { 'x.com': 'allow' } };
+  const managed = { defaultAction: 'block' };
+  const p = SR.composePolicy({ local, managed });
+  assert.equal(SR.actionFor(p, 'x.com', []), 'block', 'a local per-site allow must not defeat the managed default');
+  assert.equal(SR.actionFor(p, 'other.com', []), 'block');
+});
+
+test('composePolicy: managed keeps its own per-site exceptions intact', () => {
+  const managed = { defaultAction: 'block', perSite: { 'dev.internal': 'allow' } };
+  const p = SR.composePolicy({ managed, remote: {} });
+  assert.equal(SR.actionFor(p, 'dev.internal', []), 'allow', "the admin's own exception stands");
+  assert.equal(SR.actionFor(p, 'x.com', []), 'block');
+});
+
+test('composePolicy: a remote per-class entry cannot undercut the managed default', () => {
+  const managed = { defaultAction: 'block' };
+  const remote = { perClass: { pan: 'allow' } };
+  const p = SR.composePolicy({ managed, remote });
+  assert.equal(SR.actionFor(p, 'x.com', ['pan']), 'block');
+});
+
+test('composePolicy: local governance bootstraps the endpoint; managed wins where it speaks', () => {
+  const local = {
+    governance: { endpoint: 'https://local.example', token: 'local-t', policyUrl: 'https://local.example/policy' },
+  };
+  const managed = { governance: { endpoint: 'https://gov.example', token: 'gov-t' } };
+  const p = SR.composePolicy({ local, managed });
+  assert.equal(p.governance.endpoint, 'https://gov.example');
+  assert.equal(p.governance.token, 'gov-t');
+  assert.equal(p.governance.policyUrl, 'https://local.example/policy', 'local fills the gap');
+});
+
+test('composePolicy: managed wins the boolean flags it sets', () => {
+  const managed = { uploadScan: false, reportVisits: true };
+  const remote = { uploadScan: true, reportVisits: false };
+  const p = SR.composePolicy({ managed, remote });
+  assert.equal(p.uploadScan, false, 'managed turned scanning off; remote cannot force it back on');
+  assert.equal(p.reportVisits, true, 'managed turned visit reports on; remote cannot force them off');
+});
+
+test('composePolicy: with no managed policy the remote document governs', () => {
+  const local = { governance: { endpoint: 'https://gov.example', policyUrl: 'https://gov.example/policy' } };
+  const remote = { defaultAction: 'block', perSite: { 'x.com': 'allow' } };
+  const p = SR.composePolicy({ local, remote });
+  assert.equal(p.defaultAction, 'block');
+  assert.equal(p.perSite['x.com'], 'allow', 'no managed floor exists, the remote admin decides');
+  assert.equal(p.governance.endpoint, 'https://gov.example');
+});

@@ -9,7 +9,7 @@
 (function () {
   'use strict';
   const SR = (globalThis.SR = globalThis.SR || {});
-  SR.VERSION = '0.3.0';
+  SR.VERSION = '0.3.1';
 
   SR.ACTIONS = Object.freeze(['allow', 'audit', 'warn', 'block']);
   const RANK = Object.freeze({ allow: 0, audit: 1, warn: 2, block: 3 });
@@ -50,6 +50,69 @@
     for (const k of Object.keys(out.perSite)) out.perSite[k] = action(out.perSite[k], out.defaultAction);
     for (const k of Object.keys(out.perClass)) out.perClass[k] = action(out.perClass[k], out.defaultAction);
     return out;
+  };
+
+  const strictest = (a, b) => (RANK[a] >= RANK[b] ? a : b);
+  const nonEmpty = (o) => Boolean(o) && typeof o === 'object' && Object.keys(o).length > 0;
+
+  // Compose the effective policy from its raw sources:
+  // `{ local, managed, remote }`.
+  //
+  // Once an administrative source exists (managed storage or a fetched
+  // remote document), it is the authority for actions and **the strictest
+  // value wins**: neither the remote document over managed policy, nor a
+  // user override over an administrator's floor, can loosen an action. A
+  // remote `perSite`/`perClass` entry may tighten a site or class but can
+  // never make it looser than managed policy alone would decide.
+  //
+  // Local governance keys still fill gaps that no administrative source
+  // set: small deployments bootstrap the endpoint from the options page.
+  // Without any administrative source the behaviour is unchanged:
+  // defaults plus local overrides.
+  SR.composePolicy = function (sources) {
+    const s = sources || {};
+    const local = s.local || {};
+    const managed = nonEmpty(s.managed) ? s.managed : null;
+    const remote = nonEmpty(s.remote) ? s.remote : null;
+    if (!managed && !remote) return SR.mergePolicy(SR.defaultPolicy(), local);
+
+    let admin = managed ? SR.mergePolicy(SR.defaultPolicy(), managed) : SR.defaultPolicy();
+    if (remote) {
+      const over = SR.mergePolicy(admin, remote);
+      if (managed) {
+        // Managed policy is the floor: the remote document may tighten it
+        // but can never loosen it — not the defaults, and not a site or
+        // class via an entry managed did not set.
+        over.defaultAction = strictest(over.defaultAction, admin.defaultAction);
+        over.uploadAction = strictest(over.uploadAction, admin.uploadAction);
+        for (const k of Object.keys(over.perSite)) {
+          // actionFor covers managed's own per-site exceptions AND its
+          // default: a new remote entry can only tighten.
+          over.perSite[k] = strictest(over.perSite[k], SR.actionFor(admin, k, []));
+        }
+        for (const k of Object.keys(over.perClass)) {
+          over.perClass[k] = strictest(over.perClass[k], admin.perClass[k] || admin.defaultAction);
+        }
+        // Non-action fields: managed wins where it set them; remote only
+        // fills the gaps.
+        for (const key of ['uploadScan', 'reportVisits']) {
+          if (Object.prototype.hasOwnProperty.call(managed, key)) over[key] = admin[key];
+        }
+      }
+      admin = over;
+    }
+    if (nonEmpty(local.governance)) {
+      // local fills, admin wins — per key. Empty strings are "unset" here:
+      // the defaults carry '' for every governance key and must not crowd
+      // out a value the options page bootstrapped.
+      const gov = Object.assign({}, local.governance);
+      for (const k of Object.keys(admin.governance)) {
+        const v = admin.governance[k];
+        if (v !== '' && v !== undefined && v !== null) gov[k] = v;
+      }
+      admin = SR.mergePolicy(admin, { governance: gov });
+    }
+    return admin;
   };
 
   // Suffix-aware lookup: a rule for `perplexity.ai` also covers

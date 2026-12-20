@@ -29,6 +29,11 @@
         } else {
           $('queue').textContent = '— (local-only)';
         }
+        // Events the collector refused outright (bad auth, too large) are
+        // dead-lettered; surface the count so the loss is never silent.
+        const droppedTotal = (reporterHealth && reporterHealth.droppedTotal) || 0;
+        $('droppedRow').style.display = droppedTotal > 0 ? 'flex' : 'none';
+        $('dropped').textContent = String(droppedTotal);
         const flush = $('flush');
         if (reporterHealth && reporterHealth.lastFlushAt) {
           const when = new Date(reporterHealth.lastFlushAt);

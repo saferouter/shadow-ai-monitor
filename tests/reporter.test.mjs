@@ -36,7 +36,7 @@ test('failures keep the queue for retry; nothing is dropped', async () => {
   let calls = 0;
   const r = SR.createReporter({
     endpoint: 'https://gov.example/events',
-    maxBatch: 1,
+    baseDelayMs: 0, // tests flush back-to-back; production backs off
     fetchImpl: async () => { calls += 1; throw new Error('down'); },
   });
   r.enqueue(event(1));
@@ -46,6 +46,85 @@ test('failures keep the queue for retry; nothing is dropped', async () => {
   await r.flush();
   assert.equal(r.size(), 2, 'failed deliveries stay queued');
   assert.equal(calls, 3);
+});
+
+test('a permanent 4xx drops the batch instead of wedging the queue', async () => {
+  const statuses = [413, 413, 200];
+  let calls = 0;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    maxBatch: 2,
+    fetchImpl: async () => {
+      const status = statuses[Math.min(calls++, 2)];
+      return { ok: status < 400, status };
+    },
+  });
+  for (let i = 1; i <= 5; i++) r.enqueue(event(i));
+  const first = await r.flush();
+  assert.equal(first.dropped, 2, 'the rejected batch is dead-lettered');
+  assert.equal(r.size(), 3, 'the queue advances past it');
+  assert.equal(r.droppedTotal(), 2);
+  const second = await r.flush();
+  assert.equal(second.dropped, 2);
+  const third = await r.flush();
+  assert.equal(third.sent, 1, 'newer events still get through');
+  assert.equal(r.size(), 0);
+  assert.equal(r.droppedTotal(), 4);
+});
+
+test('retryable failures back off instead of hammering', async () => {
+  let calls = 0;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    fetchImpl: async () => { calls += 1; return { ok: false, status: 503 }; },
+  });
+  r.enqueue(event(1));
+  await r.flush();
+  assert.equal(r.size(), 1, 'kept for retry');
+  const second = await r.flush();
+  assert.equal(second.deferred, true, 'backing off: no request made');
+  assert.equal(calls, 1, 'the backoff deferred the second flush');
+  const forced = await r.flush({ force: true });
+  assert.equal(forced.deferred, undefined, 'a forced flush cuts through the backoff');
+  assert.equal(calls, 2);
+});
+
+test('Retry-After is honoured', async () => {
+  let calls = 0;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    baseDelayMs: 0,
+    fetchImpl: async () => {
+      calls += 1;
+      return { ok: false, status: 429, headers: { get: (h) => (h === 'retry-after' ? '120' : null) } };
+    },
+  });
+  r.enqueue(event(1));
+  await r.flush();
+  const second = await r.flush();
+  assert.equal(second.deferred, true, 'deferred for the server-requested 120s');
+  assert.equal(calls, 1);
+  await r.flush({ force: true });
+  assert.equal(calls, 2, 'forced flush still goes out');
+});
+
+test('a batch that never succeeds is dead-lettered after maxAttempts', async () => {
+  let calls = 0;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    maxBatch: 2,
+    maxAttempts: 3,
+    baseDelayMs: 0,
+    fetchImpl: async () => { calls += 1; return { ok: false, status: 503 }; },
+  });
+  for (let i = 1; i <= 4; i++) r.enqueue(event(i));
+  await r.flush(); // attempt 1
+  await r.flush({ force: true }); // attempt 2
+  const third = await r.flush({ force: true }); // attempt 3: give up
+  assert.equal(third.dropped, 2, 'head batch dead-lettered');
+  assert.equal(r.size(), 2, 'the queue advances');
+  assert.equal(r.droppedTotal(), 2);
+  assert.ok(calls >= 3);
 });
 
 test('the queue is persisted and restored', async () => {

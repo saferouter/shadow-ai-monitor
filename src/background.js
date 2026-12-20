@@ -4,9 +4,11 @@
  * Owns configuration, the device id, policy refresh and the reporter.
  * Classic worker: imports the shared modules with importScripts.
  *
- * Policy precedence (loosest to strictest):
- *   defaults < local overrides < managed policy < remote policy document.
- * The remote document may shape detection policy but never the reporting
+ * Policy sources: defaults, the user's local overrides, managed policy
+ * (enterprise) and a remote policy document. Once an administrative
+ * source exists it is the authority for actions and the strictest value
+ * wins — nothing above it can loosen what it set (see SR.composePolicy).
+ * The remote document may shape policy but never the reporting
  * destination (governance keys are stripped before merging).
  */
 importScripts('policy.js', 'events.js', 'reporter.js');
@@ -16,7 +18,8 @@ const FLUSH_ALARM = 'sam-flush';
 const POLICY_ALARM = 'sam-policy';
 
 let policy = SR.defaultPolicy();
-let basePolicy = SR.defaultPolicy(); // defaults + local overrides + managed
+let rawLocal = {}; // options-page overrides (policyOverrides)
+let rawManaged = null; // enterprise policy, if any
 let remotePolicy = null;
 let deviceId = null;
 
@@ -32,30 +35,40 @@ function sanitize(p) {
   return p;
 }
 
-// Created at top level so an event that wakes the worker is never dropped:
-// enqueue works before load() finishes and the queue is persisted on every
-// change.
+// Created at top level so the object exists before load() finishes; it is
+// configured (endpoint/token) by rebuild(). Handlers await `ready` before
+// using it, so no event is dropped on a cold wake.
 const reporter = SR.createReporter({
-  endpoint: '',
-  token: '',
   persist: (queue) => chrome.storage.local.set({ eventQueue: queue }),
 });
 
-function setupAlarms() {
-  chrome.alarms.create(FLUSH_ALARM, { periodInMinutes: 1 });
-  const minutes = Math.max(1, Number(policy.governance.refreshMinutes) || 15);
-  chrome.alarms.create(POLICY_ALARM, { periodInMinutes: minutes });
+// Alarms persist across worker restarts. Creating them unconditionally
+// would reset the schedule on every wake — and the worker wakes on every
+// event — which can postpone flushing indefinitely on an active tab. An
+// alarm is created only when missing, or recreated when its period
+// actually changed.
+async function ensureAlarms() {
+  try {
+    if (!(await chrome.alarms.get(FLUSH_ALARM))) {
+      await chrome.alarms.create(FLUSH_ALARM, { periodInMinutes: 1, delayInMinutes: 1 });
+    }
+    const minutes = Math.max(1, Number(policy.governance.refreshMinutes) || 15);
+    const existing = await chrome.alarms.get(POLICY_ALARM);
+    if (!existing || existing.periodInMinutes !== minutes) {
+      await chrome.alarms.create(POLICY_ALARM, { periodInMinutes: minutes, delayInMinutes: minutes });
+    }
+  } catch (e) { /* alarms are best-effort */ }
 }
 
-// Rebuild the effective policy from the sources instead of merging onto the
-// live one, so rules an administrator deletes actually go away.
+// Rebuild the effective policy from the raw sources instead of merging
+// onto the live one, so rules an administrator deletes actually go away.
 function rebuild() {
-  policy = sanitize(SR.mergePolicy(basePolicy, remotePolicy || {}));
+  policy = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: remotePolicy }));
   reporter.configure({
     endpoint: policy.governance.endpoint,
     token: policy.governance.token,
   });
-  setupAlarms();
+  ensureAlarms();
 }
 
 async function readManaged() {
@@ -76,17 +89,9 @@ async function rebuildBase() {
     deviceId = stored.deviceId;
   }
   reporter.mergeStored(stored.eventQueue || []);
-  const managed = await readManaged();
-  basePolicy = SR.mergePolicy(
-    SR.mergePolicy(SR.defaultPolicy(), stored.policyOverrides || {}),
-    managed || {}
-  );
+  rawLocal = stored.policyOverrides || {};
+  rawManaged = await readManaged();
   rebuild();
-}
-
-async function load() {
-  await rebuildBase();
-  await refreshRemotePolicy();
 }
 
 async function refreshRemotePolicy() {
@@ -110,6 +115,21 @@ async function refreshRemotePolicy() {
   } catch (e) { /* keep the last good policy */ }
 }
 
+// One ready gate: every entry point awaits it. Until the first
+// rebuildBase() resolves, the endpoint is unknown, the device id unset
+// and the policy is just the default — acting earlier would drop events,
+// flush nothing and answer policy requests with the wrong policy. The
+// remote policy refresh trails behind and never gates: it is a network
+// round-trip, and event capture must not wait for it.
+let readyPromise = null;
+function ready() {
+  if (!readyPromise) {
+    readyPromise = rebuildBase();
+    readyPromise.then(() => refreshRemotePolicy(), () => {});
+  }
+  return readyPromise;
+}
+
 // The popup reads this to show pipeline health; the persisted event queue
 // is the source of truth for depth, this records the last flush outcome.
 async function recordFlush(result) {
@@ -120,31 +140,44 @@ async function recordFlush(result) {
         lastFlushOk: !result.error,
         lastError: result.error || '',
         queueDepth: reporter.size(),
+        droppedTotal: reporter.droppedTotal(),
       },
     });
   } catch (e) { /* diagnostics are best-effort */ }
 }
 
-async function flushNow() {
-  await recordFlush(await reporter.flush());
+// A flush triggered by a person ("Send now") may cut through the retry
+// backoff; scheduled flushes wait it out.
+async function flushNow(force) {
+  const result = await reporter.flush({ force });
+  if (!result.deferred) await recordFlush(result);
 }
 
-chrome.runtime.onInstalled.addListener(load);
-chrome.runtime.onStartup.addListener(load);
+chrome.runtime.onInstalled.addListener(() => { ready(); });
+chrome.runtime.onStartup.addListener(() => { ready(); });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name === FLUSH_ALARM) await flushNow();
+  await ready();
+  if (alarm.name === FLUSH_ALARM) await flushNow(false);
   if (alarm.name === POLICY_ALARM) await refreshRemotePolicy();
 });
 
 // Settings saved in the options page (or pushed by an administrator) take
-// effect without a worker restart.
+// effect without a worker restart. Serialized behind `ready` so a change
+// landing during the first load cannot race the device id.
 chrome.storage.onChanged.addListener(async (changes, area) => {
-  if (area === 'local' && changes.policyOverrides) await rebuildBase();
-  if (area === 'managed') await rebuildBase();
+  if (area !== 'local' && area !== 'managed') return;
+  if (area === 'local' && !changes.policyOverrides) return; // our own queue writes
+  await ready();
+  await rebuildBase();
 });
 
-chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+// One toast per tab: with all_frames enabled, mirrored editors and
+// embedded chats can let two frames observe the same submission. Warn
+// toasts pass this gate; blocks always show.
+const toastGate = new Map();
+
+function handle(msg, sender, respond) {
   if (msg && msg.type === 'sam:policy-request') {
     // Least privilege: content scripts see whether the deployment is
     // governed (for messaging) but never the tokens.
@@ -152,23 +185,42 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       governance: Object.assign({}, policy.governance, { token: '', policyToken: '' }),
     });
     respond({ policy: safe });
-    return false;
+    return;
   }
   if (msg && msg.type === 'sam:flush') {
-    // Operator-triggered flush from the popup; reply asynchronously.
-    flushNow().then(
+    flushNow(true).then(
       () => respond({ ok: true }),
       () => respond({ ok: false })
     );
-    return true;
+    return;
   }
   if (msg && msg.type === 'sam:event' && msg.event) {
     const event = Object.assign({}, msg.event, { deviceId });
     if (reporter.enqueue(event)) reporter.flush();
     respond({ ok: true });
-    return false;
+    return;
   }
-  return false;
+  if (msg && msg.type === 'sam:toast-gate') {
+    const tabId = sender && sender.tab && sender.tab.id;
+    if (tabId == null) { respond({ gated: false }); return; }
+    const now = Date.now();
+    if (now - (toastGate.get(tabId) || 0) < 8000) { respond({ gated: true }); return; }
+    if (toastGate.size > 64) toastGate.clear();
+    toastGate.set(tabId, now);
+    respond({ gated: false });
+    return;
+  }
+  respond({});
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  ready().then(
+    () => {
+      try { handle(msg, sender, respond); } catch (e) { respond({}); }
+    },
+    () => respond({ ok: false })
+  );
+  return true; // every reply is asynchronous now
 });
 
-load();
+ready();

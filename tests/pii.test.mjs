@@ -21,3 +21,14 @@ test('check digits reject bad shapes', () => {
 test('no identifiers means no event', () => {
   assert.equal(SR.countMatches('nothing sensitive here').total, 0);
 });
+
+test('one @ in a long run is not quadratic (vendored engine)', () => {
+  // See the library repo for the full story: the email rule used to make
+  // a single '@' in a long word run quadratic (~74s for 300k chars).
+  const text = 'a'.repeat(200000) + '@' + 'a'.repeat(100000) + ' end rajesh@example.com';
+  const t = Date.now();
+  const found = SR.countMatches(text);
+  const ms = Date.now() - t;
+  assert.equal(found.counts.email, 1);
+  assert.ok(ms < 5000, `scan took ${ms}ms — quadratic behaviour is back`);
+});

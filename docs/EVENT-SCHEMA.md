@@ -52,9 +52,11 @@ policy: a `perSite` or `perClass` exception via managed or remote policy.
 - `POST` to the configured endpoint, `content-type: application/json`, optional
   `authorization: Bearer <token>`.
 - Batches of up to 20 events, every minute while the queue is non-empty.
-- Failed deliveries stay queued and are retried; the queue is bounded at 500
-  events (the oldest are dropped first). Nothing is dropped for failing to
-  send.
+- Failed deliveries stay queued and are retried with backoff (Retry-After is
+  honoured); the queue is bounded at 500 events (the oldest are dropped
+  first). A batch the collector rejects permanently (any 4xx but 408/429) is
+  dead-lettered immediately — it would block every event queued behind it —
+  and the dropped count is surfaced in the popup's health panel.
 - The queue is persisted in `chrome.storage.local`, so events survive service
   worker restarts.
 - Consumers should treat delivery as at-least-once: deduplicate on `eventId`

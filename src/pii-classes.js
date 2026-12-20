@@ -37,7 +37,11 @@
   // Regexes — identical shapes to the gateway's rules.
   SR.REGEX = Object.freeze({
     // Standard email shape (the gateway uses its builtin email rule).
-    email: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+    // Bounded local part (RFC: 64 chars): a failed start costs at most
+    // ~128 steps, so one '@' in a long word run cannot make the scan
+    // quadratic. A longer run still matches; the span shrinks to the last
+    // 64 characters of it.
+    email: /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
     // 13–19 digits, contiguous or space/hyphen grouped; Luhn decides.
     creditcard: /(?<!\d)(?<!\d[ -])\d(?:[ -]?\d){12,18}(?![ -]?\d)/g,
     // Aadhaar: leading digit 2–9, optionally space-grouped; Verhoeff decides.

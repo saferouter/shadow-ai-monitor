@@ -4,22 +4,47 @@
  * Sends the metadata envelope to whatever governance endpoint is
  * configured, with a bearer token. No content, ever. Delivery is
  * best-effort: the queue is persisted by the caller, so events survive
- * service-worker restarts, and the queue cap bounds growth — events are
- * never dropped for failing to send.
+ * service-worker restarts, and the queue cap bounds growth.
+ *
+ * Failure handling:
+ *   - Permanent rejections (any 4xx but 408/429) drop the batch. The
+ *     collector has said it will never accept these events; keeping them
+ *     would block every event queued behind them.
+ *   - Retryable failures (network errors, 408, 429, 5xx) keep the batch
+ *     and back off exponentially, honouring Retry-After when present.
+ *     After maxAttempts tries the batch is dead-lettered too, so one
+ *     stuck batch can never block the queue forever.
+ *   - While backing off, flush() defers — the alarm keeps firing every
+ *     minute but no request is made. A forced flush (the popup's
+ *     "Send now") cuts through the backoff.
  */
 (function () {
   'use strict';
   const SR = (globalThis.SR = globalThis.SR || {});
 
+  // Statuses meaning "try again later"; every other 4xx is permanent.
+  const RETRYABLE_STATUS = new Set([408, 429]);
+
   SR.createReporter = function (opts) {
     const maxBatch = opts.maxBatch || 20;
     const maxQueue = opts.maxQueue || 500;
+    const maxAttempts = opts.maxAttempts || 8;
+    // One backoff step with the default base: 2, 4, 8 … capped at an hour.
+    // An explicit 0 (tests) means no delay; the || idiom would read it as
+    // "unset" and silently restore the default.
+    const rawBase = Number(opts.baseDelayMs);
+    const baseDelayMs = opts.baseDelayMs === undefined || Number.isNaN(rawBase)
+      ? 60000
+      : Math.max(0, rawBase);
     const fetchImpl = opts.fetchImpl || ((...a) => fetch(...a));
     const persist = opts.persist || (() => {});
     let endpoint = opts.endpoint || '';
     let token = opts.token || '';
     let queue = (opts.restore || []).slice();
     let inFlight = false;
+    let headAttempts = 0; // consecutive failures of the current head batch
+    let nextAttemptAt = 0; // epoch ms; flush defers until then
+    let dropped = 0; // events dead-lettered (never accepted, never resent)
 
     function save() {
       try {
@@ -58,8 +83,37 @@
       }
     }
 
-    async function flush() {
+    function scheduleRetry(extraMs) {
+      headAttempts += 1;
+      const waitMs = Math.max(Math.min(2 ** headAttempts, 60) * baseDelayMs, extraMs || 0);
+      nextAttemptAt = Date.now() + waitMs;
+      return Math.round(waitMs / 60000);
+    }
+
+    function dropBatch(batch, why) {
+      dropped += batch.length;
+      queue = queue.slice(batch.length);
+      headAttempts = 0;
+      nextAttemptAt = 0;
+      save();
+      return { sent: 0, dropped: batch.length, error: why };
+    }
+
+    // Retry-After is seconds (an HTTP-date is ignored; the backoff covers
+    // it), capped at an hour.
+    function retryAfterMs(res) {
+      const value = res && res.headers && typeof res.headers.get === 'function'
+        ? Number(res.headers.get('retry-after'))
+        : NaN;
+      if (Number.isNaN(value) || value <= 0) return 0;
+      return Math.min(value * 1000, 60 * 60000);
+    }
+
+    async function flush(opts) {
       if (inFlight || queue.length === 0 || !endpoint) return { sent: 0 };
+      if (!(opts && opts.force) && Date.now() < nextAttemptAt) {
+        return { sent: 0, deferred: true, error: 'backing off before the next retry' };
+      }
       inFlight = true;
       const batch = queue.slice(0, maxBatch);
       try {
@@ -71,13 +125,34 @@
           ),
           body: JSON.stringify({ schemaVersion: 1, events: batch }),
         });
-        if (!res.ok) throw new Error(`governance endpoint ${res.status}`);
+        if (!res.ok) {
+          const status = res.status;
+          if (status >= 400 && status < 500 && !RETRYABLE_STATUS.has(status)) {
+            return dropBatch(
+              batch,
+              `governance endpoint ${status}: these events will never be accepted, dropped ${batch.length}`
+            );
+          }
+          if (headAttempts + 1 >= maxAttempts) {
+            return dropBatch(
+              batch,
+              `governance endpoint ${status}: ${maxAttempts} attempts failed, dropped ${batch.length}`
+            );
+          }
+          const minutes = scheduleRetry(retryAfterMs(res));
+          return { sent: 0, error: `governance endpoint ${status} (retry ${headAttempts} in ~${minutes}m)` };
+        }
         queue = queue.slice(batch.length);
+        headAttempts = 0;
+        nextAttemptAt = 0;
         save();
         return { sent: batch.length };
       } catch (e) {
-        // Keep the events for a retry; the queue cap bounds growth.
-        return { sent: 0, error: String(e) };
+        if (headAttempts + 1 >= maxAttempts) {
+          return dropBatch(batch, `${e}: ${maxAttempts} attempts failed, dropped ${batch.length}`);
+        }
+        const minutes = scheduleRetry(0);
+        return { sent: 0, error: `${e} (retry ${headAttempts} in ~${minutes}m)` };
       } finally {
         inFlight = false;
       }
@@ -97,7 +172,7 @@
       enqueue,
       flush,
       size: () => queue.length,
-      hasEndpoint: Boolean(endpoint),
+      droppedTotal: () => dropped,
     };
   };
 })();
