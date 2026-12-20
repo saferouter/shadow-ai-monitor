@@ -18,11 +18,15 @@ jobs:
       - name: Build manifest and run the suite
         run: npm test
       - name: Generated files are committed and current
-        run: git diff --exit-code -- manifest.json src/registry.js
+        run: git diff --exit-code -- manifest.json src/registry.js docs/COVERAGE.md
       - name: Vendored PII implementation is current
         run: |
           curl -fsSL https://raw.githubusercontent.com/saferouter/indian-pii-recognizers/60ac76ad2363e9ee15f8fc14339b057bde6ecdc1/js/indian-pii.js -o /tmp/indian-pii.js
           diff -u /tmp/indian-pii.js src/pii-classes.js
+      - name: Vendored event contract is current (collector 16caeeb)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/saferouter/collector/16caeebfb3511cce864f2733487e758f69c40e67/spec/event-envelope.schema.json -o /tmp/event-envelope.schema.json
+          diff -u /tmp/event-envelope.schema.json tests/fixtures/event-envelope.schema.json
 
   e2e:
     runs-on: ubuntu-24.04
