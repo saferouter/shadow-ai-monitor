@@ -59,3 +59,12 @@ test('per-site rules match subdomains', () => {
   assert.equal(SR.uploadDecision(p, 'www.perplexity.ai'), 'block');
   assert.equal(SR.actionFor(p, 'notperplexity.ai', []), 'warn');
 });
+
+test('managed policy wins over local overrides', () => {
+  // precedence: defaults < local overrides < managed
+  const local = SR.mergePolicy(SR.defaultPolicy(), { defaultAction: 'allow', perSite: { 'chatgpt.com': 'allow' } });
+  const managed = { defaultAction: 'block', perSite: { 'chatgpt.com': 'warn' } };
+  const effective = SR.mergePolicy(local, managed);
+  assert.equal(effective.defaultAction, 'block');
+  assert.equal(effective.perSite['chatgpt.com'], 'warn');
+});

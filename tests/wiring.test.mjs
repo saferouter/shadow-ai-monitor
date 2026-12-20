@@ -22,6 +22,12 @@ test('manifest loads every module content.js needs', () => {
   }
 });
 
+test('the manifest runs the content script in all frames', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url)));
+  assert.equal(manifest.content_scripts[0].all_frames, true, 'embedded iframed chats must be covered');
+  assert.equal(manifest.host_permissions, undefined, 'no host_permissions: no cross-origin fetches to registry sites');
+});
+
 test('the loaded modules expose the content-script API', () => {
   for (const m of ['pii-classes', 'registry', 'policy', 'events']) {
     require(`../src/${m}.js`);

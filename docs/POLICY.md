@@ -1,7 +1,8 @@
 # Policy
 
-Local policy is stored in `chrome.storage.local` under `policyOverrides`; an
-optional remote policy is merged over it. The defaults:
+Local policy is stored in `chrome.storage.local` under `policyOverrides`;
+administrators can push policy via `chrome.storage.managed`, and an optional
+remote policy document is merged on top. The defaults:
 
 ```json
 {
@@ -11,20 +12,32 @@ optional remote policy is merged over it. The defaults:
   "perClass": {},
   "uploadAction": "warn",
   "reportVisits": false,
-  "governance": { "endpoint": "", "token": "", "policyUrl": "", "refreshMinutes": 15 }
+  "governance": { "endpoint": "", "token": "", "policyToken": "", "policyUrl": "", "refreshMinutes": 15 }
 }
 ```
 
 | Field | Values |
 |---|---|
 | `defaultAction` | `warn` · `block` · `audit` · `allow` |
-| `perSite` | hostname → action (e.g. `{"chatgpt.com": "block"}`) |
+| `perSite` | hostname → action (e.g. `{"chatgpt.com": "block"}`); rules cover subdomains |
 | `perClass` | identifier class → action (e.g. `{"aadhaar": "block"}`) |
 | `uploadAction` | action for file drops and file inputs |
 | `reportVisits` | `true` sends one event per page load (default `false`) |
 | `governance.endpoint` | any HTTPS collector; empty = local-only |
 | `governance.token` | bearer token for the endpoint |
-| `governance.policyUrl` | optional JSON policy document fetched every 15 min |
+| `governance.policyToken` | optional separate token for the policy URL |
+| `governance.policyUrl` | optional JSON policy document fetched every `refreshMinutes` |
+
+## Precedence
+
+Sources merge loosest to strictest:
+
+1. defaults
+2. local overrides (`chrome.storage.local.policyOverrides`, the options page)
+3. managed policy (`chrome.storage.managed`, pushed by an administrator; when
+   present the options page locks)
+4. the remote policy document (may shape detection policy; its `governance`
+   keys are ignored so it can never re-point reporting)
 
 ## Resolution
 
@@ -40,9 +53,12 @@ optional remote policy is merged over it. The defaults:
 ```json
 {
   "defaultAction": "block",
-  "perClass": { "aadhaar": "block" },
-  "governance": { "endpoint": "https://governance.example.com/ai/events" }
+  "perClass": { "aadhaar": "block" }
 }
 ```
 
-Merged over the local policy; the same resolution rules apply.
+Merged over the effective base policy; the same resolution rules apply. The
+remote document cannot set `governance` keys: a hijacked policy URL cannot
+re-point the event stream. The policy URL is fetched with
+`governance.policyToken` when configured — the event token is never sent to
+a second host.

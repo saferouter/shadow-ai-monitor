@@ -3,6 +3,11 @@
  *
  * Owns configuration, the device id, policy refresh and the reporter.
  * Classic worker: imports the shared modules with importScripts.
+ *
+ * Policy precedence (loosest to strictest):
+ *   defaults < local overrides < managed policy < remote policy document.
+ * The remote document may shape detection policy but never the reporting
+ * destination (governance keys are stripped before merging).
  */
 importScripts('policy.js', 'events.js', 'reporter.js');
 
@@ -11,8 +16,9 @@ const FLUSH_ALARM = 'sam-flush';
 const POLICY_ALARM = 'sam-policy';
 
 let policy = SR.defaultPolicy();
+let basePolicy = SR.defaultPolicy(); // defaults + local overrides + managed
+let remotePolicy = null;
 let deviceId = null;
-let reporter = null;
 
 function isHttps(url) {
   try { return new URL(url).protocol === 'https:'; } catch (e) { return false; }
@@ -26,12 +32,14 @@ function sanitize(p) {
   return p;
 }
 
-function rebuildReporter() {
-  reporter = SR.createReporter({
-    endpoint: policy.governance.endpoint,
-    token: policy.governance.token,
-  });
-}
+// Created at top level so an event that wakes the worker is never dropped:
+// enqueue works before load() finishes and the queue is persisted on every
+// change.
+const reporter = SR.createReporter({
+  endpoint: '',
+  token: '',
+  persist: (queue) => chrome.storage.local.set({ eventQueue: queue }),
+});
 
 function setupAlarms() {
   chrome.alarms.create(FLUSH_ALARM, { periodInMinutes: 1 });
@@ -39,17 +47,45 @@ function setupAlarms() {
   chrome.alarms.create(POLICY_ALARM, { periodInMinutes: minutes });
 }
 
-async function load() {
-  const stored = await chrome.storage.local.get(['policyOverrides', 'deviceId']);
-  if (!stored.deviceId) {
-    deviceId = crypto.randomUUID();
-    await chrome.storage.local.set({ deviceId });
-  } else {
+// Rebuild the effective policy from the sources instead of merging onto the
+// live one, so rules an administrator deletes actually go away.
+function rebuild() {
+  policy = sanitize(SR.mergePolicy(basePolicy, remotePolicy || {}));
+  reporter.configure({
+    endpoint: policy.governance.endpoint,
+    token: policy.governance.token,
+  });
+  setupAlarms();
+}
+
+async function readManaged() {
+  try {
+    const managed = await chrome.storage.managed.get(null);
+    return managed && Object.keys(managed).length ? managed : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function rebuildBase() {
+  const stored = await chrome.storage.local.get(['policyOverrides', 'deviceId', 'eventQueue']);
+  if (!deviceId) {
+    deviceId = stored.deviceId || crypto.randomUUID();
+    if (stored.deviceId !== deviceId) await chrome.storage.local.set({ deviceId });
+  } else if (stored.deviceId && stored.deviceId !== deviceId) {
     deviceId = stored.deviceId;
   }
-  policy = sanitize(SR.mergePolicy(SR.defaultPolicy(), stored.policyOverrides || {}));
-  rebuildReporter();
-  setupAlarms();
+  reporter.mergeStored(stored.eventQueue || []);
+  const managed = await readManaged();
+  basePolicy = SR.mergePolicy(
+    SR.mergePolicy(SR.defaultPolicy(), stored.policyOverrides || {}),
+    managed || {}
+  );
+  rebuild();
+}
+
+async function load() {
+  await rebuildBase();
   await refreshRemotePolicy();
 }
 
@@ -57,8 +93,11 @@ async function refreshRemotePolicy() {
   const url = policy.governance.policyUrl;
   if (!url || !isHttps(url)) return;
   try {
+    // The policy document gets its own token when one is configured; the
+    // event token is never sent to a second host.
+    const policyToken = policy.governance.policyToken;
     const res = await fetch(url, {
-      headers: policy.governance.token ? { authorization: `Bearer ${policy.governance.token}` } : {},
+      headers: policyToken ? { authorization: `Bearer ${policyToken}` } : {},
     });
     if (!res.ok) return;
     const remote = await res.json();
@@ -66,8 +105,8 @@ async function refreshRemotePolicy() {
     // The remote document may shape policy, never the reporting destination:
     // a hijacked policy URL must not be able to re-point the event stream.
     delete remote.governance;
-    policy = sanitize(SR.mergePolicy(policy, remote));
-    rebuildReporter();
+    remotePolicy = remote;
+    rebuild();
   } catch (e) { /* keep the last good policy */ }
 }
 
@@ -75,27 +114,30 @@ chrome.runtime.onInstalled.addListener(load);
 chrome.runtime.onStartup.addListener(load);
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name === FLUSH_ALARM && reporter) await reporter.flush();
+  if (alarm.name === FLUSH_ALARM) await reporter.flush();
   if (alarm.name === POLICY_ALARM) await refreshRemotePolicy();
 });
 
-// Settings saved in the options page take effect without a worker restart.
+// Settings saved in the options page (or pushed by an administrator) take
+// effect without a worker restart.
 chrome.storage.onChanged.addListener(async (changes, area) => {
-  if (area !== 'local' || !changes.policyOverrides) return;
-  policy = sanitize(SR.mergePolicy(SR.defaultPolicy(), changes.policyOverrides.newValue || {}));
-  rebuildReporter();
-  setupAlarms();
-  await refreshRemotePolicy();
+  if (area === 'local' && changes.policyOverrides) await rebuildBase();
+  if (area === 'managed') await rebuildBase();
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (msg && msg.type === 'sam:policy-request') {
-    respond({ policy });
+    // Least privilege: content scripts see whether the deployment is
+    // governed (for messaging) but never the tokens.
+    const safe = Object.assign({}, policy, {
+      governance: Object.assign({}, policy.governance, { token: '', policyToken: '' }),
+    });
+    respond({ policy: safe });
     return false;
   }
   if (msg && msg.type === 'sam:event' && msg.event) {
     const event = Object.assign({}, msg.event, { deviceId });
-    if (reporter && reporter.enqueue(event)) reporter.flush();
+    if (reporter.enqueue(event)) reporter.flush();
     respond({ ok: true });
     return false;
   }

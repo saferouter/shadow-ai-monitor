@@ -14,6 +14,19 @@
   }
 
   async function load() {
+    // Administrators push policy via chrome.storage.managed; when present it
+    // overrides local settings, so lock the UI.
+    let managed = null;
+    try {
+      managed = await chrome.storage.managed.get(null);
+    } catch (e) { /* managed storage unavailable */ }
+    const isManaged = managed && Object.keys(managed).length > 0;
+    if (isManaged) {
+      document.getElementById('managedNotice').style.display = 'block';
+      for (const id of ['endpoint', 'token', 'policyUrl', 'defaultAction', 'uploadAction', 'perSite', 'perClass', 'save', 'reset']) {
+        document.getElementById(id).disabled = true;
+      }
+    }
     const { policyOverrides } = await chrome.storage.local.get('policyOverrides');
     const p = window.SR.mergePolicy(window.SR.defaultPolicy(), policyOverrides || {});
     $('endpoint').value = p.governance.endpoint;

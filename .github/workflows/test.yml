@@ -9,15 +9,17 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
       - name: Build manifest and run the suite
         run: npm test
+      - name: Generated files are committed and current
+        run: git diff --exit-code -- manifest.json src/registry.js
       - name: Vendored PII implementation is current
         run: |
-          curl -fsSL https://raw.githubusercontent.com/saferouter/indian-pii-recognizers/main/js/indian-pii.js -o /tmp/indian-pii.js
+          curl -fsSL https://raw.githubusercontent.com/saferouter/indian-pii-recognizers/c070c946aff1c173e84e283be1ce690867c7c3d7/js/indian-pii.js -o /tmp/indian-pii.js
           diff -u /tmp/indian-pii.js src/pii-classes.js

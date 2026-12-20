@@ -37,7 +37,7 @@ It should be reviewable in an afternoon.
 
 | Transport | Where it lives |
 |---|---|
-| HTTPS webhook with bearer token | Extension (today) |
+| HTTPS webhook with bearer token | Extension (today) — the collector must send CORS headers permitting the extension origin (`Origin: chrome-extension://<id>`), since the service worker has no host permission for arbitrary endpoints |
 | Slack / Teams incoming webhook | Extension (P0) |
 | OTLP/HTTP | Collector (or extension, P0) |
 | Syslog / UDP | Collector only |

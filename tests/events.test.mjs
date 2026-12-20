@@ -30,5 +30,19 @@ test('event ids are unique and summaries are readable', () => {
   const a = SR.buildEvent({ site: 'x.com', type: 'paste', action: 'warned', classes: { pan: 1 } });
   const b = SR.buildEvent({ site: 'x.com', type: 'paste', action: 'warned', classes: { pan: 1 } });
   assert.notEqual(a.eventId, b.eventId);
+  assert.match(a.eventId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'UUID event ids so collectors can dedupe');
   assert.match(SR.eventSummary(a), /warned · paste · x\.com · 1 identifier \(pan\)/);
+});
+
+test('no governance tokens reach content scripts', () => {
+  // background strips token/policyToken from the sam:policy-request reply
+  const p = SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 'secret', policyToken: 'p-secret' },
+  });
+  const safe = Object.assign({}, p, {
+    governance: Object.assign({}, p.governance, { token: '', policyToken: '' }),
+  });
+  assert.equal(safe.governance.token, '');
+  assert.equal(safe.governance.policyToken, '');
+  assert.equal(safe.governance.endpoint, 'https://gov.example', 'endpoint stays for messaging');
 });

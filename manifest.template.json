@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Shadow AI Monitor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Warns when sensitive information is pasted or uploaded to AI websites, reports metadata to any governance system, and blocks by policy.",
   "minimum_chrome_version": "120",
   "homepage_url": "https://saferouter.in",
@@ -12,6 +12,9 @@
     "128": "icons/icon128.png"
   },
   "permissions": ["storage", "alarms"],
+  "storage": {
+    "managed_schema": "managed-schema.json"
+  },
   "background": {
     "service_worker": "src/background.js"
   },
@@ -25,10 +28,10 @@
         "src/events.js",
         "src/content.js"
       ],
-      "run_at": "document_start"
+      "run_at": "document_start",
+      "all_frames": true
     }
   ],
-  "host_permissions": [],
   "options_ui": {
     "page": "src/options.html",
     "open_in_tab": true

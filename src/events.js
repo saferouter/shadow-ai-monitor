@@ -13,9 +13,14 @@
   SR.buildEvent = function (input) {
     const classes = input.classes || {};
     const total = Object.keys(classes).reduce((n, k) => n + Number(classes[k] || 0), 0);
+    // UUIDs let collectors dedupe; the compact form is the fallback for
+    // contexts without crypto.randomUUID.
+    const eventId = globalThis.crypto && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${(seq++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     return {
       schemaVersion: 1,
-      eventId: `${Date.now().toString(36)}-${(seq++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      eventId,
       ts: new Date().toISOString(),
       site: String(input.site || ''),
       app: String(input.app || input.site || ''),

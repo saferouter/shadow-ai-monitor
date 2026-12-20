@@ -57,8 +57,9 @@
     mobile: /(?<!\d)(?<!\d[ -])[6-9](?:[\-\s]?\d){9}(?![ -]?\d)/g,
     // ABHA: gateway's grouped 14+-digit shape.
     abha: /(?<!\d)\d{2}-\d{4}-\d{4}-\d{4}-\d{2}(?![ -]?\d)/g,
-    // IFSC: 4 letters + 0 + 6 alphanumerics (the 0 is enforced by shape).
-    ifsc: /\b[A-Z]{4}0[A-Z0-9]{6}\b/g,
+    // IFSC: 4 letters + 0 + 6 alphanumerics, case-insensitive like PAN
+    // (the 0 is enforced by shape).
+    ifsc: /\b[A-Za-z]{4}0[A-Za-z0-9]{6}\b/g,
     // Bank accounts: 9–18 digits, contiguous or space/hyphen grouped.
     bank: /(?<!\d)\d(?:[ -]?\d){8,}/g,
   });
@@ -186,12 +187,46 @@
   // Detection counter for the paste-watch path (monitored sites):
   // claims spans in priority order and counts matches per class without
   // rewriting — the read-only half of the engine.
+  //
+  // Two guards keep large pastes cheap:
+  // - digits from common Indic scripts and fullwidth forms are normalised
+  //   to ASCII first (1:1 per character, so offsets stay valid) — matches
+  //   the Python implementation;
+  // - the @-shaped classes (email, upi) are skipped when the text has no
+  //   '@', avoiding quadratic regex backtracking on large @-free inputs.
+  SR.normalizeDigits = function (text) {
+    const ranges = [
+      [0x0660, 0x0669], // Arabic-Indic ٠-٩
+      [0x06F0, 0x06F9], // Extended Arabic-Indic ۰-۹
+      [0x0966, 0x096F], // Devanagari ०-९
+      [0x09E6, 0x09EF], // Bengali ০-৯
+      [0x0A66, 0x0A6F], // Gurmukhi ੦-੯
+      [0x0AE6, 0x0AEF], // Gujarati ૦-૯
+      [0x0B66, 0x0B6F], // Oriya ୦-୯
+      [0x0BE6, 0x0BEF], // Tamil ௦-௯
+      [0x0C66, 0x0C6F], // Telugu ౦-౯
+      [0x0CE6, 0x0CEF], // Kannada ೦-೯
+      [0x0D66, 0x0D6F], // Malayalam ൦-൯
+      [0xFF10, 0xFF19], // Fullwidth ０-９
+    ];
+    const map = {};
+    for (const [base] of ranges) {
+      for (let d = 0; d <= 9; d++) map[base + d] = 48 + d;
+    }
+    return String(text).replace(/[\u0660-\u0669\u06F0-\u06F9\u0966-\u096F\u09E6-\u09EF\u0A66-\u0A6F\u0AE6-\u0AEF\u0B66-\u0B6F\u0BE6-\u0BEF\u0C66-\u0C6F\u0CE6-\u0CEF\u0D66-\u0D6F\uFF10-\uFF19]/g, (ch) =>
+      String.fromCharCode(map[ch.charCodeAt(0)])
+    );
+  };
+
   SR.countMatches = function (text) {
     const counts = {};
     let total = 0;
     if (typeof text !== 'string' || text.length === 0) return { counts, total };
+    text = SR.normalizeDigits(text);
+    const hasAt = text.includes('@');
     const claimed = [];
     for (const className of SR.CLASSES) {
+      if (!hasAt && (className === 'email' || className === 'upi')) continue;
       const re = SR.REGEX[className];
       re.lastIndex = 0;
       let m;

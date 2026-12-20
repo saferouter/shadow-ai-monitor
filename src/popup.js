@@ -9,7 +9,7 @@
     mode.className = 'mode ' + (governed ? 'governed' : 'local');
     document.getElementById('summary').textContent = governed
       ? `Reporting to ${p.governance.endpoint}. Default action: ${p.defaultAction}.`
-      : 'No governance system configured: warnings stay on this device. Default action: warn.';
+      : `No governance system configured: warnings stay on this device. Default action: ${p.defaultAction}.`;
   });
   document.getElementById('open').addEventListener('click', () => chrome.runtime.openOptionsPage());
 })();

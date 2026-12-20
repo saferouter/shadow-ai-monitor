@@ -9,7 +9,7 @@
 (function () {
   'use strict';
   const SR = (globalThis.SR = globalThis.SR || {});
-  SR.VERSION = '0.1.0';
+  SR.VERSION = '0.1.1';
 
   SR.ACTIONS = Object.freeze(['allow', 'audit', 'warn', 'block']);
   const RANK = Object.freeze({ allow: 0, audit: 1, warn: 2, block: 3 });
@@ -24,7 +24,8 @@
       reportVisits: false, // off: submissions only
       governance: {
         endpoint: '', // any HTTPS collector; empty = local-only
-        token: '',
+        token: '', // bearer token for the event endpoint
+        policyToken: '', // optional separate token for the policy URL
         policyUrl: '', // optional remote policy document
         refreshMinutes: 15,
       },
