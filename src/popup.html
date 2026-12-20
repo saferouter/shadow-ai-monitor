@@ -18,17 +18,26 @@
     .health .row b { font-weight: 600; color: #c7d0de; }
     .health .ok { color: #34d399; }
     .health .bad { color: #ef4444; }
+    .quarantine { border-color: rgba(251,191,36,.45); }
+    .quarantine .row b { color: #fbbf24; }
     #flushBtn { display: none; margin-bottom: 8px; }
+    #discardBtn { width: 100%; }
   </style>
 </head>
 <body>
   <h1>Shadow AI Monitor</h1>
   <span id="mode" class="mode local">local</span>
   <p id="summary">Warns when sensitive information goes to AI websites.</p>
+  <div id="quarantine" style="display:none" class="health quarantine">
+    <div class="row"><b id="quarantineText">Held events</b></div>
+    <div class="row" id="quarantineDetail"></div>
+    <button id="discardBtn" style="margin-top:6px">Discard held events</button>
+  </div>
   <div class="health">
     <div class="row"><b>Queue</b><span id="queue">—</span></div>
     <div class="row"><b>Last flush</b><span id="flush">—</span></div>
     <div class="row" id="droppedRow" style="display:none"><b>Dropped</b><span id="dropped" class="bad">0</span></div>
+    <div class="row" id="discardedRow" style="display:none"><b>Discarded</b><span id="discarded">0</span></div>
     <div class="row"><b>Agent</b><span id="version">—</span></div>
   </div>
   <button id="flushBtn">Send queued events now</button>

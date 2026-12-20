@@ -16,6 +16,11 @@ importScripts('policy.js', 'events.js', 'reporter.js');
 const SR = self.SR;
 const FLUSH_ALARM = 'sam-flush';
 const POLICY_ALARM = 'sam-policy';
+// Events stranded by a reporting-destination change. They belong to the
+// previous organization's collector and are never sent anywhere until a
+// person explicitly discards them (see the popup).
+const QUARANTINE_KEY = 'eventQueue:quarantined';
+const QUARANTINE_CAP = 500; // same bound as the live queue
 
 let policy = SR.defaultPolicy();
 let rawLocal = {}; // options-page overrides (policyOverrides)
@@ -65,12 +70,32 @@ async function ensureAlarms() {
 
 // Rebuild the effective policy from the raw sources instead of merging
 // onto the live one, so rules an administrator deletes actually go away.
-function rebuild() {
+// When the reporting destination changes, the reporter quarantines the
+// events queued for the old one; they are parked in storage until a
+// person discards them from the popup — never auto-sent, never
+// auto-deleted. An existing quarantine is kept and extended (two
+// destination changes between popup visits); the oldest quarantine's
+// destination is the one shown.
+async function rebuild() {
   policy = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: remotePolicy }));
-  reporter.configure({
+  const quarantined = reporter.configure({
     endpoint: policy.governance.endpoint,
     token: policy.governance.token,
   });
+  if (quarantined && quarantined.events.length) {
+    try {
+      const stored = await chrome.storage.local.get([QUARANTINE_KEY]);
+      const prior = stored[QUARANTINE_KEY] || {
+        destination: quarantined.destination,
+        events: [],
+        quarantinedAt: new Date().toISOString(),
+      };
+      prior.events = prior.events
+        .concat(quarantined.events)
+        .slice(-QUARANTINE_CAP); // cap oldest-first, like the live queue
+      await chrome.storage.local.set({ [QUARANTINE_KEY]: prior });
+    } catch (e) { /* quarantine persistence is best-effort, like the queue */ }
+  }
   ensureAlarms();
 }
 
@@ -105,7 +130,7 @@ async function rebuildBase() {
   // be looser than the administrator's document.
   remotePolicy = stored.remotePolicyCache || null;
   rawManaged = await readManaged();
-  rebuild();
+  await rebuild();
 }
 
 async function refreshRemotePolicy() {
@@ -128,7 +153,7 @@ async function refreshRemotePolicy() {
     // Cache it: a restarted worker composes from the last good document
     // until the next fetch resolves, instead of from local policy alone.
     chrome.storage.local.set({ remotePolicyCache: remote }).catch(() => {});
-    rebuild();
+    await rebuild();
   } catch (e) { /* keep the last good policy */ }
 }
 
@@ -218,6 +243,31 @@ function handle(msg, sender, respond) {
       () => respond({ ok: true }),
       () => respond({ ok: false })
     );
+    return;
+  }
+  if (msg && msg.type === 'sam:discard-quarantine') {
+    // A person has reviewed the stranded queue and chosen to discard it.
+    // The count is recorded so the loss is never silent — it happened by
+    // decision, and the decision is visible.
+    (async () => {
+      try {
+        const stored = await chrome.storage.local.get([QUARANTINE_KEY, 'quarantineStats']);
+        const held = stored[QUARANTINE_KEY];
+        const n = held && Array.isArray(held.events) ? held.events.length : 0;
+        if (n > 0) {
+          const stats = stored.quarantineStats || { discardedTotal: 0 };
+          stats.discardedTotal += n;
+          stats.lastDiscardedAt = new Date().toISOString();
+          await chrome.storage.local.set({
+            quarantineStats: stats,
+          });
+          await chrome.storage.local.remove(QUARANTINE_KEY);
+        }
+        respond({ ok: true, discarded: n });
+      } catch (e) {
+        respond({ ok: false });
+      }
+    })();
     return;
   }
   if (msg && msg.type === 'sam:event' && msg.event) {

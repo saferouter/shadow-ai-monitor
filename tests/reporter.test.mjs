@@ -236,7 +236,7 @@ test('mergeStored dedupes against the in-memory queue', () => {
   assert.equal(r.size(), 3, 'duplicate ids are not queued twice');
 });
 
-test('configure updates the destination without losing the queue', async () => {
+test('the first configuration adopts the destination without quarantining', async () => {
   const calls = [];
   const r = SR.createReporter({
     endpoint: '',
@@ -246,12 +246,98 @@ test('configure updates the destination without losing the queue', async () => {
     },
   });
   assert.equal(r.enqueue(event(1)), false, 'no endpoint, nothing queued');
-  r.configure({ endpoint: 'https://gov.example/events', token: 't' });
+  assert.equal(r.configure({ endpoint: 'https://gov.example/events', token: 't' }), null);
   r.enqueue(event(3));
   assert.equal(r.size(), 1);
   await r.flush();
   assert.equal(calls[0].url, 'https://gov.example/events');
   assert.equal(calls[0].auth, 'Bearer t');
+});
+
+test('a restored queue is adopted by the first configure, not quarantined', async () => {
+  const calls = [];
+  const r = SR.createReporter({
+    endpoint: '',
+    restore: [event(1), event(2)],
+    fetchImpl: async (url, opts) => {
+      calls.push(JSON.parse(opts.body));
+      return { ok: true };
+    },
+  });
+  assert.equal(r.configure({ endpoint: 'https://gov.example/events', token: 't' }), null);
+  assert.equal(r.size(), 2, 'a worker restart must not strand its own queue');
+  await r.flush();
+  assert.deepEqual(calls[0].events, [event(1), event(2)]);
+});
+
+test('changing the endpoint quarantines the pending queue and starts empty', async () => {
+  const calls = [];
+  const r = SR.createReporter({
+    endpoint: 'https://org-a.example/events',
+    token: 'ta',
+    fetchImpl: async (url, opts) => {
+      calls.push({ url, auth: opts.headers.authorization, body: JSON.parse(opts.body) });
+      return { ok: false, status: 503 }; // events pile up undelivered
+    },
+    baseDelayMs: 0,
+  });
+  r.enqueue(event(1));
+  r.enqueue(event(2));
+  await r.flush(); // fails, stays queued
+
+  const quarantine = r.configure({ endpoint: 'https://org-b.example/events', token: 'tb' });
+  assert.ok(quarantine, 'the pending queue is handed back');
+  assert.equal(quarantine.destination, 'https://org-a.example/events');
+  assert.deepEqual(quarantine.events, [event(1), event(2)]);
+  assert.equal(r.size(), 0, 'the live queue restarts empty');
+
+  r.enqueue(event(9)); // activity after the re-point, destined for B
+  await r.flush({ force: true });
+  assert.equal(calls[1].url, 'https://org-b.example/events');
+  assert.deepEqual(calls[1].body.events, [event(9)], 'only post-change events reach the new destination');
+  assert.equal(calls[1].auth, 'Bearer tb');
+});
+
+test('re-pointing to the same origin (path change) keeps the queue', async () => {
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    token: 't',
+    fetchImpl: async () => ({ ok: true }),
+  });
+  r.enqueue(event(1));
+  assert.equal(r.configure({ endpoint: 'https://gov.example/ingest' }), null, 'same origin, same collector');
+  assert.equal(r.size(), 1);
+});
+
+test('token rotation on the same endpoint keeps the queue', async () => {
+  const calls = [];
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    token: 'old',
+    fetchImpl: async (url, opts) => {
+      calls.push({ auth: opts.headers.authorization, body: JSON.parse(opts.body) });
+      return { ok: true };
+    },
+  });
+  r.enqueue(event(1));
+  assert.equal(r.configure({ endpoint: 'https://gov.example/events', token: 'new' }), null);
+  assert.equal(r.size(), 1, 'rotation is not a destination change');
+  await r.flush();
+  assert.equal(calls[0].auth, 'Bearer new', 'the queued event goes out under the new token');
+});
+
+test('reverting to ungoverned quarantines rather than carrying the queue', async () => {
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    token: 't',
+    fetchImpl: async () => ({ ok: false, status: 503 }),
+    baseDelayMs: 0,
+  });
+  r.enqueue(event(1));
+  const quarantine = r.configure({ endpoint: '', token: '' });
+  assert.ok(quarantine, 'events held, not silently carried into an unknown future');
+  assert.equal(quarantine.events.length, 1);
+  assert.equal(r.size(), 0);
 });
 
 test('no endpoint means nothing is queued', () => {

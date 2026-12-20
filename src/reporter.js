@@ -24,6 +24,11 @@
  * total) are persisted by the caller: Chrome stops an idle service worker
  * without warning, and state that lived only in memory would reset the
  * backoff to every-minute retries and zero the dropped counter.
+ *
+ * Destination changes: pending events are bound to the endpoint they were
+ * queued for. When configure() moves reporting to a different origin, the
+ * pending queue is handed back as a quarantine payload (never sent
+ * anywhere by this module); see configure() below.
  */
 (function () {
   'use strict';
@@ -31,6 +36,14 @@
 
   // Statuses meaning "try again later"; every other 4xx is permanent.
   const RETRYABLE_STATUS = new Set([408, 429]);
+
+  // A destination's identity is its origin: https://gov.example/events and
+  // https://gov.example/other are one collector; a different origin is a
+  // different organization. Unparseable endpoints (never produced by the
+  // sanitizer) compare as opaque strings.
+  function originOf(url) {
+    try { return new URL(url).origin; } catch (e) { return url || ''; }
+  }
 
   SR.createReporter = function (opts) {
     const maxBatch = opts.maxBatch || 20;
@@ -67,12 +80,33 @@
       while (queue.length > maxQueue) queue.shift();
     }
 
-    // Update the destination without losing the queue (the service worker
-    // may reload whenever policy changes).
+    // Update the destination (the service worker may reload whenever policy
+    // changes). Events are queued *for a destination*: when the endpoint
+    // moves to another origin, pending events belong to the old collector
+    // and must never be delivered to the new one (two organizations must
+    // not read each other's telemetry). Those events are returned here as
+    // a quarantine payload — the caller decides their fate; the queue
+    // restarts empty. A token change on the same endpoint is a rotation,
+    // not a destination change, and keeps the queue. The first
+    // configuration of a worker life adopts the restored queue: it was
+    // persisted under that same destination.
     function configure(next) {
-      if (!next) return;
-      if (typeof next.endpoint === 'string') endpoint = next.endpoint;
+      if (!next) return null;
+      let quarantine = null;
+      if (typeof next.endpoint === 'string') {
+        const previous = endpoint;
+        const previousOrigin = originOf(previous);
+        endpoint = next.endpoint;
+        if (previousOrigin && queue.length && originOf(endpoint) !== previousOrigin) {
+          quarantine = { destination: previous, events: queue };
+          queue = [];
+          headAttempts = 0; // retry state belongs to the old destination too
+          nextAttemptAt = 0;
+          save();
+        }
+      }
       if (typeof next.token === 'string') token = next.token;
+      return quarantine;
     }
 
     // Pull in what a previous worker life persisted: its queue (deduped by

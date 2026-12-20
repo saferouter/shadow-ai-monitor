@@ -51,6 +51,10 @@ function makeWorker(opts = {}) {
             state.sets.push(Object.keys(obj));
             Object.assign(state.local, obj);
           },
+          remove: async (keys) => {
+            await tick();
+            for (const k of [].concat(keys)) delete state.local[k];
+          },
         },
         managed: {
           get: async () => {
@@ -248,4 +252,83 @@ test('managed identity reaches content scripts; local overrides cannot forge it'
   });
   const resp2 = await w2.send({ type: 'sam:policy-request' });
   assert.equal('subject' in resp2.policy, false);
+});
+
+// --- destination changes: cross-tenant isolation ---------------------------
+
+test('a destination change quarantines pending events instead of re-pointing them', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
+    stored: { eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')] },
+  });
+  await w.settle(); // cold start under org A: queue restored, adopted
+
+  // The managed policy is pushed again with org B's collector: exactly the
+  // re-enrollment scenario. The held events must never reach org B.
+  w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
+  await w.listeners.changed[0]({}, 'managed');
+  await w.settle();
+
+  const q = w.state.local['eventQueue:quarantined'];
+  assert.ok(q, 'a quarantine record was persisted');
+  assert.equal(q.destination, 'https://org-a.example');
+  assert.deepEqual(
+    [...q.events].map((e) => e.eventId), // spread: vm-realm arrays compare in this realm
+    ['held-1', 'held-2']
+  );
+  assert.equal((w.state.local.eventQueue || []).length, 0, 'the live queue restarts empty');
+});
+
+test('quarantined events are never delivered to the new destination', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
+    stored: { eventQueue: [pasteEvent('held-1')] },
+    fetch: async () => ({ ok: true, status: 200 }),
+  });
+  await w.settle();
+  w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
+  await w.listeners.changed[0]({}, 'managed');
+  await w.settle();
+  await w.listeners.alarm[0]({ name: 'sam-flush' });
+  await w.settle();
+
+  const posts = w.state.fetches.filter((f) => f.url.startsWith('http'));
+  for (const f of posts) {
+    assert.equal(new URL(f.url).origin, 'https://org-b.example');
+    const body = JSON.parse(f.opts.body);
+    for (const e of body.events) {
+      assert.notEqual(e.eventId, 'held-1', 'org A telemetry must not reach org B');
+    }
+  }
+});
+
+test('the discard action records the count and clears the quarantine', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
+    stored: { eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')] },
+  });
+  await w.settle();
+  w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
+  await w.listeners.changed[0]({}, 'managed');
+  await w.settle();
+
+  const resp = await w.send({ type: 'sam:discard-quarantine' });
+  await w.settle();
+  assert.equal(resp.ok, true);
+  assert.equal(resp.discarded, 2);
+  assert.equal(w.state.local['eventQueue:quarantined'], undefined, 'the held events are gone');
+  assert.equal(w.state.local.quarantineStats.discardedTotal, 2, 'the loss is recorded, not silent');
+});
+
+test('a worker restart adopts the current queue without re-quarantining', async () => {
+  // Events in storage belong to the destination they were last queued for;
+  // a cold wake that re-resolves the same endpoint must keep them flowing.
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example', token: 't' } },
+    stored: { eventQueue: [pasteEvent('e0')] },
+    fetch: async () => ({ ok: true, status: 200 }),
+  });
+  await w.settle();
+  assert.equal(w.state.local['eventQueue:quarantined'], undefined, 'no quarantine on restart');
+  assert.equal(w.state.local.eventQueue.length, 1, 'the queue is intact');
 });

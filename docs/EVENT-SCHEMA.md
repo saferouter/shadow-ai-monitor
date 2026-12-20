@@ -67,5 +67,12 @@ against that original event and answers with policy: a `perSite` or
   total) are persisted in `chrome.storage.local`, so events and retry
   behaviour survive service worker restarts — a suspended worker does not
   forget that it is backing off, and the dropped counter does not reset.
+- Events are queued **for a destination**: if the reporting endpoint moves to
+  a different origin (re-enrollment, admin push), the pending events are
+  quarantined in `chrome.storage.local` (`eventQueue:quarantined`) and never
+  sent anywhere — a new organization must not receive the previous one's
+  telemetry. The popup shows the held count and offers an explicit discard,
+  which is recorded. A token rotation on the same endpoint is not a
+  destination change and keeps the queue flowing.
 - Consumers should treat delivery as at-least-once: deduplicate on `eventId`
   (a UUID).
