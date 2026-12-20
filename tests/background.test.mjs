@@ -387,6 +387,48 @@ test('a destination change whose quarantine write fails keeps the events and say
   assert.match(w.state.local.reporterHealth.lastError, /quarantine storage/);
 });
 
+test('quarantine overflow past the 500 cap is counted and visible, not silent', async () => {
+  // The accumulation path: successive re-points extend the SAME
+  // quarantine record, so 500 stranded events plus a second re-point's
+  // queue exceeds the cap. The cap keeps the NEWEST events, the oldest
+  // stranded ones are removed — and the loss must be recorded
+  // (overflowTotal) the way every other loss path is, because these
+  // stranded events are governance telemetry. (The live queue can never
+  // overflow here — its own 500 cap bounds it at enqueue, 1c-4.)
+  const stranded = Array.from({ length: 500 }, (_, i) => pasteEvent(`stranded-${i + 1}`));
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
+    stored: { eventQueue: stranded, reporterMeta: { destination: 'https://org-a.example' } },
+    fetch: async () => ({ ok: false, status: 599 }), // delivery keeps failing: events stay queued
+  });
+  await w.settle();
+
+  // Re-point to org B: the stranded 500 are parked. Then 10 more events
+  // queue up under org B, and a second re-point (org C) parks them onto
+  // the same record: 510 held, 10 past the cap.
+  w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
+  await w.listeners.changed[0]({}, 'managed');
+  await w.settle();
+  assert.equal(w.state.local['eventQueue:quarantined'].events.length, 500, 'the first parking holds all 500');
+  assert.equal(w.state.local.quarantineStats, undefined, 'no overflow yet, no loss record');
+
+  for (let i = 1; i <= 10; i += 1) {
+    await w.send({ type: 'sam:event', event: pasteEvent(`extra-${i}`) });
+  }
+  await w.settle();
+
+  w.state.managed = { governance: { endpoint: 'https://org-c.example', token: 'tc' } };
+  await w.listeners.changed[0]({}, 'managed');
+  await w.settle();
+
+  const q = w.state.local['eventQueue:quarantined'];
+  assert.ok(q, 'the quarantine record was extended');
+  assert.equal(q.events.length, 500, 'the cap holds after the extension');
+  const stats = w.state.local.quarantineStats;
+  assert.equal(stats.overflowTotal, 10, 'the overflow is counted, exactly the events removed');
+  assert.ok(stats.lastOverflowAt, 'the loss is timestamped');
+});
+
 test('quarantined events are never delivered to the new destination', async () => {
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },

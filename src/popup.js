@@ -85,6 +85,14 @@
           $('discardedRow').style.display = discardedTotal > 0 ? 'flex' : 'none';
           $('discarded').textContent = String(discardedTotal);
 
+          // Quarantined events lost to the 500-event capacity: the cap
+          // keeps the newest, so the oldest stranded records were removed.
+          // Shown like the discarded row — a loss by capacity is still a
+          // loss someone should see.
+          const overflowTotal = (quarantineStats && quarantineStats.overflowTotal) || 0;
+          $('overflowRow').style.display = overflowTotal > 0 ? 'flex' : 'none';
+          $('overflow').textContent = String(overflowTotal);
+
           // Delivery mode: full = host permission granted for the collector
           // (CORS-independent); limited = relying on the collector's CORS
           // headers. Visible so a delivery problem is never a mystery.

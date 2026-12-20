@@ -106,16 +106,28 @@ async function ensureAlarms() {
 // leaves the events in the queue (reporting paused) instead of losing
 // them, and the failure reaches the popup (2026-12-20 review, P1-2).
 async function parkQuarantine({ destination, events }) {
-  const stored = await chrome.storage.local.get([QUARANTINE_KEY]);
+  const stored = await chrome.storage.local.get([QUARANTINE_KEY, 'quarantineStats']);
   const prior = stored[QUARANTINE_KEY] || {
     destination,
     events: [],
     quarantinedAt: new Date().toISOString(),
   };
-  prior.events = prior.events
-    .concat(events)
-    .slice(-QUARANTINE_CAP); // cap oldest-first, like the live queue
-  await chrome.storage.local.set({ [QUARANTINE_KEY]: prior });
+  const combined = prior.events.concat(events);
+  const overflowed = Math.max(0, combined.length - QUARANTINE_CAP);
+  prior.events = combined.slice(-QUARANTINE_CAP); // cap oldest-first, like the live queue
+  const update = { [QUARANTINE_KEY]: prior };
+  if (overflowed > 0) {
+    // The oldest stranded events past the cap are gone. Every other loss
+    // path is recorded — the human discard counts into discardedTotal
+    // (popup row) and the live queue counts droppedOverflow (1c-4) — so
+    // an overflow may not be the silent one: count it the same way, and
+    // the popup row reads it straight out of quarantineStats.
+    const stats = stored.quarantineStats || { discardedTotal: 0 };
+    stats.overflowTotal = (stats.overflowTotal || 0) + overflowed;
+    stats.lastOverflowAt = new Date().toISOString();
+    update.quarantineStats = stats;
+  }
+  await chrome.storage.local.set(update);
 }
 
 async function rebuild() {
