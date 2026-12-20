@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Generate src/registry.js and manifest.json from registry/registry.json.
-// Run after editing the registry: npm run build
+// Generate src/registry.js, manifest.json and docs/COVERAGE.md from
+// registry/registry.json. Run after editing the registry: npm run build
 import fs from 'node:fs';
 import path from 'node:path';
 
