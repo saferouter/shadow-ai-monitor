@@ -36,8 +36,8 @@ test('the manifest declares optional — never standing — host permissions', (
   assert.equal(manifest.host_permissions, undefined, 'no standing host_permissions');
   assert.deepEqual(
     [...manifest.optional_host_permissions].sort(),
-    ['http://*/*', 'https://*/*'],
-    'optional_host_permissions must cover the configurable origins'
+    ['https://*/*'],
+    'optional_host_permissions covers the https-only origins the options page accepts'
   );
 });
 

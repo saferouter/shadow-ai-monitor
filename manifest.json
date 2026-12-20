@@ -16,8 +16,7 @@
     "alarms"
   ],
   "optional_host_permissions": [
-    "https://*/*",
-    "http://*/*"
+    "https://*/*"
   ],
   "storage": {
     "managed_schema": "managed-schema.json"
