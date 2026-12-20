@@ -224,6 +224,7 @@ function ready() {
 // is the source of truth for depth, this records the last flush outcome.
 async function recordFlush(result) {
   try {
+    (globalThis.__dbg = globalThis.__dbg || []).push(`recordFlush at=${new Date().toISOString().slice(11, 23)} sent=${result.sent} deferred=${!!result.deferred} err=${result.error || ''}`);
     await chrome.storage.local.set({
       reporterHealth: {
         lastFlushAt: new Date().toISOString(),
@@ -318,7 +319,10 @@ function handle(msg, sender, respond) {
   }
   if (msg && msg.type === 'sam:event' && msg.event) {
     const event = Object.assign({}, msg.event, { deviceId });
-    if (reporter.enqueue(event)) reporter.flush();
+    // Flush through flushNow so a failed enqueue-time delivery is recorded
+    // in reporterHealth — otherwise the popup shows nothing until the next
+    // alarm (up to a minute later) and a delivery outage starts invisible.
+    if (reporter.enqueue(event)) flushNow(false);
     respond({ ok: true });
     return;
   }

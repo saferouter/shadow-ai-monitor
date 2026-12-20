@@ -1,90 +1,29 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Shadow AI Monitor managed policy",
-  "description": "Admin-pushed policy via chrome.storage.managed. Takes precedence over local settings; the remote policy document (if any) still applies on top. See docs/POLICY.md. Unknown keys are ignored by the agent.",
+  "description": "Admin-pushed policy via chrome.storage.managed. Takes precedence over local settings; the remote policy document (if any) still applies on top. See docs/POLICY.md.",
   "type": "object",
   "properties": {
-    "defaultAction": {
-      "type": "string",
-      "enum": [
-        "allow",
-        "audit",
-        "warn",
-        "block"
-      ]
-    },
-    "uploadAction": {
-      "type": "string",
-      "enum": [
-        "allow",
-        "audit",
-        "warn",
-        "block"
-      ]
-    },
-    "uploadScan": {
-      "type": "boolean"
-    },
-    "reportVisits": {
-      "type": "boolean"
-    },
+    "defaultAction": { "type": "string", "enum": ["allow", "audit", "warn", "block"] },
+    "uploadAction": { "type": "string", "enum": ["allow", "audit", "warn", "block"] },
+    "uploadScan": { "type": "boolean" },
+    "reportVisits": { "type": "boolean" },
     "perSite": {
       "type": "object",
-      "additionalProperties": {
-        "type": "string",
-        "enum": [
-          "allow",
-          "audit",
-          "warn",
-          "block"
-        ]
-      }
+      "description": "hostname -> action. Values are validated in policy.js (invalid entries fall back to defaultAction) because Chrome's managed-schema validator rejects additionalProperties/patternProperties as schemas."
     },
     "perClass": {
       "type": "object",
-      "additionalProperties": {
-        "type": "string",
-        "enum": [
-          "allow",
-          "audit",
-          "warn",
-          "block"
-        ]
-      }
+      "description": "identifier class -> action. Same value validation as perSite."
     },
     "governance": {
       "type": "object",
       "properties": {
-        "endpoint": {
-          "type": "string"
-        },
-        "token": {
-          "type": "string"
-        },
-        "policyToken": {
-          "type": "string"
-        },
-        "policyUrl": {
-          "type": "string"
-        },
-        "refreshMinutes": {
-          "type": "integer",
-          "minimum": 1
-        }
-      }
-    },
-    "subject": {
-      "type": "object",
-      "description": "Optional identity stamped onto every event so reports map to people or teams, not just device ids. Only administrative sources may set it; a local override is ignored. Values are truncated to 200/254 characters.",
-      "properties": {
-        "user": {
-          "type": "string",
-          "maxLength": 200
-        },
-        "email": {
-          "type": "string",
-          "maxLength": 254
-        }
+        "endpoint": { "type": "string" },
+        "token": { "type": "string" },
+        "policyToken": { "type": "string" },
+        "policyUrl": { "type": "string" },
+        "refreshMinutes": { "type": "integer", "minimum": 1 }
       }
     }
   }

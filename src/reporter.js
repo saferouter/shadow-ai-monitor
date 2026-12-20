@@ -114,6 +114,7 @@
       if (typeof next.endpoint === 'string') {
         const previous = endpoint;
         const previousOrigin = originOf(previous);
+        (globalThis.__dbg = globalThis.__dbg || []).push(`configure prev=${previous || '(unset)'} next=${next.endpoint} queue=${queue.length} prevOrigin=${previousOrigin || '(null)'}`);
         endpoint = next.endpoint;
         if (previousOrigin && queue.length && originOf(endpoint) !== previousOrigin) {
           quarantine = { destination: previous, events: queue };
@@ -203,6 +204,7 @@
     }
 
     async function flush(opts) {
+      (globalThis.__dbg = globalThis.__dbg || []).push(`flush enter force=${!!(opts && opts.force)} queue=${queue.length} ep=${endpoint}`);
       if (inFlight || queue.length === 0 || !endpoint) return { sent: 0 };
       // Offline is not a failure: no request is attempted and no attempt
       // counted, so a long offline stretch cannot dead-letter the queue.
@@ -259,6 +261,7 @@
         nextAttemptAt = 0;
         paused = null; // the destination accepts us again
         save();
+        (globalThis.__dbg = globalThis.__dbg || []).push(`flush sent=${batch.length} status=${res.status}`);
         return { sent: batch.length };
       } catch (e) {
         if (headAttempts + 1 >= maxAttempts) {
