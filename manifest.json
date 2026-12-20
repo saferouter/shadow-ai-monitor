@@ -54,6 +54,7 @@
         "src/pii-classes.js",
         "src/registry.js",
         "src/policy.js",
+        "src/events.js",
         "src/content.js"
       ],
       "run_at": "document_start"

@@ -23,9 +23,9 @@ source of truth; `npm run build` turns it into the extension's site matches.
 | `domain` | Exact hostname. Subdomains are matched by the extension. |
 | `name` | Display name. |
 | `tier` | 1 mainstream chat · 2 other chat/research · 3 AI-enabled workplace apps. |
-| `type` | general-chat · document-analysis · coding · research · productivity. |
+| `type` | general-chat · document-ai · research-ai · coding-ai · developer-ai · productivity-ai. |
 | `capabilities` | text · file-upload · image-upload · voice · connectors. |
-| `surfaces` | web · desktop · mobile · extension · api. |
+| `surfaces` | web · desktop · mobile · extension · ide · api · office-embedded · whatsapp-embedded. |
 | `paths` | Optional path scope (e.g. `/chat*`). Omitted = whole host. |
 | `policy` | `monitor` (warn and record) or `block` (deny submissions by default). |
 

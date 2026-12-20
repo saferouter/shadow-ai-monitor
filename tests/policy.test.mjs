@@ -47,3 +47,15 @@ test('uploads take the stricter of site and upload action', () => {
   assert.equal(SR.uploadDecision(p, 'chatgpt.com'), 'block');
   assert.equal(SR.uploadDecision(p, 'gemini.google.com'), 'warn');
 });
+
+test('local-only uploads cannot silently allow either', () => {
+  const local = SR.mergePolicy(SR.defaultPolicy(), { defaultAction: 'allow', uploadAction: 'allow' });
+  assert.equal(SR.uploadDecision(local, 'chatgpt.com'), 'warn');
+});
+
+test('per-site rules match subdomains', () => {
+  const p = SR.mergePolicy(SR.defaultPolicy(), { perSite: { 'perplexity.ai': 'block' } });
+  assert.equal(SR.actionFor(p, 'www.perplexity.ai', []), 'block');
+  assert.equal(SR.uploadDecision(p, 'www.perplexity.ai'), 'block');
+  assert.equal(SR.actionFor(p, 'notperplexity.ai', []), 'warn');
+});

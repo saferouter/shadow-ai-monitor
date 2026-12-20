@@ -49,9 +49,20 @@
     return out;
   };
 
+  // Suffix-aware lookup: a rule for `perplexity.ai` also covers
+  // `www.perplexity.ai`, down to the second-level domain.
+  function siteAction(map, site) {
+    let h = String(site || '');
+    while (h.split('.').length >= 2) {
+      if (Object.prototype.hasOwnProperty.call(map, h)) return map[h];
+      h = h.slice(h.indexOf('.') + 1);
+    }
+    return undefined;
+  }
+
   // Strictest of the site rule, the per-class rules and the default.
   SR.actionFor = function (policy, site, classes) {
-    let result = policy.perSite[site] || policy.defaultAction;
+    let result = siteAction(policy.perSite, site) || policy.defaultAction;
     for (const c of classes || []) {
       const a = policy.perClass[c];
       if (a && RANK[a] > RANK[result]) result = a;
@@ -71,7 +82,10 @@
   };
 
   SR.uploadDecision = function (policy, site) {
-    const siteAction = policy.perSite[site] || policy.defaultAction;
-    return RANK[policy.uploadAction] > RANK[siteAction] ? policy.uploadAction : siteAction;
+    const siteLevel = siteAction(policy.perSite, site) || policy.defaultAction;
+    let result = RANK[policy.uploadAction] > RANK[siteLevel] ? policy.uploadAction : siteLevel;
+    // Same invariant as text: local-only mode never silently allows.
+    if (!SR.isGoverned(policy) && result === 'allow') result = 'warn';
+    return result;
   };
 })();

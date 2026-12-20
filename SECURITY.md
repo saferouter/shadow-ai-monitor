@@ -23,6 +23,12 @@ within 30 days for confirmed issues.
   desktop apps, no protection on unmanaged devices).
 - Social engineering of the user.
 
+## Known limitations
+
+- The governance token is stored in `chrome.storage.local` in plaintext (the
+  standard extension-storage limitation). Use a token scoped to the endpoint.
+- Blocking is advisory: a page listener can still read a prevented event.
+
 ## Design commitments
 
 - Metadata only: no prompt, file or matched text is stored or transmitted.

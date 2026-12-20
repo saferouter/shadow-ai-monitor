@@ -39,9 +39,9 @@
     // Standard email shape (the gateway uses its builtin email rule).
     email: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
     // 13–19 digits, contiguous or space/hyphen grouped; Luhn decides.
-    creditcard: /\b\d(?:[ -]?\d){12,18}\b/g,
+    creditcard: /(?<!\d)(?<!\d[ -])\d(?:[ -]?\d){12,18}(?![ -]?\d)/g,
     // Aadhaar: leading digit 2–9, optionally space-grouped; Verhoeff decides.
-    aadhaar: /\b[2-9]\d{3}\s?\d{4}\s?\d{4}\b/g,
+    aadhaar: /(?<!\d)(?<!\d[ -])[2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4}(?![ -]?\d)/g,
     // GSTIN: 2-digit state + PAN + entity code + reserved + check char.
     // Position 14 accepts Z/D/C (TDS/TCS variants) — the checksum decides;
     // over-matching is the safe direction.
@@ -51,16 +51,16 @@
     // UPI ID: local@handle, handle 2–64 letters (gateway's shape).
     upi: /\b[A-Za-z0-9._-]{2,256}@[A-Za-z]{2,64}\b/g,
     // +91-prefixed mobile — prefix must be replaced too; must precede bare.
-    mobile91: /\+91[\-\s]?[6-9](?:[\-\s]?\d){9}\b/g,
+    mobile91: /\+91[\-\s]?[6-9](?:[\-\s]?\d){9}(?![ -]?\d)/g,
     // Bare 10-digit mobile — also catches other grouped 10-digit numbers
     // (account numbers, for instance). The safe direction.
-    mobile: /\b[6-9](?:[\-\s]?\d){9}\b/g,
+    mobile: /(?<!\d)(?<!\d[ -])[6-9](?:[\-\s]?\d){9}(?![ -]?\d)/g,
     // ABHA: gateway's grouped 14+-digit shape.
-    abha: /\b\d{2}-\d{4}-\d{4}-\d{4}-\d{2}\b/g,
+    abha: /(?<!\d)\d{2}-\d{4}-\d{4}-\d{4}-\d{2}(?![ -]?\d)/g,
     // IFSC: 4 letters + 0 + 6 alphanumerics (the 0 is enforced by shape).
     ifsc: /\b[A-Z]{4}0[A-Z0-9]{6}\b/g,
     // Bank accounts: 9–18 digits, contiguous or space/hyphen grouped.
-    bank: /\b\d(?:[ -]?\d){8,17}\b/g,
+    bank: /(?<!\d)\d(?:[ -]?\d){8,}/g,
   });
 
   // --- Validators -------------------------------------------------------
@@ -91,8 +91,10 @@
   const VERHOEFF_INV = [0,4,3,2,1,5,6,7,8,9];
 
   SR.verhoeffValid = function (digits) {
+    const clean = String(digits).replace(/\D/g, '');
+    if (!clean) return false;
     let c = 0;
-    const rev = String(digits).split('').reverse();
+    const rev = clean.split('').reverse();
     for (let i = 0; i < rev.length; i++) {
       c = VERHOEFF_D[c][VERHOEFF_P[i % 8][+rev[i]]];
     }
@@ -101,8 +103,10 @@
 
   // Check digit that makes `prefixDigits + check` Verhoeff-valid.
   SR.verhoeffCheckDigit = function (prefixDigits) {
+    const clean = String(prefixDigits).replace(/\D/g, '');
+    if (!clean) throw new Error('prefix has no digits');
     let c = 0;
-    const rev = String(prefixDigits).split('').reverse();
+    const rev = clean.split('').reverse();
     // The check digit will sit at position 0 of the reversed full number,
     // so existing digits shift one place: use (i+1) % 8.
     for (let i = 0; i < rev.length; i++) {
@@ -113,7 +117,9 @@
 
   // Luhn (credit cards).
   SR.luhnValid = function (digits) {
-    const rev = String(digits).split('').reverse();
+    const clean = String(digits).replace(/\D/g, '');
+    if (!clean) return false;
+    const rev = clean.split('').reverse();
     let sum = 0;
     for (let i = 0; i < rev.length; i++) {
       let d = +rev[i];
@@ -127,7 +133,9 @@
   };
 
   SR.luhnCheckDigit = function (prefixDigits) {
-    const rev = String(prefixDigits).split('').reverse();
+    const clean = String(prefixDigits).replace(/\D/g, '');
+    if (!clean) throw new Error('prefix has no digits');
+    const rev = clean.split('').reverse();
     let sum = 0;
     for (let i = 0; i < rev.length; i++) {
       let d = +rev[i];

@@ -27,6 +27,9 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
   that); it blocks submissions in the page.
 - It does not cover mobile apps, desktop apps or unmanaged devices.
 - It does not read, store or transmit prompt or file content.
+- **Blocking is best-effort.** It stops the default insertion, but a page's own
+  listener can still read the clipboard event. Treat it as a control, not a
+  security sandbox.
 
 ## Install (development)
 

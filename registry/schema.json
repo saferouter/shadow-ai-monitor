@@ -2,22 +2,42 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Shadow AI Monitor registry",
   "type": "object",
-  "required": ["schemaVersion", "apps"],
+  "required": [
+    "schemaVersion",
+    "apps"
+  ],
   "properties": {
-    "schemaVersion": { "const": 2 },
-    "version": { "type": "integer", "minimum": 1 },
-    "_note": { "type": "string" },
-    "license": { "type": "string" },
+    "schemaVersion": {
+      "const": 2
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "_note": {
+      "type": "string"
+    },
+    "license": {
+      "type": "string"
+    },
     "apps": {
       "type": "array",
       "minItems": 1,
-      "items": { "$ref": "#/$defs/app" }
+      "items": {
+        "$ref": "#/$defs/app"
+      }
     }
   },
   "$defs": {
     "app": {
       "type": "object",
-      "required": ["domain", "name", "tier", "type", "policy"],
+      "required": [
+        "domain",
+        "name",
+        "tier",
+        "type",
+        "policy"
+      ],
       "additionalProperties": false,
       "properties": {
         "domain": {
@@ -25,32 +45,71 @@
           "pattern": "^[a-z0-9.-]+$",
           "description": "Exact hostname. Subdomains are matched by the extension."
         },
-        "name": { "type": "string", "minLength": 1 },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
         "tier": {
           "type": "integer",
-          "enum": [1, 2, 3],
+          "enum": [
+            1,
+            2,
+            3
+          ],
           "description": "1 mainstream chat, 2 other chat/research, 3 AI-enabled workplace apps."
         },
         "type": {
           "type": "string",
-          "enum": ["general-chat", "document-analysis", "coding", "research", "productivity"]
+          "enum": [
+            "general-chat",
+            "document-ai",
+            "research-ai",
+            "coding-ai",
+            "developer-ai",
+            "productivity-ai"
+          ]
         },
         "capabilities": {
           "type": "array",
-          "items": { "enum": ["text", "file-upload", "image-upload", "voice", "connectors"] }
+          "items": {
+            "enum": [
+              "text",
+              "file-upload",
+              "image-upload",
+              "voice",
+              "connectors"
+            ]
+          }
         },
         "surfaces": {
           "type": "array",
-          "items": { "enum": ["web", "desktop", "mobile", "extension", "api"] }
+          "items": {
+            "enum": [
+              "web",
+              "desktop",
+              "mobile",
+              "extension",
+              "ide",
+              "api",
+              "office-embedded",
+              "whatsapp-embedded"
+            ]
+          }
         },
         "paths": {
           "type": "array",
-          "items": { "type": "string", "pattern": "^/" },
+          "items": {
+            "type": "string",
+            "pattern": "^/"
+          },
           "description": "Optional path scope (e.g. /chat*). Omitted = whole host."
         },
         "policy": {
           "type": "string",
-          "enum": ["monitor", "block"],
+          "enum": [
+            "monitor",
+            "block"
+          ],
           "description": "monitor = warn and record; block = deny submissions by default."
         }
       }

@@ -1,0 +1,35 @@
+// Wiring test: the content-script bundle must expose everything content.js
+// uses. This is the test that would have caught the two P1s (registry global
+// mismatch and events.js missing from the manifest).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+
+test('manifest loads every module content.js needs', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url)));
+  const js = manifest.content_scripts[0].js;
+  for (const need of [
+    'src/pii-classes.js',
+    'src/registry.js',
+    'src/policy.js',
+    'src/events.js',
+    'src/content.js',
+  ]) {
+    assert.ok(js.includes(need), `${need} missing from manifest content scripts`);
+  }
+});
+
+test('the loaded modules expose the content-script API', () => {
+  for (const m of ['pii-classes', 'registry', 'policy', 'events']) {
+    require(`../src/${m}.js`);
+  }
+  const SR = globalThis.SR;
+  assert.ok(Array.isArray(SR.REGISTRY) && SR.REGISTRY.length > 0, 'SR.REGISTRY missing');
+  assert.equal(typeof SR.buildEvent, 'function', 'SR.buildEvent missing');
+  assert.equal(typeof SR.countMatches, 'function', 'SR.countMatches missing');
+  assert.equal(typeof SR.effectiveAction, 'function', 'SR.effectiveAction missing');
+  assert.equal(typeof SR.uploadDecision, 'function', 'SR.uploadDecision missing');
+});

@@ -17,10 +17,16 @@
   if (!app) return;
 
   let policy = SR.defaultPolicy();
+  let visitReported = false;
 
   function refreshPolicy() {
     chrome.runtime.sendMessage({ type: 'sam:policy-request' }, (resp) => {
-      if (resp && resp.policy) policy = SR.mergePolicy(SR.defaultPolicy(), resp.policy);
+      if (!resp || !resp.policy) return;
+      policy = SR.mergePolicy(SR.defaultPolicy(), resp.policy);
+      if (!visitReported && policy.reportVisits) {
+        visitReported = true;
+        report('visit', 'allowed', {}, 0);
+      }
     });
   }
   refreshPolicy();
@@ -30,7 +36,8 @@
     try {
       let el = document.getElementById('sam-toast');
       const now = Date.now();
-      if (el && now - Number(el.dataset.at || 0) < 8000) return;
+      // Throttle repeats, but a block must always be shown.
+      if (kind !== 'block' && el && now - Number(el.dataset.at || 0) < 8000) return;
       if (!el) {
         el = document.createElement('div');
         el.id = 'sam-toast';
@@ -92,7 +99,7 @@
       e.stopPropagation();
     }
     if (action !== 'allow' && action !== 'audit') toast(messageFor(action, total, classes), action);
-    report('paste', outcome(action), counts, text.length);
+    report('paste', outcome(action), counts, new TextEncoder().encode(text).length);
   }, true);
 
   // ---- file drop --------------------------------------------------------
@@ -125,13 +132,9 @@
     const action = SR.uploadDecision(policy, host);
     if (action === 'block') {
       try { input.value = ''; } catch (err) {}
-      e.preventDefault();
       e.stopPropagation();
     }
     if (action !== 'allow' && action !== 'audit') toast(messageFor(action, 0, []), action);
     report('upload', outcome(action), {}, bytes);
   }, true);
-
-  // ---- optional visit reporting ----------------------------------------
-  if (policy.reportVisits) report('visit', 'allowed', {}, 0);
 })();

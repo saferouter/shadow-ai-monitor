@@ -1,0 +1,23 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build manifest and run the suite
+        run: npm test
+      - name: Vendored PII implementation is current
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/saferouter/indian-pii-recognizers/main/js/indian-pii.js -o /tmp/indian-pii.js
+          diff -u /tmp/indian-pii.js src/pii-classes.js

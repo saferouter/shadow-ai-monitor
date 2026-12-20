@@ -27,15 +27,20 @@
 
   $('save').addEventListener('click', async () => {
     try {
+      const endpoint = $('endpoint').value.trim();
+      const policyUrl = $('policyUrl').value.trim();
+      for (const [value, field] of [[endpoint, 'Event endpoint'], [policyUrl, 'Remote policy URL']]) {
+        if (value && !/^https:\/\//i.test(value)) throw new Error(`${field} must be an https:// URL`);
+      }
       const overrides = {
         defaultAction: $('defaultAction').value,
         uploadAction: $('uploadAction').value,
         perSite: parseJson($('perSite').value, 'per-site overrides'),
         perClass: parseJson($('perClass').value, 'per-identifier overrides'),
         governance: {
-          endpoint: $('endpoint').value.trim(),
+          endpoint,
           token: $('token').value,
-          policyUrl: $('policyUrl').value.trim(),
+          policyUrl,
         },
       };
       await chrome.storage.local.set({ policyOverrides: overrides });
