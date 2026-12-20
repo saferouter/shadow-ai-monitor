@@ -32,6 +32,10 @@
   <h1>Shadow AI Monitor</h1>
   <p class="lead">Warns when sensitive information is pasted or uploaded to AI websites. Optionally reports metadata to your governance system and blocks by policy.</p>
 
+  <p class="lead" style="font-size:0.9rem;border:1px solid #26304a;border-radius:10px;padding:12px 14px">
+    <strong>What this extension can see:</strong> text you paste into the AI sites in the registry is scanned on your device to count identifiers. It never stores or sends that text. If a governance endpoint is configured, it sends metadata events only — site, action, identifier counts and size. See <code>docs/PRIVACY.md</code> in the project.
+  </p>
+
   <fieldset>
     <legend>Governance system (optional)</legend>
     <label for="endpoint">Event endpoint</label>

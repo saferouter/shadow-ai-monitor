@@ -1,0 +1,52 @@
+# Privacy policy
+
+*Shadow AI Monitor, a Chrome extension published by SafeRouter
+(https://saferouter.in). Last updated 2026-12-19.*
+
+## What the extension accesses
+
+- Pages on the AI services listed in the [registry](../registry/registry.json).
+  It runs only on those hosts.
+- Text you paste, and the files you drop or select, **at the moment of
+  submission**, to count identifier classes and file sizes.
+
+The text is processed in the page and discarded. It is never stored and never
+sent anywhere.
+
+## What is stored on your device
+
+- Your settings (policy, endpoint, token, remote policy URL).
+- A random device id generated on first run.
+
+That is all. Uninstalling the extension removes it.
+
+## What is transmitted
+
+Only if a governance endpoint is configured (by you or your organisation):
+metadata events containing the site, app name, submission type, action taken,
+per-class identifier **counts**, byte size, device id, agent version and
+timestamp. No prompt, file or matched text, and no browsing history (visit
+reporting is off by default).
+
+If no endpoint is configured, nothing leaves the device.
+
+## What is not collected
+
+- Prompt or file content, or the values that matched.
+- Browsing history or activity outside the registry sites.
+- Any data by a SafeRouter server. There are no third-party services.
+
+## Third parties
+
+None. The extension contacts only the endpoint configured by the operator.
+
+## Your choices
+
+- Clear the endpoint to run in local-only mode (warnings on the device,
+  nothing reported).
+- Change or remove per-site and per-class rules in settings.
+- Disable or uninstall the extension at any time.
+
+## Contact
+
+contact@saferouter.in
