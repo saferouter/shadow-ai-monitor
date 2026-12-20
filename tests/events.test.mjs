@@ -66,8 +66,15 @@ test('events carry strongIdentifiers when given, never otherwise', () => {
     action: 'blocked',
     classes: { pan: 1 },
     bytes: 12,
+    relatedEventId: 'orig-1',
   });
   assert.equal(request.type, 'exception-request');
+  // Contract (see docs/EVENT-SCHEMA.md "Exception requests"): an appeal
+  // carries the *contested* action and the linkage to the original event;
+  // collectors exclude it from enforcement aggregates by contract, so the
+  // action here is context, not a claim that the submission was blocked.
+  assert.equal(request.action, 'blocked', 'the contested action, kept verbatim');
+  assert.equal(request.relatedEventId, 'orig-1');
 });
 
 test('subject is carried only when an administrator set it, and is capped', () => {

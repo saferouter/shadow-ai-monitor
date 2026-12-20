@@ -51,6 +51,12 @@ nothing else — no free text, by construction. A compliance lead reviews it
 against that original event and answers with policy: a `perSite` or
 `perClass` exception via managed or remote policy.
 
+**Contract note:** the `action` on an appeal is the *contested* action,
+carried for context — it does not mean the submission was actually blocked.
+Collectors (the reference collector included) exclude `exception-request`
+events from enforcement aggregates (blocked totals, webhook alerts) and
+export them at informational severity; the event itself is never dropped.
+
 ## Delivery
 
 - `POST` to the configured endpoint, `content-type: application/json`, optional
