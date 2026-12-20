@@ -37,10 +37,32 @@ text, and a change adding one would be rejected.
 | `strongIdentifiers` | Optional. How many of the matches are *strong* — check-digit valid, a specific shape, or vouched by nearby context (an `account`/`phone`/`PAN` keyword). The rest are shape-only matches away from context (a bare 10-digit number, say). Collectors can use it to triage noise; enforcement counts all matches either way. |
 | `strongClasses` | Optional. Per-class split of `strongIdentifiers` (`strongClasses[k] ≤ classes[k]`, keys a subset of `classes`; the sum equals `strongIdentifiers`). Without it, a collector can only guess which class a strong match belonged to — and would double-count multi-class events in per-class aggregates. |
 | `bytes` | Length of the pasted text or total size of the files. |
-| `scannedBytes` | Uploads only: how many bytes the on-device scan actually read. Absent for pastes. Less than `bytes` when the scan cap (5 MB per submission) or an unscannable type (images, archives, legacy binary Office formats, UTF-16 text) left part of the upload unscanned. |
-| `unscannedFiles` | Uploads only: how many files were expected to be scannable but were not scanned — binary noise on decode, a PDF with no extractable text (image-only, scanned or encrypted), an Office container with no readable text parts, a scannable file over the scan cap, a file over the per-submission file cap (`SR.MAX_SCAN_FILES`), or a scannable file left when the byte budget ran out. Zero or absent when everything offered was scanned; pair it with `scannedBytes` to see under-coverage rather than infer it. |
+| `scannedBytes` | File submissions (upload and drop) only: how many bytes the on-device scan actually read. Absent for pastes and visits. Less than `bytes` when the scan cap (5 MB per submission), the file cap (`SR.MAX_SCAN_FILES`), or an unscannable type (images, archives, legacy binary Office formats, UTF-16 text) left part of the submission unscanned. |
+| `unscannedFiles` | File submissions (upload and drop) only: how many files were expected to be scannable but were not scanned — binary noise on decode, a PDF with no extractable text (image-only, scanned or encrypted), an Office container with no readable text parts, a scannable file over the scan cap, a file over the per-submission file cap (`SR.MAX_SCAN_FILES`), or a scannable file left when the byte budget ran out. Zero or absent when everything offered was scanned; pair it with `scannedBytes` to see under-coverage rather than infer it. |
 | `deviceId` | Random id generated once per browser profile. |
 | `subject` | Only when an administrator set an identity via managed policy or the remote document: `{ "user": "...", "email": "..." }`, truncated to 200/254 characters. Absent otherwise — a local override can never set it, and local-only mode never carries an identity. |
+
+## Per-type semantics
+
+The envelope is one shape for five event kinds; what each kind means is
+pinned by the reference collector's validator (and mirrored by the Rust
+collector), so contract drift is rejected at ingest instead of silently
+aggregating into wrong numbers. The rules encode what this extension's
+emitters already do:
+
+- **`exception-request` requires `relatedEventId`** — an appeal that does
+  not name the event it contests cannot be correlated, so it is rejected
+  rather than stored unlinked.
+- **`visit` carries no identifier counts** — a visit observes navigation
+  only; its class sum is 0 by construction. Identifier counts on a visit
+  are drift and are rejected.
+- **`scannedBytes`/`unscannedFiles` ride file submissions only** — the
+  on-device content scan runs for `upload` and `drop` (the types that
+  carry files); the fields are drift on `paste`, `visit`, and
+  `exception-request`, and are rejected there.
+- Identity strings (`relatedEventId`, `deviceId`, `agentVersion`) must be
+  non-empty when present — an empty link or id is no identity (empty `app`
+  stays exempt: it falls back to the site).
 
 ## Exception requests
 
