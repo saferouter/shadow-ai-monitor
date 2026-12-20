@@ -64,7 +64,9 @@
     // IFSC: 4 letters + 0 + 6 alphanumerics, case-insensitive like PAN
     // (the 0 is enforced by shape).
     ifsc: /\b[A-Za-z]{4}0[A-Za-z0-9]{6}\b/g,
-    // Bank accounts: 9–18 digits, contiguous or space/hyphen grouped.
+    // Bank accounts: 9 or more digits, contiguous or space/hyphen grouped.
+    // (Real Indian accounts are 9-18 digits, but the pattern is
+    // deliberately unbounded — over-matching is the safe direction.)
     bank: /(?<!\d)\d(?:[ -]?\d){8,}/g,
   });
 
