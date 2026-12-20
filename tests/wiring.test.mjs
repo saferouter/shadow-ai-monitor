@@ -16,6 +16,7 @@ test('manifest loads every module content.js needs', () => {
     'src/registry.js',
     'src/policy.js',
     'src/events.js',
+    'src/files.js',
     'src/content.js',
   ]) {
     assert.ok(js.includes(need), `${need} missing from manifest content scripts`);
@@ -29,7 +30,7 @@ test('the manifest runs the content script in all frames', () => {
 });
 
 test('the loaded modules expose the content-script API', () => {
-  for (const m of ['pii-classes', 'registry', 'policy', 'events']) {
+  for (const m of ['pii-classes', 'registry', 'policy', 'events', 'files']) {
     require(`../src/${m}.js`);
   }
   const SR = globalThis.SR;
@@ -38,4 +39,7 @@ test('the loaded modules expose the content-script API', () => {
   assert.equal(typeof SR.countMatches, 'function', 'SR.countMatches missing');
   assert.equal(typeof SR.effectiveAction, 'function', 'SR.effectiveAction missing');
   assert.equal(typeof SR.uploadDecision, 'function', 'SR.uploadDecision missing');
+  assert.equal(typeof SR.uploadScanDecision, 'function', 'SR.uploadScanDecision missing');
+  assert.equal(typeof SR.scanFiles, 'function', 'SR.scanFiles missing');
+  assert.equal(typeof SR.SCAN_LIMIT, 'number', 'SR.SCAN_LIMIT missing');
 });

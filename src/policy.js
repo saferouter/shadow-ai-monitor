@@ -9,7 +9,7 @@
 (function () {
   'use strict';
   const SR = (globalThis.SR = globalThis.SR || {});
-  SR.VERSION = '0.1.1';
+  SR.VERSION = '0.2.0';
 
   SR.ACTIONS = Object.freeze(['allow', 'audit', 'warn', 'block']);
   const RANK = Object.freeze({ allow: 0, audit: 1, warn: 2, block: 3 });
@@ -21,6 +21,7 @@
       perSite: {}, // hostname -> action
       perClass: {}, // identifier class -> action
       uploadAction: 'warn', // file drops and file inputs
+      uploadScan: true, // read text-like and PDF uploads (≤ SR.SCAN_LIMIT bytes) on-device to classify
       reportVisits: false, // off: submissions only
       governance: {
         endpoint: '', // any HTTPS collector; empty = local-only
@@ -44,6 +45,7 @@
     out.governance = Object.assign({}, base.governance || {}, incoming.governance || {});
     out.defaultAction = action(out.defaultAction, base.defaultAction);
     out.uploadAction = action(out.uploadAction, base.uploadAction);
+    out.uploadScan = out.uploadScan !== false; // default on; explicit false disables
     out.reportVisits = Boolean(out.reportVisits);
     for (const k of Object.keys(out.perSite)) out.perSite[k] = action(out.perSite[k], out.defaultAction);
     for (const k of Object.keys(out.perClass)) out.perClass[k] = action(out.perClass[k], out.defaultAction);
@@ -86,6 +88,16 @@
     const siteLevel = siteAction(policy.perSite, site) || policy.defaultAction;
     let result = RANK[policy.uploadAction] > RANK[siteLevel] ? policy.uploadAction : siteLevel;
     // Same invariant as text: local-only mode never silently allows.
+    if (!SR.isGoverned(policy) && result === 'allow') result = 'warn';
+    return result;
+  };
+
+  // Upload decision once contents have been scanned: the stricter of the
+  // size-only decision and the per-class rules the scan surfaced.
+  SR.uploadScanDecision = function (policy, site, classes) {
+    const sizeOnly = SR.uploadDecision(policy, site);
+    const perClass = SR.actionFor(policy, site, classes);
+    let result = RANK[perClass] > RANK[sizeOnly] ? perClass : sizeOnly;
     if (!SR.isGoverned(policy) && result === 'allow') result = 'warn';
     return result;
   };

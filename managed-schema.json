@@ -6,6 +6,7 @@
   "properties": {
     "defaultAction": { "type": "string", "enum": ["allow", "audit", "warn", "block"] },
     "uploadAction": { "type": "string", "enum": ["allow", "audit", "warn", "block"] },
+    "uploadScan": { "type": "boolean" },
     "reportVisits": { "type": "boolean" },
     "perSite": {
       "type": "object",

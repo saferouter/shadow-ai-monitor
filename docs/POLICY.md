@@ -22,6 +22,7 @@ remote policy document is merged on top. The defaults:
 | `perSite` | hostname → action (e.g. `{"chatgpt.com": "block"}`); rules cover subdomains |
 | `perClass` | identifier class → action (e.g. `{"aadhaar": "block"}`) |
 | `uploadAction` | action for file drops and file inputs |
+| `uploadScan` | `true` (default) reads text-like files and PDFs at submission (first 5 MB per submission, on-device) to classify them like pastes; `false` reverts uploads to size-only. Covers dropped, selected and pasted files. |
 | `reportVisits` | `true` sends one event per page load (default `false`) |
 | `governance.endpoint` | any HTTPS collector; empty = local-only |
 | `governance.token` | bearer token for the endpoint |

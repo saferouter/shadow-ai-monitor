@@ -4,7 +4,8 @@
  * Runs only on registry sites. Watches SUBMISSIONS (paste, file drop, file
  * input), never mere visits. Counts identifiers on-device, applies policy,
  * optionally prevents the submission, and reports metadata to the service
- * worker. It never reads or stores the submitted content.
+ * worker. Submission content is read only in memory, to count identifier
+ * classes, and discarded — nothing is stored, and only counts are sent.
  */
 (function () {
   'use strict';
@@ -65,7 +66,7 @@
     } catch (e) { /* page protections: never break the page */ }
   }
 
-  function report(type, action, classes, bytes) {
+  function report(type, action, classes, bytes, scannedBytes) {
     try {
       chrome.runtime.sendMessage({
         type: 'sam:event',
@@ -76,6 +77,7 @@
           action,
           classes,
           bytes,
+          scannedBytes,
         }),
       });
     } catch (e) { /* extension context invalidated: drop silently */ }
@@ -97,8 +99,24 @@
     return `Shadow AI Monitor: ${what}. You are sending personal information to an AI service — remove it, or use an approved tool.`;
   }
 
-  // ---- paste of text ----------------------------------------------------
+  // ---- paste of text or files -------------------------------------------
   document.addEventListener('paste', (e) => {
+    // A pasted file (a screenshot or PDF copied from the desktop) is an
+    // upload, not text: same rules as a drop — the synchronous decision can
+    // prevent it, the scan then enriches the report.
+    let clipFiles = [];
+    try { clipFiles = Array.from((e.clipboardData && e.clipboardData.files) || []); } catch (err) { clipFiles = []; }
+    if (clipFiles.length) {
+      let bytes = 0;
+      for (const f of clipFiles) bytes += f.size || 0;
+      const action = SR.uploadDecision(policy, host);
+      if (action === 'block') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      handleUpload('paste', clipFiles, bytes, { decided: action });
+      return;
+    }
     let text = '';
     try { text = (e.clipboardData && e.clipboardData.getData('text/plain')) || ''; } catch (err) { return; }
     if (!text) return;
@@ -114,39 +132,70 @@
     report('paste', outcome(action), counts, new TextEncoder().encode(text).length);
   }, true);
 
+  // ---- uploads (file drop, file input) ----------------------------------
+  //
+  // A drop cannot be withdrawn once handled, so its block decision stays
+  // synchronous and size-based; the on-device content scan (SR.scanFiles,
+  // capped at SR.SCAN_LIMIT bytes) then enriches the report. A file input
+  // can still be stopped after the scan: the file is not sent until the
+  // form submits, so per-class blocks clear the input.
+  function handleUpload(type, files, bytes, opts) {
+    const decided = opts.decided != null ? opts.decided : SR.uploadDecision(policy, host);
+    const input = opts.input || null;
+    if (input && decided === 'block') {
+      try { input.value = ''; } catch (err) { /* detached input */ }
+    }
+    if (decided !== 'allow' && decided !== 'audit') toast(messageFor(decided, 0, []), decided);
+    if (!policy.uploadScan || typeof SR.scanFiles !== 'function') {
+      report(type, outcome(decided), {}, bytes);
+      return;
+    }
+    SR.scanFiles(files).then(
+      (scan) => {
+        const classes = Object.keys(scan.classes);
+        let action = decided;
+        if (scan.total && input) {
+          action = SR.uploadScanDecision(policy, host, classes);
+          if (action === 'block') {
+            try { input.value = ''; } catch (err) { /* detached input */ }
+          }
+          if (action !== decided && action !== 'allow' && action !== 'audit') {
+            toast(messageFor(action, scan.total, classes), action);
+          }
+        }
+        report(type, outcome(action), scan.classes, bytes, scan.scannedBytes);
+      },
+      () => report(type, outcome(decided), {}, bytes) // scan failed: size-only report
+    );
+  }
+
   // ---- file drop --------------------------------------------------------
   document.addEventListener('drop', (e) => {
-    let files = 0;
-    let bytes = 0;
+    let files;
     try {
-      const list = (e.dataTransfer && e.dataTransfer.files) || [];
-      files = list.length;
-      for (const f of list) bytes += f.size || 0;
+      files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
     } catch (err) { return; }
-    if (!files) return;
+    if (!files.length) return;
+    let bytes = 0;
+    for (const f of files) bytes += f.size || 0;
     const action = SR.uploadDecision(policy, host);
     if (action === 'block') {
       e.preventDefault();
       e.stopPropagation();
     }
-    if (action !== 'allow' && action !== 'audit') toast(messageFor(action, 0, []), action);
-    report('drop', outcome(action), {}, bytes);
+    handleUpload('drop', files, bytes, { decided: action });
   }, true);
 
   // ---- file input -------------------------------------------------------
   document.addEventListener('change', (e) => {
     const input = e.target;
     if (!input || input.tagName !== 'INPUT' || input.type !== 'file') return;
-    const files = input.files || [];
+    const files = Array.from(input.files || []);
     if (!files.length) return;
     let bytes = 0;
     for (const f of files) bytes += f.size || 0;
     const action = SR.uploadDecision(policy, host);
-    if (action === 'block') {
-      try { input.value = ''; } catch (err) {}
-      e.stopPropagation();
-    }
-    if (action !== 'allow' && action !== 'audit') toast(messageFor(action, 0, []), action);
-    report('upload', outcome(action), {}, bytes);
+    if (action === 'block') e.stopPropagation();
+    handleUpload('upload', files, bytes, { decided: action, input });
   }, true);
 })();

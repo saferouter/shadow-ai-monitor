@@ -33,7 +33,7 @@
   <p class="lead">Warns when sensitive information is pasted or uploaded to AI websites. Optionally reports metadata to your governance system and blocks by policy.</p>
 
   <p class="lead" style="font-size:0.9rem;border:1px solid #26304a;border-radius:10px;padding:12px 14px">
-    <strong>What this extension can see:</strong> text you paste into the AI sites in the registry is scanned on your device to count identifiers. It never stores or sends that text. If a governance endpoint is configured, it sends metadata events only — site, action, identifier counts and size. See <code>docs/PRIVACY.md</code> in the project.
+    <strong>What this extension can see:</strong> text you paste into the AI sites in the registry is scanned on your device to count identifiers, and so are the text-like files and PDFs you drop or select (first 5 MB per submission). Nothing is stored or sent — only per-class counts. See <code>docs/PRIVACY.md</code> in the project.
   </p>
 
   <p class="lead" id="managedNotice" style="display:none;font-size:0.9rem;border:1px solid #f59e0b;border-radius:10px;padding:12px 14px;color:#fbbf24">
@@ -79,6 +79,11 @@
     <label for="perClass">Per-identifier overrides (JSON)</label>
     <textarea id="perClass" placeholder='{"aadhaar": "block", "email": "audit"}'></textarea>
     <div class="hint">The strictest rule wins between site, class and default.</div>
+    <label style="display:flex;align-items:center;gap:8px;margin-top:16px;font-weight:600">
+      <input id="uploadScan" type="checkbox" style="width:auto">
+      Scan file uploads on-device
+    </label>
+    <div class="hint">Reads text-like files and PDFs you drop or select (first 5 MB) to count identifiers, exactly like pastes. Contents are discarded; only counts are reported. Images, archives and other binaries stay size-only.</div>
   </fieldset>
 
   <div class="actions">

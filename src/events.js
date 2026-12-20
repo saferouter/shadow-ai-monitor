@@ -29,6 +29,9 @@
       classes,
       totalIdentifiers: total,
       bytes: Number(input.bytes) || 0,
+      // Uploads only: how many of `bytes` the on-device scan actually read
+      // (a cap or an unscannable file leaves the rest unscanned).
+      ...(input.scannedBytes === undefined ? {} : { scannedBytes: Number(input.scannedBytes) || 0 }),
       deviceId: input.deviceId || null,
       agentVersion: SR.VERSION || '0.1.0',
     };

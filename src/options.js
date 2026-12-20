@@ -23,7 +23,7 @@
     const isManaged = managed && Object.keys(managed).length > 0;
     if (isManaged) {
       document.getElementById('managedNotice').style.display = 'block';
-      for (const id of ['endpoint', 'token', 'policyUrl', 'defaultAction', 'uploadAction', 'perSite', 'perClass', 'save', 'reset']) {
+      for (const id of ['endpoint', 'token', 'policyUrl', 'defaultAction', 'uploadAction', 'uploadScan', 'perSite', 'perClass', 'save', 'reset']) {
         document.getElementById(id).disabled = true;
       }
     }
@@ -34,6 +34,7 @@
     $('policyUrl').value = p.governance.policyUrl;
     $('defaultAction').value = p.defaultAction;
     $('uploadAction').value = p.uploadAction;
+    $('uploadScan').checked = p.uploadScan !== false;
     $('perSite').value = Object.keys(p.perSite).length ? JSON.stringify(p.perSite, null, 2) : '';
     $('perClass').value = Object.keys(p.perClass).length ? JSON.stringify(p.perClass, null, 2) : '';
   }
@@ -48,6 +49,7 @@
       const overrides = {
         defaultAction: $('defaultAction').value,
         uploadAction: $('uploadAction').value,
+        uploadScan: $('uploadScan').checked,
         perSite: parseJson($('perSite').value, 'per-site overrides'),
         perClass: parseJson($('perClass').value, 'per-identifier overrides'),
         governance: {

@@ -14,6 +14,9 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
 - **Counts Indian identifiers on-device** (PAN, Aadhaar, GSTIN, UPI IDs, mobile
   numbers, ABHA, IFSC, bank accounts, emails, cards) with check-digit validation
   where one exists. The content never leaves the page.
+- **Scans uploads, not just sizes**: text-like files and PDFs you drop or select
+  are read on-device (first 5 MB per submission) and classified like pastes;
+  images and archives stay size-only. Contents are discarded after counting.
 - **Warns** the employee in-page. **Blocks** the submission when policy says so.
 - **Reports** a metadata event to any HTTPS endpoint you configure, with a
   bearer token. No governance endpoint configured = local-only mode.
@@ -26,7 +29,8 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
 - It cannot block a whole AI site at the network level (use DNS/firewall for
   that); it blocks submissions in the page.
 - It does not cover mobile apps, desktop apps or unmanaged devices.
-- It does not read, store or transmit prompt or file content.
+- It does not store or transmit prompt or file content; contents are read in
+  memory only to count identifiers, then discarded.
 - **Blocking is best-effort.** It stops the default insertion, but a page's own
   listener can still read the clipboard event. Treat it as a control, not a
   security sandbox.

@@ -7,8 +7,10 @@
 
 - Pages on the AI services listed in the [registry](../registry/registry.json).
   It runs only on those hosts.
-- Text you paste, and the files you drop or select, **at the moment of
-  submission**, to count identifier classes and file sizes.
+- Text you paste (including files copied to the clipboard), and the files you
+  drop or select, **at the moment of submission**, to count identifier classes
+  and file sizes. File contents are read only in memory and only up to 5 MB per
+  submission; images, archives and other binaries are measured by size alone.
 
 The text is processed in the page and discarded. It is never stored and never
 sent anywhere.

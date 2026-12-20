@@ -68,3 +68,20 @@ test('managed policy wins over local overrides', () => {
   assert.equal(effective.defaultAction, 'block');
   assert.equal(effective.perSite['chatgpt.com'], 'warn');
 });
+
+test('uploadScan defaults on and only an explicit false disables it', () => {
+  assert.equal(SR.defaultPolicy().uploadScan, true);
+  assert.equal(SR.mergePolicy(SR.defaultPolicy(), {}).uploadScan, true);
+  assert.equal(SR.mergePolicy(SR.defaultPolicy(), { uploadScan: false }).uploadScan, false);
+  assert.equal(SR.mergePolicy(SR.mergePolicy(SR.defaultPolicy(), { uploadScan: false }), {}).uploadScan, false, 'stays off when re-merged');
+});
+
+test('upload scan decision: the stricter of size-only and per-class rules', () => {
+  const p = SR.mergePolicy(SR.defaultPolicy(), { uploadAction: 'warn', perClass: { aadhaar: 'block' } });
+  assert.equal(SR.uploadScanDecision(p, 'x.com', []), 'warn', 'nothing found: size-only decision');
+  assert.equal(SR.uploadScanDecision(p, 'x.com', ['aadhaar']), 'block', 'scan found aadhaar: block');
+  const strict = SR.mergePolicy(SR.defaultPolicy(), { uploadAction: 'block' });
+  assert.equal(SR.uploadScanDecision(strict, 'x.com', []), 'block', 'size-only block stands');
+  const localOnly = SR.mergePolicy(SR.defaultPolicy(), { defaultAction: 'allow', uploadAction: 'allow' });
+  assert.equal(SR.uploadScanDecision(localOnly, 'x.com', []), 'warn', 'local-only never silently allows');
+});
