@@ -109,23 +109,47 @@
     // status so every caller can await durability without a try/catch and
     // without unhandled rejections on the fire-and-forget paths
     // (scheduleRetry, configure, mergeStored).
+    //
+    // Writes are serialized (2026-12-20 review, P1-1): a save captures its
+    // snapshot synchronously — the state at the moment it was requested —
+    // and, when another write is in flight, issues only after the previous
+    // write settles, so the persist target sees one write at a time, in
+    // issue order. Without the chain, a target that does not serialize
+    // internally could complete an older, slower write after a newer one
+    // and leave the OLDEST snapshot stored; with it, the last-issued write
+    // always carries — and lands — the newest state. (Chrome's own
+    // storage.local serializes, but persist is an interface: the agent port
+    // and any future target do not have to.) An uncontended save still
+    // issues synchronously, exactly as before — no caller-visible timing
+    // change when writes do not overlap.
+    let lastWrite = null; // the in-flight (unsettled) write, if any
     function save() {
-      let attempt;
-      try {
-        attempt = Promise.resolve(persist(queue.slice(), {
+      const snapshot = {
+        events: queue.slice(),
+        meta: {
           nextAttemptAt,
           headAttempts,
           dropped,
           droppedOverflow,
           destination: endpoint,
-        }));
-      } catch (e) {
-        attempt = Promise.reject(e);
-      }
-      return attempt.then(
-        () => ({ durable: true }),
-        (e) => ({ durable: false, error: String((e && e.message) || e) })
-      );
+        },
+      };
+      const run = () => {
+        try {
+          return Promise.resolve(persist(snapshot.events, snapshot.meta)).then(
+            () => ({ durable: true }),
+            (e) => ({ durable: false, error: String((e && e.message) || e) })
+          );
+        } catch (e) {
+          return Promise.resolve({ durable: false, error: String((e && e.message) || e) });
+        }
+      };
+      const write = lastWrite ? lastWrite.then(run) : run();
+      lastWrite = write;
+      // Clear the in-flight marker when this write settles, so the next
+      // uncontended save issues synchronously again.
+      write.then(() => { if (lastWrite === write) lastWrite = null; });
+      return write;
     }
 
     // The cap bounds storage; dropping the oldest is the only choice left,
@@ -155,13 +179,15 @@
     // destination at all (a pre-identity build's queue) is quarantined —
     // unprovable provenance is never delivered, and the caller's
     // quarantine store keeps the events rather than destroying them.
-    function configure(next) {
-      if (!next) return null;
-      let quarantine = null;
+    async function configure(next) {
+      if (!next) return { quarantined: null, quarantineError: null };
+      let quarantined = null;
+      let quarantineError = null;
       if (typeof next.endpoint === 'string') {
         const previous = endpoint;
         const previousIdentity = destinationOf(previous);
-        endpoint = next.endpoint;
+        const pendingRestore = restored; // a failed quarantine must not consume
+        endpoint = next.endpoint; // the restored queue's pending decision
         const nextIdentity = destinationOf(endpoint);
         (globalThis.__dbg = globalThis.__dbg || []).push(`configure prev=${previous || '(unset)'} next=${next.endpoint} queue=${queue.length} prevIdentity=${previousIdentity || '(none)'}`);
         let adopt = true;
@@ -179,10 +205,38 @@
           adopt = false;
         }
         if (!adopt && queue.length) {
-          quarantine = { destination: adoptFrom, events: queue };
+          if (typeof next.quarantine === 'function') {
+            // The events leave the queue only once their quarantine copy is
+            // durably stored (2026-12-20 review, P1-2): a failed write must
+            // not silently lose them — the live queue was about to be
+            // cleared and its emptiness persisted, which would strand the
+            // events in no store at all. On failure the pre-configure state
+            // is rolled back (the queue keeps its own destination), reporting
+            // pauses so nothing is delivered anywhere, and the failure is
+            // returned for the popup; the next configure() retries the
+            // quarantine from that truthful base.
+            let stored = true;
+            try {
+              stored = (await next.quarantine({ destination: adoptFrom, events: queue.slice() })) !== false;
+            } catch (e) {
+              stored = false;
+              quarantineError = String((e && e.message) || e);
+            }
+            if (!stored) {
+              endpoint = previous;
+              restored = pendingRestore;
+              paused = 'quarantine';
+              if (!quarantineError) quarantineError = 'quarantine write failed';
+              return { quarantined: null, quarantineError };
+            }
+          }
+          quarantined = { destination: adoptFrom, events: queue };
           queue = [];
           headAttempts = 0; // retry state belongs to the old destination too
           nextAttemptAt = 0;
+          // The quarantine blocker is resolved — only ever unblock our own
+          // pause; an auth pause is resolved by a token rotation.
+          if (paused === 'quarantine') paused = null;
         }
         // Persist the queue's destination so the next restart can make
         // this same decision instead of guessing.
@@ -196,7 +250,7 @@
         headAttempts = 0;
         nextAttemptAt = 0;
       }
-      return quarantine;
+      return { quarantined, quarantineError };
     }
 
     // Pull in what a previous worker life persisted: its queue (deduped by
@@ -262,6 +316,9 @@
     }
 
     function pausedMessage() {
+      if (paused === 'quarantine') {
+        return 'reporting paused: events for the previous destination could not be parked in quarantine storage — the queue is kept and the parking retried on the next policy refresh';
+      }
       return paused === 'config'
         ? 'reporting paused: governance endpoint not found (404) — check the endpoint configuration'
         : 'reporting paused: authentication rejected — check the bearer token';
@@ -286,6 +343,13 @@
     async function flush(opts) {
       (globalThis.__dbg = globalThis.__dbg || []).push(`flush enter force=${!!(opts && opts.force)} queue=${queue.length} ep=${endpoint}`);
       if (inFlight || queue.length === 0 || !endpoint) return { sent: 0 };
+      // An unresolved quarantine holds EVERYTHING: the queued events belong
+      // to the previous destination and were never safely parked, so not
+      // even a forced flush ("Send now") may deliver anywhere — the next
+      // configure() retries the parking, and only its success unpauses.
+      if (paused === 'quarantine') {
+        return { sent: 0, deferred: true, paused, error: pausedMessage() };
+      }
       // Offline is not a failure: no request is attempted and no attempt
       // counted, so a long offline stretch cannot dead-letter the queue.
       // (navigator is absent in tests; the guard keeps them unaffected.)

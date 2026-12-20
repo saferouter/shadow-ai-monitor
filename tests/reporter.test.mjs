@@ -196,7 +196,7 @@ test('a token reconfiguration resumes a paused reporter', async () => {
   assert.equal(r.paused(), 'auth');
   assert.equal(r.size(), 1, 'the batch survived the auth failure');
 
-  r.configure({ token: 'fresh' }); // rotation resolves the pause
+  await r.configure({ token: 'fresh' }); // rotation resolves the pause
   status = 200;
   const result = await r.flush({ force: true });
   assert.equal(result.sent, 1, 'the retained batch is delivered under the new token');
@@ -229,8 +229,8 @@ test('the queue is persisted and restored', async () => {
     endpoint: 'https://gov.example/events',
     persist: (q) => saved.push(q),
   });
-  r.enqueue(event(1));
-  r.enqueue(event(2));
+  await r.enqueue(event(1));
+  await r.enqueue(event(2)); // both writes settled: the second carries both events
   assert.deepEqual(saved.at(-1), [event(1), event(2)]);
 
   // a new worker life restores the queue and drains it
@@ -342,7 +342,7 @@ test('the first configuration adopts the destination without quarantining', asyn
     },
   });
   assert.equal((await r.enqueue(event(1))).queued, false, 'no endpoint, nothing queued');
-  assert.equal(r.configure({ endpoint: 'https://gov.example/events', token: 't' }), null);
+  assert.equal((await r.configure({ endpoint: 'https://gov.example/events', token: 't' })).quarantined, null);
   r.enqueue(event(3));
   assert.equal(r.size(), 1);
   await r.flush();
@@ -360,7 +360,7 @@ test('a restored queue is adopted by the first configure, not quarantined', asyn
       return { ok: true };
     },
   });
-  assert.equal(r.configure({ endpoint: 'https://gov.example/events', token: 't' }), null);
+  assert.equal((await r.configure({ endpoint: 'https://gov.example/events', token: 't' })).quarantined, null);
   assert.equal(r.size(), 2, 'a worker restart must not strand its own queue');
   await r.flush();
   assert.deepEqual(calls[0].events, [event(1), event(2)]);
@@ -381,7 +381,7 @@ test('changing the endpoint quarantines the pending queue and starts empty', asy
   r.enqueue(event(2));
   await r.flush(); // fails, stays queued
 
-  const quarantine = r.configure({ endpoint: 'https://org-b.example/events', token: 'tb' });
+  const quarantine = (await r.configure({ endpoint: 'https://org-b.example/events', token: 'tb' })).quarantined;
   assert.ok(quarantine, 'the pending queue is handed back');
   assert.equal(quarantine.destination, 'https://org-a.example/events');
   assert.deepEqual(quarantine.events, [event(1), event(2)]);
@@ -404,7 +404,7 @@ test('re-pointing to the same origin (path change) quarantines (1c-1)', async ()
     fetchImpl: async () => ({ ok: true }),
   });
   r.enqueue(event(1));
-  const q = r.configure({ endpoint: 'https://gov.example/ingest' });
+  const q = (await r.configure({ endpoint: 'https://gov.example/ingest' })).quarantined;
   assert.ok(q, 'same origin, different path = different destination');
   assert.equal(r.size(), 0);
 });
@@ -420,7 +420,7 @@ test('token rotation on the same endpoint keeps the queue', async () => {
     },
   });
   r.enqueue(event(1));
-  assert.equal(r.configure({ endpoint: 'https://gov.example/events', token: 'new' }), null);
+  assert.equal((await r.configure({ endpoint: 'https://gov.example/events', token: 'new' })).quarantined, null);
   assert.equal(r.size(), 1, 'rotation is not a destination change');
   await r.flush();
   assert.equal(calls[0].auth, 'Bearer new', 'the queued event goes out under the new token');
@@ -434,7 +434,7 @@ test('reverting to ungoverned quarantines rather than carrying the queue', async
     baseDelayMs: 0,
   });
   r.enqueue(event(1));
-  const quarantine = r.configure({ endpoint: '', token: '' });
+  const quarantine = (await r.configure({ endpoint: '', token: '' })).quarantined;
   assert.ok(quarantine, 'events held, not silently carried into an unknown future');
   assert.equal(quarantine.events.length, 1);
   assert.equal(r.size(), 0);
@@ -481,7 +481,7 @@ test('destination identity is origin AND path: a tenant re-point quarantines', a
     persist: () => {},
   });
   r.enqueue(event(1));
-  const q = r.configure({ endpoint: 'https://col.example/tenant-b/events' });
+  const q = (await r.configure({ endpoint: 'https://col.example/tenant-b/events' })).quarantined;
   assert.ok(q, 'same origin, different path = different destination');
   assert.equal(q.events.length, 1);
   assert.equal(r.size(), 0);
@@ -491,18 +491,18 @@ test('destination identity is origin AND path: a tenant re-point quarantines', a
     persist: () => {},
   });
   r2.enqueue(event(2));
-  assert.ok(r2.configure({ endpoint: 'https://other.example/events' }));
+  assert.ok((await r2.configure({ endpoint: 'https://other.example/events' })).quarantined);
 });
 
-test('query and trailing slash do not change the destination identity', () => {
+test('query and trailing slash do not change the destination identity', async () => {
   const r = SR.createReporter({
     endpoint: 'https://col.example/events',
     persist: () => {},
   });
   r.enqueue(event(1));
-  assert.equal(r.configure({ endpoint: 'https://col.example/events?region=in' }), null);
+  assert.equal((await r.configure({ endpoint: 'https://col.example/events?region=in' })).quarantined, null);
   assert.equal(r.size(), 1, 'the queue survives a cosmetic endpoint change');
-  assert.equal(r.configure({ endpoint: 'https://col.example/events/' }), null);
+  assert.equal((await r.configure({ endpoint: 'https://col.example/events/' })).quarantined, null);
   assert.equal(r.size(), 1);
 });
 
@@ -523,14 +523,14 @@ test('a restart keeps the queue when the destination matches what was recorded',
     fetchImpl: async (url, opts) => { calls.push({ url, body: JSON.parse(opts.body) }); return { ok: true }; },
   });
   r2.mergeStored({ eventQueue: saved.at(-1).q, reporterMeta: saved.at(-1).meta });
-  const q = r2.configure({ endpoint: 'https://gov.example/events' });
+  const q = (await r2.configure({ endpoint: 'https://gov.example/events' })).quarantined;
   assert.equal(q, null, 'matching identity adopts the restored queue');
   assert.equal(r2.size(), 1);
   await r2.flush();
   assert.equal(calls.length, 1, 'the adopted queue reaches the collector');
 });
 
-test('a restart quarantines when the destination changed since the queue was persisted', () => {
+test('a restart quarantines when the destination changed since the queue was persisted', async () => {
   const saved = [];
   const r = SR.createReporter({
     endpoint: 'https://tenant-a.col.example/events',
@@ -539,45 +539,45 @@ test('a restart quarantines when the destination changed since the queue was per
   r.enqueue(event(1));
   const r2 = SR.createReporter({ persist: () => {} });
   r2.mergeStored({ eventQueue: saved.at(-1).q, reporterMeta: saved.at(-1).meta });
-  const q = r2.configure({ endpoint: 'https://tenant-b.col.example/events' });
+  const q = (await r2.configure({ endpoint: 'https://tenant-b.col.example/events' })).quarantined;
   assert.ok(q, 'a queue recorded for tenant A is not delivered to tenant B');
   assert.equal(q.destination, 'https://tenant-a.col.example/events');
   assert.equal(r2.size(), 0);
 });
 
-test('a restored queue with no recorded destination is quarantined, not delivered', () => {
+test('a restored queue with no recorded destination is quarantined, not delivered', async () => {
   // A pre-identity build persisted this queue: its provenance is
   // unprovable, so it is never delivered on guesswork. The caller's
   // quarantine store (background.js) keeps the events rather than
   // destroying them.
   const r = SR.createReporter({ persist: () => {} });
   r.mergeStored({ eventQueue: [event(1), event(2)], reporterMeta: { headAttempts: 0, dropped: 0 } });
-  const q = r.configure({ endpoint: 'https://gov.example/events' });
+  const q = (await r.configure({ endpoint: 'https://gov.example/events' })).quarantined;
   assert.ok(q, 'unprovable provenance is not delivered');
   assert.equal(q.events.length, 2);
   assert.equal(r.size(), 0);
 });
 
-test('a queue recorded with an empty destination is adopted (nothing prior to leak)', () => {
+test('a queue recorded with an empty destination is adopted (nothing prior to leak)', async () => {
   // Unreachable via enqueue in production — events need an endpoint —
   // but the rule is explicit: identity '' means no destination existed
   // when these were queued, so the first configure adopts them.
   const r = SR.createReporter({ persist: () => {} });
   r.mergeStored({ eventQueue: [event(1)], reporterMeta: { dropped: 0, destination: '' } });
-  assert.equal(r.configure({ endpoint: 'https://gov.example/events' }), null,
+  assert.equal((await r.configure({ endpoint: 'https://gov.example/events' })).quarantined, null,
     'nothing prior existed to leak from — the queue is adopted');
   assert.equal(r.size(), 1);
 });
 
-test('droppedOverflow survives a restart', () => {
+test('droppedOverflow survives a restart', async () => {
   const saved = [];
   const r = SR.createReporter({
     endpoint: 'https://gov.example/events',
     maxQueue: 1,
     persist: (q, meta) => saved.push({ q, meta }),
   });
-  r.enqueue(event(1));
-  r.enqueue(event(2)); // over the cap: one overflow loss
+  await r.enqueue(event(1));
+  await r.enqueue(event(2)); // over the cap: one overflow loss, write settled
   assert.equal(r.droppedOverflow(), 1);
   assert.ok(saved.at(-1).meta.droppedOverflow === 1, 'overflow loss persisted');
 
@@ -651,4 +651,120 @@ test('a persistence failure is surfaced, not swallowed', async () => {
   assert.equal(dropped.dropped, 1);
   assert.equal(dropped.durable, false, 'a dropped batch says whether the drop persisted');
   assert.equal(r3.droppedTotal(), 1);
+});
+
+// 2026-12-20 review: persistence correctness.
+// P1-1 — writes are serialized through save()'s chain: a persist target
+// that does not serialize internally must still see one write at a time,
+// and the store must end holding the NEWEST snapshot.
+test('an older, slower write cannot land after a newer one', async () => {
+  // This persist target does not serialize: each call rewrites the shared
+  // fake store whenever its own delay elapses. Without the write chain the
+  // older (slower) call would finish last and leave the OLDEST snapshot
+  // stored — exactly the loss the serialization exists to prevent.
+  const store = [];
+  let call = 0;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    persist: (q) => {
+      call += 1;
+      const delay = call === 1 ? 30 : 1; // the FIRST write is the slow one
+      const mine = q.slice();
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          store.length = 0;
+          store.push(...mine);
+          resolve();
+        }, delay);
+      });
+    },
+  });
+  const first = r.enqueue(event(1)); // write 1: slow, snapshot [e1]
+  await r.enqueue(event(2)); // write 2: fast, snapshot [e1, e2]
+  await first;
+  assert.deepEqual(store, [event(1), event(2)], 'the newest snapshot is what the store ends with');
+});
+
+// P1-2 — a failed quarantine write must not silently lose the events: the
+// live queue keeps them, reporting pauses, and the next configure() retries.
+test('a failed quarantine write keeps the queue, pauses reporting, and is retried', async () => {
+  const calls = [];
+  const r = SR.createReporter({
+    endpoint: 'https://org-a.example/events',
+    token: 'ta',
+    fetchImpl: async (url, opts) => {
+      calls.push({ url, auth: opts.headers.authorization });
+      return { ok: true };
+    },
+  });
+  await r.enqueue(event(1));
+  await r.enqueue(event(2));
+
+  let attempts = 0;
+  const flakyWriter = async () => {
+    attempts += 1;
+    if (attempts === 1) throw new Error('storage full');
+  };
+
+  const first = await r.configure({
+    endpoint: 'https://org-b.example/events',
+    token: 'tb',
+    quarantine: flakyWriter,
+  });
+  assert.equal(first.quarantined, null, 'nothing is claimed parked');
+  assert.match(first.quarantineError, /storage full/, 'the failure is named, not swallowed');
+  assert.equal(r.size(), 2, 'the events stay in the live queue — nothing lost');
+  assert.equal(r.paused(), 'quarantine');
+
+  // Not even a forced flush ("Send now") may deliver anywhere while the
+  // parking is unresolved: the events belong to the old destination and
+  // have no safe store yet.
+  const held = await r.flush({ force: true });
+  assert.equal(held.sent, 0);
+  assert.equal(held.deferred, true);
+  assert.equal(held.paused, 'quarantine');
+  assert.match(held.error, /quarantine storage/);
+  assert.equal(calls.length, 0, 'nothing reached any destination');
+
+  // The next configure() retries the parking; success clears the queue and
+  // unblocks reporting — and the parked payload is the old destination's.
+  const second = await r.configure({
+    endpoint: 'https://org-b.example/events',
+    token: 'tb',
+    quarantine: async () => {},
+  });
+  assert.ok(second.quarantined, 'the retry parks the events');
+  assert.equal(second.quarantined.destination, 'https://org-a.example/events');
+  assert.deepEqual(second.quarantined.events, [event(1), event(2)]);
+  assert.equal(r.size(), 0, 'the live queue restarts empty');
+  assert.equal(r.paused(), null, 'the pause was only ever the unresolved parking');
+});
+
+test('a failed restored-queue quarantine is retried, not adopted', async () => {
+  // The restored queue's fate (adopt/quarantine) must survive a failed
+  // parking: the rollback restores the pending decision, so the next
+  // configure() re-decides by the recorded destination instead of adopting
+  // the events for whatever destination arrives.
+  const r = SR.createReporter({ persist: () => {} });
+  r.mergeStored({
+    eventQueue: [event(1)],
+    reporterMeta: { destination: 'https://tenant-a.col.example/events' },
+  });
+  let fail = true;
+  const first = await r.configure({
+    endpoint: 'https://tenant-b.col.example/events',
+    quarantine: async () => {
+      if (fail) throw new Error('no storage');
+    },
+  });
+  assert.match(first.quarantineError, /no storage/);
+  assert.equal(r.size(), 1, 'the restored queue is kept');
+  fail = false;
+  const second = await r.configure({
+    endpoint: 'https://tenant-b.col.example/events',
+    quarantine: async () => {},
+  });
+  assert.ok(second.quarantined, 'the retry parks the restored queue');
+  assert.equal(second.quarantined.destination, 'https://tenant-a.col.example/events');
+  assert.equal(r.size(), 0);
 });

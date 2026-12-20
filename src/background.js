@@ -99,6 +99,25 @@ async function ensureAlarms() {
 // auto-deleted. An existing quarantine is kept and extended (two
 // destination changes between popup visits); the oldest quarantine's
 // destination is the one shown.
+// The quarantine writer handed to the reporter: extend the stored
+// quarantine (never auto-sent, never auto-deleted; an existing quarantine
+// is kept and extended, the oldest's destination is the one shown).
+// configure() awaits this BEFORE clearing its live queue — a rejection
+// leaves the events in the queue (reporting paused) instead of losing
+// them, and the failure reaches the popup (2026-12-20 review, P1-2).
+async function parkQuarantine({ destination, events }) {
+  const stored = await chrome.storage.local.get([QUARANTINE_KEY]);
+  const prior = stored[QUARANTINE_KEY] || {
+    destination,
+    events: [],
+    quarantinedAt: new Date().toISOString(),
+  };
+  prior.events = prior.events
+    .concat(events)
+    .slice(-QUARANTINE_CAP); // cap oldest-first, like the live queue
+  await chrome.storage.local.set({ [QUARANTINE_KEY]: prior });
+}
+
 async function rebuild() {
   // The cached document composes only while it is fresh (1c-8): past the
   // TTL it no longer speaks for the administrator, and the composition
@@ -107,23 +126,32 @@ async function rebuild() {
     ? remotePolicy.doc
     : null;
   policy = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: remoteDoc }));
-  const quarantined = reporter.configure({
+  const { quarantined, quarantineError } = await reporter.configure({
     endpoint: policy.governance.endpoint,
     token: policy.governance.token,
+    quarantine: parkQuarantine,
   });
-  if (quarantined && quarantined.events.length) {
+  if (quarantineError) {
+    // Visible immediately, not on the next flush attempt: the popup's
+    // pipeline-health row reads this record and says why delivery stopped.
+    await recordFlush({
+      deferred: true,
+      paused: 'quarantine',
+      error: `quarantine write failed: ${quarantineError}`,
+    });
+  } else if (quarantined && quarantined.events.length) {
+    // A parked quarantine resolves a previous failure's pause: rewrite only
+    // the pause/error fields — no synthetic "flush ok" timestamp is claimed
+    // for a flush that did not happen.
     try {
-      const stored = await chrome.storage.local.get([QUARANTINE_KEY]);
-      const prior = stored[QUARANTINE_KEY] || {
-        destination: quarantined.destination,
-        events: [],
-        quarantinedAt: new Date().toISOString(),
-      };
-      prior.events = prior.events
-        .concat(quarantined.events)
-        .slice(-QUARANTINE_CAP); // cap oldest-first, like the live queue
-      await chrome.storage.local.set({ [QUARANTINE_KEY]: prior });
-    } catch (e) { /* quarantine persistence is best-effort, like the queue */ }
+      const stored = await chrome.storage.local.get(['reporterHealth']);
+      const health = stored.reporterHealth;
+      if (health && health.paused === 'quarantine') {
+        await chrome.storage.local.set({
+          reporterHealth: { ...health, paused: '', lastError: '' },
+        });
+      }
+    } catch (e) { /* diagnostics are best-effort */ }
   }
   // The remote-policy state describes the policy just composed; it is
   // only meaningful once policy (incl. its policyUrl) is up to date.

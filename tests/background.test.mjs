@@ -50,6 +50,9 @@ function makeWorker(opts = {}) {
           set: async (obj) => {
             await tick();
             state.sets.push(Object.keys(obj));
+            if (opts.failSetFor && Object.keys(obj).some((k) => opts.failSetFor(k))) {
+              throw new Error('storage write failed (simulated)');
+            }
             Object.assign(state.local, obj);
           },
           remove: async (keys) => {
@@ -350,6 +353,38 @@ test('a destination change quarantines pending events instead of re-pointing the
     ['held-1', 'held-2']
   );
   assert.equal((w.state.local.eventQueue || []).length, 0, 'the live queue restarts empty');
+});
+
+test('a destination change whose quarantine write fails keeps the events and says so (P1-2)', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
+    stored: { eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')], reporterMeta: { destination: 'https://org-a.example' } },
+    failSetFor: (k) => k === 'eventQueue:quarantined', // the parking write fails
+    fetch: async () => ({ ok: true, status: 200 }),
+  });
+  await w.settle();
+
+  w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
+  await w.listeners.changed[0]({}, 'managed');
+  await w.settle();
+
+  // Nothing was parked, so nothing may be claimed parked — and the events
+  // must still be in the live queue, not silently gone.
+  assert.equal(w.state.local['eventQueue:quarantined'], undefined, 'no quarantine record was written');
+  assert.equal((w.state.local.eventQueue || []).length, 2, 'the events stay queued, not lost');
+
+  // The failure is visible immediately: the popup's health record names it.
+  assert.equal(w.state.local.reporterHealth.paused, 'quarantine');
+  assert.match(w.state.local.reporterHealth.lastError, /quarantine write failed/);
+  assert.ok(w.state.local.reporterHealth.lastFlushOk === false);
+
+  // Reporting must not deliver anywhere while unresolved — a forced flush
+  // ("Send now") defers with the recorded reason; no fetch is attempted.
+  await w.send({ type: 'sam:flush' });
+  await w.settle();
+  assert.equal(w.state.fetches.length, 0, 'no fetch reached any destination');
+  assert.equal(w.state.local.reporterHealth.paused, 'quarantine', 'the pause persists after the flush attempt');
+  assert.match(w.state.local.reporterHealth.lastError, /quarantine storage/);
 });
 
 test('quarantined events are never delivered to the new destination', async () => {
