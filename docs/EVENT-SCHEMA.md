@@ -35,17 +35,20 @@ text, and a change adding one would be rejected.
 | `totalIdentifiers` | Sum of `classes`. |
 | `strongIdentifiers` | Optional. How many of the matches are *strong* — check-digit valid, a specific shape, or vouched by nearby context (an `account`/`phone`/`PAN` keyword). The rest are shape-only matches away from context (a bare 10-digit number, say). Collectors can use it to triage noise; enforcement counts all matches either way. |
 | `bytes` | Length of the pasted text or total size of the files. |
-| `scannedBytes` | Uploads only: how many bytes the on-device scan read. Absent for pastes. Less than `bytes` when the scan cap (5 MB per submission) or an unscannable type (images, archives) left part of the upload unscanned. |
+| `scannedBytes` | Uploads only: how many bytes the on-device scan actually read. Absent for pastes. Less than `bytes` when the scan cap (5 MB per submission) or an unscannable type (images, archives, office documents, UTF-16 text) left part of the upload unscanned. |
+| `unscannedFiles` | Uploads only: how many text/PDF files were expected to be scannable but yielded nothing — binary noise on decode, a PDF with no extractable text (image-only, scanned or encrypted), or a PDF over the scan cap. Zero or absent when everything offered was scanned; pair it with `scannedBytes` to see under-coverage rather than infer it. |
 | `deviceId` | Random id generated once per browser profile. |
 
 ## Exception requests
 
 A `type: "exception-request"` event is one employee click on the warning's
-"Report a false positive" link. It carries the contested `action`, the
-`classes` and `bytes` of the flagged submission, and nothing else — no free
-text, by construction. A compliance lead reviews it against the original
-event (match on `site` + `deviceId` + close timestamps) and answers with
-policy: a `perSite` or `perClass` exception via managed or remote policy.
+"Report a false positive" link (the link appears only when a governance
+endpoint is configured — in local-only mode there is nothing to report to).
+It carries the contested `action`, the `classes` and `bytes` of the flagged
+submission, a `relatedEventId` pointing at the event it contests, and
+nothing else — no free text, by construction. A compliance lead reviews it
+against that original event and answers with policy: a `perSite` or
+`perClass` exception via managed or remote policy.
 
 ## Delivery
 
@@ -56,8 +59,12 @@ policy: a `perSite` or `perClass` exception via managed or remote policy.
   honoured); the queue is bounded at 500 events (the oldest are dropped
   first). A batch the collector rejects permanently (any 4xx but 408/429) is
   dead-lettered immediately — it would block every event queued behind it —
-  and the dropped count is surfaced in the popup's health panel.
-- The queue is persisted in `chrome.storage.local`, so events survive service
-  worker restarts.
+  and the dropped count is surfaced in the popup's health panel. Being
+  offline defers without counting an attempt, so a long offline stretch
+  cannot dead-letter the queue.
+- The queue and the retry state (backoff deadline, attempt count, dropped
+  total) are persisted in `chrome.storage.local`, so events and retry
+  behaviour survive service worker restarts — a suspended worker does not
+  forget that it is backing off, and the dropped counter does not reset.
 - Consumers should treat delivery as at-least-once: deduplicate on `eventId`
   (a UUID).

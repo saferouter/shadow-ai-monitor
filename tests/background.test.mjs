@@ -194,6 +194,31 @@ test('the flush alarm drains the queue once the worker is ready', async () => {
   assert.equal(w.state.fetches.length, 1, 'exactly one POST, from the alarm');
 });
 
+test('the last good remote policy survives a restart', async () => {
+  // A previous worker life fetched and cached a remote document.
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example' } },
+    stored: { remotePolicyCache: { defaultAction: 'block', perSite: { 'x.com': 'block' } } },
+    fetch: async () => ({ ok: false, status: 599 }), // the refresh fails this life
+  });
+  const resp = await w.send({ type: 'sam:policy-request' });
+  assert.equal(resp.policy.defaultAction, 'block', 'the cached document governs before any fetch');
+  assert.equal(resp.policy.perSite['x.com'], 'block');
+  // a successful refresh replaces the cache — and a remote document cannot
+  // loosen below the floor (managed set no default, so `warn` holds; the
+  // remote `block` tightens it)
+  const w2 = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example', policyUrl: 'https://gov.example/policy' } },
+    stored: { remotePolicyCache: { defaultAction: 'warn' } },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ defaultAction: 'block' }) }),
+  });
+  await w2.settle();
+  const cache = w2.state.local.remotePolicyCache;
+  assert.deepEqual(cache, { defaultAction: 'block' }, 'the cache tracks the newest good document');
+  const resp2 = await w2.send({ type: 'sam:policy-request' });
+  assert.equal(resp2.policy.defaultAction, 'block');
+});
+
 test('the toast gate allows one toast per tab window', async () => {
   const w = makeWorker({});
   const first = await w.send({ type: 'sam:toast-gate' }, { tab: { id: 1 } });

@@ -38,6 +38,11 @@
       // Uploads only: how many of `bytes` the on-device scan actually read
       // (a cap or an unscannable file leaves the rest unscanned).
       ...(input.scannedBytes === undefined ? {} : { scannedBytes: Number(input.scannedBytes) || 0 }),
+      // Uploads only: text/PDF files expected to be scannable that yielded
+      // nothing — makes under-coverage visible instead of silent.
+      ...(input.unscannedFiles === undefined ? {} : { unscannedFiles: Number(input.unscannedFiles) || 0 }),
+      // Exception requests only: the eventId of the event being contested.
+      ...(input.relatedEventId === undefined ? {} : { relatedEventId: String(input.relatedEventId || '') }),
       deviceId: input.deviceId || null,
       agentVersion: SR.VERSION || '0.1.0',
     };

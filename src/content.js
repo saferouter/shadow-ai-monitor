@@ -39,6 +39,7 @@
   // read or remove the message node (only the empty host element).
   let toastHost = null;
   let toastBox = null;
+  let toastTimer = null;
 
   function showToast(message, kind, ctx) {
     try {
@@ -64,7 +65,9 @@
       toastBox.replaceChildren(msg);
       toastBox.style.borderColor = kind === 'block' ? '#ef4444' : '#f59e0b';
       toastBox.style.display = 'block';
-      if (ctx) {
+      if (ctx && SR.isGoverned(policy)) {
+        // The escape hatch only exists when a governance stream is listening
+        // to receive the contest — in local-only mode nothing would be sent.
         const link = document.createElement('a');
         link.href = '#';
         link.textContent = 'Not sensitive? Report a false positive';
@@ -76,7 +79,8 @@
         });
         toastBox.appendChild(link);
       }
-      setTimeout(() => { toastBox.style.display = 'none'; }, 8000);
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toastBox.style.display = 'none'; }, 8000);
     } catch (e) { /* page protections: never break the page */ }
   }
 
@@ -105,7 +109,8 @@
 
   // One employee-facing escape hatch: contest a flag. The request is
   // metadata only — the contested action and the class counts, never the
-  // submission — and lands in the same governance stream for review.
+  // submission — and lands in the same governance stream for review, linked
+  // to the event it contests.
   function reportException(ctx, link) {
     try {
       chrome.runtime.sendMessage({
@@ -117,6 +122,7 @@
           action: ctx.action,
           classes: ctx.classes,
           bytes: ctx.bytes,
+          relatedEventId: ctx.eventId,
         }),
       });
     } catch (e) { return; /* extension context invalidated */ }
@@ -129,14 +135,13 @@
 
   function report(type, action, classes, bytes, extra) {
     try {
-      chrome.runtime.sendMessage({
-        type: 'sam:event',
-        event: SR.buildEvent(Object.assign(
-          { site: host, app: app.name, type, action, classes, bytes },
-          extra || {}
-        )),
-      });
-    } catch (e) { /* extension context invalidated: drop silently */ }
+      const event = SR.buildEvent(Object.assign(
+        { site: host, app: app.name, type, action, classes, bytes },
+        extra || {}
+      ));
+      chrome.runtime.sendMessage({ type: 'sam:event', event });
+      return event;
+    } catch (e) { return null; /* extension context invalidated: drop silently */ }
   }
 
   function outcome(action) {
@@ -165,23 +170,26 @@
     const bytes = new TextEncoder().encode(text).length;
     const action = SR.effectiveAction(policy, host, classes);
     if (action === 'block') prevent();
+    const event = report(type, outcome(action), counts, bytes, { strongIdentifiers: strongTotal });
     if (action !== 'allow' && action !== 'audit') {
       toast(messageFor(action, total, classes), action, {
         action: outcome(action),
         classes,
         bytes,
+        eventId: event && event.eventId,
       });
     }
-    report(type, outcome(action), counts, bytes, { strongIdentifiers: strongTotal });
   }
 
-  // ---- paste of text or files -------------------------------------------
+  // ---- paste of text and/or files ---------------------------------------
   document.addEventListener('paste', (e) => {
+    let clipFiles = [];
+    let text = '';
+    try { clipFiles = Array.from((e.clipboardData && e.clipboardData.files) || []); } catch (err) { clipFiles = []; }
+    try { text = (e.clipboardData && e.clipboardData.getData('text/plain')) || ''; } catch (err) { text = ''; }
     // A pasted file (a screenshot or PDF copied from the desktop) is an
     // upload, not text: same rules as a drop — the synchronous decision can
     // prevent it, the scan then enriches the report.
-    let clipFiles = [];
-    try { clipFiles = Array.from((e.clipboardData && e.clipboardData.files) || []); } catch (err) { clipFiles = []; }
     if (clipFiles.length) {
       let bytes = 0;
       for (const f of clipFiles) bytes += f.size || 0;
@@ -191,10 +199,12 @@
         e.stopPropagation();
       }
       handleUpload('paste', clipFiles, bytes, { decided: action });
-      return;
+      // A clipboard can carry text alongside the file — a cells-and-image
+      // copy from a spreadsheet is the classic case. The text is a
+      // submission too and must be scanned, so fall through instead of
+      // returning. (Two events reach the stream for such a paste: the
+      // upload and the text; `bytes` distinguishes them.)
     }
-    let text = '';
-    try { text = (e.clipboardData && e.clipboardData.getData('text/plain')) || ''; } catch (err) { return; }
     if (!text) return;
     handleText('paste', text, () => {
       e.preventDefault();
@@ -207,8 +217,12 @@
   // A drop cannot be withdrawn once handled, so its block decision stays
   // synchronous and size-based; the on-device content scan (SR.scanFiles,
   // capped at SR.SCAN_LIMIT bytes) then enriches the report. A file input
-  // can still be stopped after the scan: the file is not sent until the
-  // form submits, so per-class blocks clear the input.
+  // can be stopped after the scan only when the site uploads on form
+  // submit: clearing the input reliably stops that flow. Sites that upload
+  // the moment a file is selected run their own change handler first — a
+  // capture-phase listener cannot guarantee to preempt them — so for those
+  // a per-class block is best-effort. The synchronous size-based block
+  // (stopPropagation above) holds for every site.
   function handleUpload(type, files, bytes, opts) {
     const decided = opts.decided != null ? opts.decided : SR.uploadDecision(policy, host);
     const input = opts.input || null;
@@ -239,6 +253,7 @@
         }
         report(type, outcome(action), scan.classes, bytes, {
           scannedBytes: scan.scannedBytes,
+          unscannedFiles: scan.unscannedFiles || 0,
           strongIdentifiers: scan.strongTotal || 0,
         });
       },
@@ -256,6 +271,9 @@
       if (!files.length && dt) {
         // Dragged text (a selection dropped into the chat box) is a
         // submission too; the data is only readable during the drop event.
+        // Unlike the clipboard, a file drag exposes the file's local path
+        // as text/plain — scanning that would report a filename as
+        // submitted text, so dragged text is only read for file-less drops.
         try { text = dt.getData('text/plain') || ''; } catch (err) { /* protected */ }
       }
     } catch (err) { return; }

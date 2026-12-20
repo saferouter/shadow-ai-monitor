@@ -98,6 +98,11 @@ test('PDF: non-text streams (images) are skipped without breaking the scan', asy
   const scan = await SR.scanFiles([pdf(imageOp, { noFilter: true })]);
   assert.equal(scan.total, 0);
   assert.equal(scan.kinds['doc.pdf'], 'pdf');
+  // A PDF with no extractable text is REPORTED, not silently covered: no
+  // scanned bytes and a visible unscanned count (the scannedBytes field
+  // used to claim the whole file was read).
+  assert.equal(scan.scannedBytes, 0);
+  assert.equal(scan.unscannedFiles, 1);
 });
 
 test('PDF: a decompression bomb cannot run away', async () => {
@@ -114,6 +119,7 @@ test('PDFs past the cap are size-only, like other unscannable types', async () =
   assert.equal(scan.total, 0);
   assert.equal(scan.kinds['doc.pdf'], 'pdf');
   assert.equal(scan.scannedBytes, 0);
+  assert.equal(scan.unscannedFiles, 1, 'over-cap PDFs are visible, not silent');
   assert.equal(scan.bytes, small.size);
 });
 
@@ -125,6 +131,7 @@ test('scanFiles tolerates junk input', async () => {
     strongTotal: 0,
     bytes: 0,
     scannedBytes: 0,
+    unscannedFiles: 0,
     kinds: {},
   });
   const empty = file('empty.txt', ['']);

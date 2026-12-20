@@ -193,14 +193,21 @@
   // Mirrors the Python implementation: shape-only classes (bank, bare
   // mobile, ABHA) are "weak" unless a context keyword appears within ±40
   // characters; a PAN is strong when its 4th character is a valid
-  // holder-type code or a PAN keyword is nearby; everything else is
-  // strong. Detection never changes -- countMatches still counts
-  // everything, and strongCounts/strongTotal carry the vouched subset.
+  // holder-type code or a PAN keyword is nearby; an IFSC is strong when
+  // its four-letter prefix is uppercase (real codes) or bank context is
+  // nearby -- the shape also fits lowercase junk like `item0000001`;
+  // everything else is strong. Detection never changes -- countMatches
+  // still counts everything, and strongCounts/strongTotal carry the
+  // vouched subset.
 
   SR.CONTEXT_WINDOW = 40;
   SR.PAN_HOLDERS = 'PCHFATBLJG';
   SR.CONTEXT_KEYWORDS = Object.freeze({
     bank: ['account', 'a/c', 'acct', 'savings', 'neft', 'imps', 'rtgs', 'ifsc', 'micr', 'bank', 'branch', 'beneficiary', 'deposit'],
+    // IFSC is matched case-insensitively, so lowercase junk like
+    // 'item0000001' fits the shape; bank context rescues a lowercase code
+    // written in prose, and an all-uppercase prefix is strong on its own.
+    ifsc: ['account', 'a/c', 'acct', 'savings', 'neft', 'imps', 'rtgs', 'ifsc', 'micr', 'bank', 'branch', 'beneficiary', 'deposit'],
     mobile: ['mobile', 'phone', 'contact', 'call', 'whatsapp', 'cell', 'tel'],
     abha: ['abha', 'abdm', 'health id', 'ayushman', 'pmjay', 'pm-jay'],
     pan: ['pan', 'permanent account', 'income tax'],
@@ -219,6 +226,11 @@
   SR.matchStrength = function (className, raw, window) {
     if (!SR.CONTEXT_KEYWORDS[className]) return 'strong';
     if (className === 'pan' && SR.PAN_HOLDERS.includes(raw[3].toUpperCase())) return 'strong';
+    if (className === 'ifsc' && raw.slice(0, 4) === raw.slice(0, 4).toUpperCase()) return 'strong';
+    // Every keyword needs a letter; skip the scans for digit-dense text
+    // (a CSV of account numbers, say) so per-match strength work stays
+    // constant and cheap.
+    if (!/[a-z]/i.test(window)) return 'weak';
     const res = KEYWORD_RES[className];
     for (let i = 0; i < res.length; i++) {
       if (res[i].test(window)) return 'strong';
@@ -270,18 +282,42 @@
     }
     text = SR.normalizeDigits(text);
     const hasAt = text.includes('@');
-    const claimed = [];
+    // Accepted spans live in two lists, both kept ascending and disjoint:
+    // `merged` holds the spans accepted by fully processed classes, `pass`
+    // the spans accepted so far by the class in flight (exec() yields
+    // candidates in ascending order and overlapping candidates are
+    // rejected, so plain pushes keep each list sorted). Every candidate
+    // costs two binary searches -- the old single array was scanned
+    // linearly over every claimed span, which made match-dense text (a
+    // wide CSV of phone numbers, say) quadratic in the number of matches.
+    let merged = { starts: [], ends: [] };
+    const pass = { starts: [], ends: [] };
+    const overlapsList = (spans, start, end) => {
+      const { starts, ends } = spans;
+      let lo = 0;
+      let hi = starts.length - 1;
+      let i = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (starts[mid] <= start) { i = mid; lo = mid + 1; } else { hi = mid - 1; }
+      }
+      if (i >= 0 && ends[i] > start) return true;
+      return i + 1 < starts.length && starts[i + 1] < end;
+    };
     for (const className of SR.CLASSES) {
       if (!hasAt && (className === 'email' || className === 'upi')) continue;
       const re = SR.REGEX[className];
       re.lastIndex = 0;
+      pass.starts.length = 0;
+      pass.ends.length = 0;
       let m;
       while ((m = re.exec(text)) !== null) {
         const start = m.index;
         const end = start + m[0].length;
-        if (claimed.some((c) => start < c[1] && end > c[0])) continue;
+        if (overlapsList(merged, start, end) || overlapsList(pass, start, end)) continue;
         if (!SR.validMatch(className, m[0])) continue;
-        claimed.push([start, end]);
+        pass.starts.push(start);
+        pass.ends.push(end);
         counts[className] = (counts[className] || 0) + 1;
         total += 1;
         const window = text.slice(
@@ -292,6 +328,30 @@
           strongCounts[className] = (strongCounts[className] || 0) + 1;
           strongTotal += 1;
         }
+      }
+      if (pass.starts.length) {
+        // Fold this class's spans into the merged list (both sorted and
+        // disjoint, so a two-pointer merge suffices).
+        const a = merged;
+        const b = pass;
+        const starts = [];
+        const ends = [];
+        let i = 0;
+        let j = 0;
+        while (i < a.starts.length && j < b.starts.length) {
+          if (a.starts[i] <= b.starts[j]) {
+            starts.push(a.starts[i]);
+            ends.push(a.ends[i]);
+            i += 1;
+          } else {
+            starts.push(b.starts[j]);
+            ends.push(b.ends[j]);
+            j += 1;
+          }
+        }
+        for (; i < a.starts.length; i++) { starts.push(a.starts[i]); ends.push(a.ends[i]); }
+        for (; j < b.starts.length; j++) { starts.push(b.starts[j]); ends.push(b.ends[j]); }
+        merged = { starts, ends };
       }
     }
     return { counts, total, strongCounts, strongTotal };

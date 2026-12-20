@@ -37,9 +37,12 @@ function sanitize(p) {
 
 // Created at top level so the object exists before load() finishes; it is
 // configured (endpoint/token) by rebuild(). Handlers await `ready` before
-// using it, so no event is dropped on a cold wake.
+// using it, so no event is dropped on a cold wake. The queue AND the retry
+// state are persisted: a suspended worker must not forget its backoff or
+// its dropped count.
 const reporter = SR.createReporter({
-  persist: (queue) => chrome.storage.local.set({ eventQueue: queue }),
+  persist: (queue, meta) =>
+    chrome.storage.local.set({ eventQueue: queue, reporterMeta: meta }).catch(() => {}),
 });
 
 // Alarms persist across worker restarts. Creating them unconditionally
@@ -81,15 +84,26 @@ async function readManaged() {
 }
 
 async function rebuildBase() {
-  const stored = await chrome.storage.local.get(['policyOverrides', 'deviceId', 'eventQueue']);
+  const stored = await chrome.storage.local.get([
+    'policyOverrides',
+    'deviceId',
+    'eventQueue',
+    'reporterMeta',
+    'remotePolicyCache',
+  ]);
   if (!deviceId) {
     deviceId = stored.deviceId || crypto.randomUUID();
     if (stored.deviceId !== deviceId) await chrome.storage.local.set({ deviceId });
   } else if (stored.deviceId && stored.deviceId !== deviceId) {
     deviceId = stored.deviceId;
   }
-  reporter.mergeStored(stored.eventQueue || []);
+  reporter.mergeStored(stored);
   rawLocal = stored.policyOverrides || {};
+  // The last good remote policy survives worker suspension: without this,
+  // every restart composed policy from local overrides alone until the
+  // fetch came back, and the first policy replies of a worker life could
+  // be looser than the administrator's document.
+  remotePolicy = stored.remotePolicyCache || null;
   rawManaged = await readManaged();
   rebuild();
 }
@@ -111,6 +125,9 @@ async function refreshRemotePolicy() {
     // a hijacked policy URL must not be able to re-point the event stream.
     delete remote.governance;
     remotePolicy = remote;
+    // Cache it: a restarted worker composes from the last good document
+    // until the next fetch resolves, instead of from local policy alone.
+    chrome.storage.local.set({ remotePolicyCache: remote }).catch(() => {});
     rebuild();
   } catch (e) { /* keep the last good policy */ }
 }
@@ -124,7 +141,12 @@ async function refreshRemotePolicy() {
 let readyPromise = null;
 function ready() {
   if (!readyPromise) {
-    readyPromise = rebuildBase();
+    readyPromise = rebuildBase().catch((e) => {
+      // A failed first load (storage hiccup) must not poison every later
+      // call: forget the singleton so the next entry point retries.
+      readyPromise = null;
+      throw e;
+    });
     readyPromise.then(() => refreshRemotePolicy(), () => {});
   }
   return readyPromise;
@@ -157,7 +179,9 @@ chrome.runtime.onInstalled.addListener(() => { ready(); });
 chrome.runtime.onStartup.addListener(() => { ready(); });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
-  await ready();
+  try {
+    await ready();
+  } catch (e) { return; /* the next alarm or message retries the load */ }
   if (alarm.name === FLUSH_ALARM) await flushNow(false);
   if (alarm.name === POLICY_ALARM) await refreshRemotePolicy();
 });
@@ -167,9 +191,11 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 // landing during the first load cannot race the device id.
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== 'local' && area !== 'managed') return;
-  if (area === 'local' && !changes.policyOverrides) return; // our own queue writes
-  await ready();
-  await rebuildBase();
+  if (area === 'local' && !changes.policyOverrides) return; // our own queue/policy writes
+  try {
+    await ready();
+    await rebuildBase();
+  } catch (e) { /* the next entry point retries the load */ }
 });
 
 // One toast per tab: with all_frames enabled, mirrored editors and

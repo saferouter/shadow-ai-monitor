@@ -16,7 +16,9 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
   where one exists. The content never leaves the page.
 - **Scans uploads, not just sizes**: text-like files and PDFs you drop or select
   are read on-device (first 5 MB per submission) and classified like pastes;
-  images and archives stay size-only. Contents are discarded after counting.
+  images, archives, office documents and UTF-16 text stay size-only, and a
+  PDF with no extractable text is reported as unscanned rather than silently
+  covered. Contents are discarded after counting.
 - **Reports match quality**: events carry a strong-match count next to the
   totals, so a dashboard can tell a vouched account number from a stray
   10-digit blob.
@@ -25,7 +27,10 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
 - **Treats administrator policy as a floor**: once managed or remote policy
   exists, nothing can loosen it — the strictest value wins per field, and a
   local override cannot carve exceptions out of a managed block.
-- **Warns** the employee in-page. **Blocks** the submission when policy says so.
+- **Warns** the employee in-page. **Blocks** the submission when policy says
+  so — synchronously for pastes and drops; for file inputs, best-effort
+  after a per-class scan (sites that upload the moment a file is selected
+  may act before the agent can stop them).
 - **Reports** a metadata event to any HTTPS endpoint you configure, with a
   bearer token. No governance endpoint configured = local-only mode.
 - **Stays out of the request path**: it does not rewrite prompts, replace

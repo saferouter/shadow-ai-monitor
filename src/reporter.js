@@ -17,6 +17,13 @@
  *   - While backing off, flush() defers — the alarm keeps firing every
  *     minute but no request is made. A forced flush (the popup's
  *     "Send now") cuts through the backoff.
+ *   - Being offline defers without counting an attempt: a laptop asleep
+ *     on a train must not dead-letter its queue.
+ *
+ * The queue AND the retry state (backoff deadline, attempt count, dropped
+ * total) are persisted by the caller: Chrome stops an idle service worker
+ * without warning, and state that lived only in memory would reset the
+ * backoff to every-minute retries and zero the dropped counter.
  */
 (function () {
   'use strict';
@@ -48,7 +55,11 @@
 
     function save() {
       try {
-        persist(queue.slice());
+        persist(queue.slice(), {
+          nextAttemptAt,
+          headAttempts,
+          dropped,
+        });
       } catch (e) { /* persistence is best-effort */ }
     }
 
@@ -64,13 +75,23 @@
       if (typeof next.token === 'string') token = next.token;
     }
 
-    // Pull in events persisted by a previous worker life; dedupe by id so
-    // a race between in-memory and stored queues cannot double-send.
+    // Pull in what a previous worker life persisted: its queue (deduped by
+    // id, so a race between in-memory and stored queues cannot double-send)
+    // and its retry state — without the latter, a restarted worker would
+    // hammer a failing endpoint every minute and report zero dropped.
     function mergeStored(stored) {
-      if (!Array.isArray(stored)) return;
+      if (!stored) return;
+      const events = Array.isArray(stored) ? stored : stored.eventQueue;
+      const meta = !Array.isArray(stored) ? stored.reporterMeta : null;
+      if (meta) {
+        if (Number.isFinite(meta.nextAttemptAt)) nextAttemptAt = meta.nextAttemptAt;
+        if (Number.isFinite(meta.headAttempts)) headAttempts = Math.max(0, meta.headAttempts | 0);
+        if (Number.isFinite(meta.dropped)) dropped = Math.max(0, meta.dropped | 0);
+      }
+      if (!Array.isArray(events)) return;
       const seen = new Set(queue.map((e) => e && e.eventId));
       let changed = false;
-      for (const e of stored) {
+      for (const e of events) {
         if (e && e.eventId && !seen.has(e.eventId)) {
           queue.push(e);
           seen.add(e.eventId);
@@ -87,6 +108,7 @@
       headAttempts += 1;
       const waitMs = Math.max(Math.min(2 ** headAttempts, 60) * baseDelayMs, extraMs || 0);
       nextAttemptAt = Date.now() + waitMs;
+      save(); // persist the backoff: a worker suspended here must resume it
       return Math.round(waitMs / 60000);
     }
 
@@ -111,6 +133,12 @@
 
     async function flush(opts) {
       if (inFlight || queue.length === 0 || !endpoint) return { sent: 0 };
+      // Offline is not a failure: no request is attempted and no attempt
+      // counted, so a long offline stretch cannot dead-letter the queue.
+      // (navigator is absent in tests; the guard keeps them unaffected.)
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return { sent: 0, deferred: true, offline: true };
+      }
       if (!(opts && opts.force) && Date.now() < nextAttemptAt) {
         return { sent: 0, deferred: true, error: 'backing off before the next retry' };
       }

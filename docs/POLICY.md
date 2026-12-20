@@ -76,3 +76,15 @@ remote document cannot set `governance` keys: a hijacked policy URL cannot
 re-point the event stream. The policy URL is fetched with
 `governance.policyToken` when configured — the event token is never sent to
 a second host.
+
+The last good remote document is cached in `chrome.storage.local`, so a
+restarted service worker composes policy from it until the next fetch
+resolves, instead of falling back to local overrides alone.
+
+**Tamper resistance requires managed policy.** Everything in
+`chrome.storage.local` — the options-page overrides, the cached remote
+document, the endpoint — is writable by the local user (and by any extension
+with the storage permission). Without `chrome.storage.managed`, a monitored
+user can change the policy URL, the endpoint and the overrides themselves;
+the floor semantics above only bind once an administrative source that the
+user cannot edit is present.

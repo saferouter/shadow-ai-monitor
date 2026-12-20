@@ -9,7 +9,7 @@
 (function () {
   'use strict';
   const SR = (globalThis.SR = globalThis.SR || {});
-  SR.VERSION = '0.3.1';
+  SR.VERSION = '0.4.0';
 
   SR.ACTIONS = Object.freeze(['allow', 'audit', 'warn', 'block']);
   const RANK = Object.freeze({ allow: 0, audit: 1, warn: 2, block: 3 });

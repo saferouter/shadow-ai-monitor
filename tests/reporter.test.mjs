@@ -152,6 +152,79 @@ test('the queue is persisted and restored', async () => {
   assert.deepEqual(calls[0].events, [event(1), event(2)]);
 });
 
+test('retry state is persisted with the queue and honoured after a restart', async () => {
+  const saved = [];
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    persist: (q, meta) => saved.push({ q, meta }),
+    fetchImpl: async () => ({ ok: false, status: 503 }),
+  });
+  r.enqueue(event(1));
+  await r.flush();
+  const meta = saved.at(-1).meta;
+  assert.ok(meta.nextAttemptAt > Date.now() - 1000, 'backoff deadline persisted');
+  assert.equal(meta.headAttempts, 1);
+
+  // the restarted worker must not hammer the endpoint: the restored
+  // backoff defers the next flush
+  let calls = 0;
+  const r2 = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    fetchImpl: async () => { calls += 1; return { ok: true }; },
+  });
+  r2.mergeStored({ eventQueue: saved.at(-1).q, reporterMeta: meta });
+  const result = await r2.flush();
+  assert.equal(result.deferred, true, 'restored backoff is honoured');
+  assert.equal(calls, 0);
+  // ...and a forced flush still goes out
+  const forced = await r2.flush({ force: true });
+  assert.equal(forced.deferred, undefined);
+  assert.equal(calls, 1);
+});
+
+test('the dropped counter survives a restart', async () => {
+  const saved = [];
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    maxBatch: 2,
+    persist: (q, meta) => saved.push({ q, meta }),
+    fetchImpl: async () => ({ ok: false, status: 413 }),
+  });
+  for (let i = 1; i <= 2; i++) r.enqueue(event(i));
+  await r.flush();
+  assert.equal(r.droppedTotal(), 2);
+
+  const r2 = SR.createReporter({ endpoint: 'https://gov.example/events' });
+  r2.mergeStored({ eventQueue: [], reporterMeta: saved.at(-1).meta });
+  assert.equal(r2.droppedTotal(), 2, 'dead-lettered events are not forgotten');
+});
+
+test('being offline defers without counting an attempt', async () => {
+  const realNavigator = globalThis.navigator;
+  Object.defineProperty(globalThis, 'navigator', { value: { onLine: false }, configurable: true });
+  try {
+    let calls = 0;
+    const r = SR.createReporter({
+      endpoint: 'https://gov.example/events',
+      fetchImpl: async () => { calls += 1; return { ok: true }; },
+    });
+    r.enqueue(event(1));
+    const first = await r.flush();
+    assert.equal(first.offline, true, 'offline flush is deferred');
+    assert.equal(first.deferred, true);
+    assert.equal(calls, 0, 'no request is attempted offline');
+    const second = await r.flush();
+    assert.equal(second.deferred, true, 'still deferred, still no attempt counted');
+    Object.defineProperty(globalThis, 'navigator', { value: { onLine: true }, configurable: true });
+    const third = await r.flush();
+    assert.equal(third.sent, 1, 'back online: the batch goes out immediately');
+    assert.equal(calls, 1);
+  } finally {
+    if (realNavigator === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, 'navigator', { value: realNavigator, configurable: true });
+  }
+});
+
 test('mergeStored dedupes against the in-memory queue', () => {
   const r = SR.createReporter({
     endpoint: 'https://gov.example/events',

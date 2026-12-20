@@ -1,0 +1,200 @@
+// Content-script tests.
+//
+// content.js is a classic content script wired to DOM events, so it runs in
+// a `vm` sandbox against a minimal DOM stub: the capture-phase listeners are
+// captured so tests can drive paste/drop/change events directly, chrome.*
+// answers asynchronously like the real API, and created elements are
+// recorded so toast behaviour (the escape-hatch link) can be inspected.
+// These cover the submission-dispatch logic — what gets scanned, what gets
+// prevented, when the contest link exists — which is where the review found
+// its gaps.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+require('../src/policy.js');
+require('../src/events.js');
+require('../src/pii-classes.js');
+require('../src/files.js');
+const SR = globalThis.SR;
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const read = (f) => fs.readFileSync(path.join(root, 'src', f), 'utf8');
+const tick = () => new Promise((r) => setImmediate(r));
+const settle = async () => { for (let i = 0; i < 25; i++) await tick(); };
+
+function makeElement(tag) {
+  const el = {
+    tagName: String(tag).toUpperCase(),
+    style: {},
+    dataset: {},
+    children: [],
+    handlers: {},
+    appendChild(child) { el.children.push(child); return child; },
+    replaceChildren(...kids) { el.children = kids; },
+    addEventListener(type, fn) { (el.handlers[type] = el.handlers[type] || []).push(fn); },
+    setAttribute() {},
+    attachShadow() {
+      return { appendChild: (c) => { (el.shadowChildren = el.shadowChildren || []).push(c); return c; } };
+    },
+    remove() { el.removed = true; },
+  };
+  return el;
+}
+
+function makePage(policy) {
+  const created = [];
+  const listeners = {};
+  const sent = [];
+  let uuids = 0;
+  const documentStub = {
+    body: makeElement('body'),
+    createElement: (tag) => { const el = makeElement(tag); created.push(el); return el; },
+    addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
+  };
+  const sandbox = {
+    console,
+    Date,
+    TextEncoder,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0, // the real one would hold the test process open
+    crypto: { randomUUID: () => `uuid-${++uuids}` },
+    location: { hostname: 'chat.example' },
+    document: documentStub,
+    chrome: {
+      runtime: {
+        sendMessage: (msg, cb) => {
+          setImmediate(() => {
+            let reply;
+            if (msg.type === 'sam:policy-request') reply = { policy };
+            else if (msg.type === 'sam:event') { sent.push(msg.event); reply = { ok: true }; }
+            else if (msg.type === 'sam:toast-gate') reply = { gated: false };
+            else reply = {};
+            if (typeof cb === 'function') cb(reply); // fire-and-forget sends pass none
+          });
+        },
+      },
+    },
+  };
+  sandbox.window = sandbox;
+  const ctx = vm.createContext(sandbox);
+  // the shared modules self-install onto SR in a bare context
+  for (const f of ['policy.js', 'events.js', 'pii-classes.js', 'files.js']) {
+    vm.runInContext(read(f), ctx);
+  }
+  vm.runInContext('SR.REGISTRY = [{ domain: "chat.example", name: "Chat Example" }];', ctx);
+  // content.js starts with a top-level guard `return`, illegal for a Script:
+  // wrap it in a function body like a classic content script effectively is.
+  vm.runInContext(`(function(){\n${read('content.js')}\n})()`, ctx);
+
+  const fire = (type, event) => {
+    assert.ok(listeners[type] && listeners[type].length, `a ${type} listener is registered`);
+    for (const fn of listeners[type]) fn(event);
+  };
+  return { created, listeners, sent, fire };
+}
+
+const fakeFile = (name, size) => ({ name, size, type: '' });
+
+function pasteEvent(overrides = {}) {
+  return {
+    clipboardData: {
+      files: [],
+      getData: () => '',
+      ...overrides,
+    },
+    prevented: 0,
+    stopped: 0,
+    preventDefault() { this.prevented += 1; },
+    stopPropagation() { this.stopped += 1; },
+  };
+}
+
+test('a paste carrying files AND text scans both', async () => {
+  // A cells-and-image copy from a spreadsheet: the file branch used to
+  // return before the text was ever scanned, so per-class blocks on the
+  // text never applied.
+  const page = makePage(SR.defaultPolicy());
+  await settle();
+  const e = pasteEvent({
+    files: [fakeFile('book1.xlsx', 12345)],
+    getData: () => 'reach me at 9876543210',
+  });
+  page.fire('paste', e);
+  await settle();
+  assert.equal(page.sent.length, 2, 'the upload and the text are separate events');
+  const upload = page.sent.find((ev) => ev.bytes === 12345);
+  const textEv = page.sent.find((ev) => ev.classes && ev.classes.mobile === 1);
+  assert.ok(upload, 'the upload event carries the file size');
+  assert.ok(textEv, 'the text event carries the phone number');
+  assert.equal(e.prevented, 0, 'warn policy does not prevent');
+});
+
+test('a per-class block applies to the text of a file-and-text paste', async () => {
+  const policy = SR.mergePolicy(SR.defaultPolicy(), { perClass: { mobile: 'block' } });
+  const page = makePage(policy);
+  await settle();
+  const e = pasteEvent({
+    files: [fakeFile('book1.xlsx', 12345)],
+    getData: () => 'reach me at 9876543210',
+  });
+  page.fire('paste', e);
+  await settle();
+  assert.ok(e.prevented >= 1, 'the text is prevented, not just the file');
+});
+
+test('plain text paste is unchanged', async () => {
+  const page = makePage(SR.defaultPolicy());
+  await settle();
+  const e = pasteEvent({ getData: () => 'nothing sensitive' });
+  page.fire('paste', e);
+  await settle();
+  assert.equal(page.sent.length, 0, 'no identifiers, no event');
+});
+
+test('a blocking upload decision clears the file input', async () => {
+  const policy = SR.mergePolicy(SR.defaultPolicy(), { uploadAction: 'block' });
+  const page = makePage(policy);
+  await settle();
+  const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('a.csv', 10)], value: 'x' };
+  const e = { target: input, stopped: 0, preventDefault() {}, stopPropagation() { this.stopped += 1; } };
+  page.fire('change', e);
+  await settle();
+  assert.equal(input.value, '', 'the selection is cleared');
+  assert.equal(e.stopped, 1, 'the site change handlers are stopped');
+});
+
+test('the escape-hatch link exists when governed and links to the event', async () => {
+  const policy = SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+  });
+  const page = makePage(policy);
+  await settle();
+  const e = pasteEvent({ getData: () => 'reach me at 9876543210' });
+  page.fire('paste', e);
+  await settle();
+  const link = page.created.find((el) => el.tagName === 'A');
+  assert.ok(link, 'governed: the contest link is offered');
+  const original = page.sent.find((ev) => ev.classes && ev.classes.mobile === 1);
+  link.handlers.click[0]({ preventDefault() {} });
+  await settle();
+  const contest = page.sent.at(-1);
+  assert.equal(contest.type, 'exception-request');
+  assert.equal(contest.relatedEventId, original.eventId, 'the contest references the flagged event');
+  assert.ok(link.removed, 'the link is spent after one click');
+});
+
+test('local-only mode offers no escape hatch', async () => {
+  const page = makePage(SR.defaultPolicy()); // no endpoint
+  await settle();
+  const e = pasteEvent({ getData: () => 'reach me at 9876543210' });
+  page.fire('paste', e);
+  await settle();
+  assert.ok(!page.created.some((el) => el.tagName === 'A'), 'nothing would be sent, so no link');
+});

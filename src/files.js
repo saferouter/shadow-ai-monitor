@@ -10,7 +10,9 @@
  * text files are scanned up to the cap; larger PDFs are size-only), and
  * PDF decompression is capped to bound zip bombs. Extraction is
  * best-effort: image-only or encrypted PDFs yield no text and fall back to
- * size-only reporting.
+ * size-only reporting — `unscannedFiles` on the aggregate makes that
+ * visible instead of silent. Office documents (DOCX/XLSX), images,
+ * archives and UTF-16 text stay size-only.
  */
 (function () {
   'use strict';
@@ -158,28 +160,37 @@
 
   async function scanOne(file, limitBytes) {
     const kind = kindOf(file);
-    const result = { kind, scannedBytes: 0, counts: {}, total: 0, strongCounts: {}, strongTotal: 0 };
+    const result = { kind, scannedBytes: 0, unscanned: false, counts: {}, total: 0, strongCounts: {}, strongTotal: 0 };
     if (!kind || file.size <= 0) return result;
     try {
       if (kind === 'pdf') {
-        if (file.size > limitBytes) return result; // large PDFs: size-only
+        if (file.size > limitBytes) { result.unscanned = true; return result; } // large PDFs: size-only
         const buffer = await file.arrayBuffer();
         const text = await pdfText(buffer, { stream: 8 * 1024 * 1024, total: 16 * 1024 * 1024 });
-        result.scannedBytes = file.size;
-        if (text) {
-          const found = SR.countMatches(text);
-          result.counts = found.counts;
-          result.total = found.total;
-          result.strongCounts = found.strongCounts;
-          result.strongTotal = found.strongTotal;
+        if (!text) {
+          // Image-only, scanned or encrypted PDF: no text was extracted, so
+          // nothing was scanned — claiming the file's bytes here would
+          // overstate coverage on the dashboard.
+          result.unscanned = true;
+          return result;
         }
+        result.scannedBytes = file.size;
+        const found = SR.countMatches(text);
+        result.counts = found.counts;
+        result.total = found.total;
+        result.strongCounts = found.strongCounts;
+        result.strongTotal = found.strongTotal;
         return result;
       }
       // text-like file: scan up to the cap
       const size = Math.min(file.size, limitBytes);
       const buffer = await file.slice(0, size).arrayBuffer();
       const text = new TextDecoder('utf-8').decode(buffer);
-      if (looksBinary(text)) return result; // decode noise: skip
+      if (looksBinary(text)) {
+        // decode noise (UTF-16 text, say): skipped rather than scanned
+        result.unscanned = true;
+        return result;
+      }
       result.scannedBytes = size;
       const found = SR.countMatches(text);
       result.counts = found.counts;
@@ -188,13 +199,16 @@
       result.strongTotal = found.strongTotal;
       return result;
     } catch (err) {
-      return { kind, scannedBytes: 0, counts: {}, total: 0, strongCounts: {}, strongTotal: 0 };
+      return { kind, scannedBytes: 0, unscanned: true, counts: {}, total: 0, strongCounts: {}, strongTotal: 0 };
     }
   }
 
   // Scan a submission's files and aggregate. Resolves with
-  // { classes, total, strongCounts, strongTotal, bytes, scannedBytes, kinds }
-  // — mirrors countMatches so upload events read like paste events.
+  // { classes, total, strongCounts, strongTotal, bytes, scannedBytes,
+  //   unscannedFiles, kinds } — mirrors countMatches so upload events read
+  // like paste events. `unscannedFiles` counts text/PDF files that were
+  // expected to be scannable but yielded nothing (binary noise, a PDF with
+  // no extractable text, over-cap PDFs) so under-coverage is visible.
   SR.scanFiles = async function (files, opts) {
     const limitBytes = Math.max(1, Number(opts && opts.limitBytes) || SR.SCAN_LIMIT);
     const list = Array.from(files || []);
@@ -205,6 +219,7 @@
       strongTotal: 0,
       bytes: 0,
       scannedBytes: 0,
+      unscannedFiles: 0,
       kinds: {},
     };
     let budget = limitBytes;
@@ -214,6 +229,7 @@
       const one = await scanOne(file, budget);
       budget -= one.scannedBytes;
       aggregate.scannedBytes += one.scannedBytes;
+      if (one.unscanned) aggregate.unscannedFiles += 1;
       aggregate.kinds[file.name] = one.kind || 'unscanned';
       for (const [klass, count] of Object.entries(one.counts)) {
         aggregate.classes[klass] = (aggregate.classes[klass] || 0) + count;
