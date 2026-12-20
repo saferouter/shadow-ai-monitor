@@ -195,7 +195,7 @@ test('missing alarms are created; a changed period is updated', async () => {
 test('the flush alarm drains the queue once the worker is ready', async () => {
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://gov.example' } },
-    stored: { eventQueue: [pasteEvent('e0')] }, // restored from a previous worker life
+    stored: { eventQueue: [pasteEvent('e0')], reporterMeta: { destination: 'https://gov.example' } }, // restored from a previous worker life
     fetch: async () => ({ ok: true, status: 200 }),
   });
   await w.settle();
@@ -270,7 +270,7 @@ test('managed identity reaches content scripts; local overrides cannot forge it'
 test('a destination change quarantines pending events instead of re-pointing them', async () => {
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
-    stored: { eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')] },
+    stored: { eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')], reporterMeta: { destination: 'https://org-a.example' } },
   });
   await w.settle(); // cold start under org A: queue restored, adopted
 
@@ -293,7 +293,7 @@ test('a destination change quarantines pending events instead of re-pointing the
 test('quarantined events are never delivered to the new destination', async () => {
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
-    stored: { eventQueue: [pasteEvent('held-1')] },
+    stored: { eventQueue: [pasteEvent('held-1')], reporterMeta: { destination: 'https://org-a.example' } },
     fetch: async () => ({ ok: true, status: 200 }),
   });
   await w.settle();
@@ -316,7 +316,7 @@ test('quarantined events are never delivered to the new destination', async () =
 test('the discard action records the count and clears the quarantine', async () => {
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
-    stored: { eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')] },
+    stored: { eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')], reporterMeta: { destination: 'https://org-a.example' } },
   });
   await w.settle();
   w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
@@ -332,11 +332,12 @@ test('the discard action records the count and clears the quarantine', async () 
 });
 
 test('a worker restart adopts the current queue without re-quarantining', async () => {
-  // Events in storage belong to the destination they were last queued for;
-  // a cold wake that re-resolves the same endpoint must keep them flowing.
+  // Events in storage belong to the destination they were last queued for
+  // (recorded with the queue, 1c-1); a cold wake that re-resolves the same
+  // endpoint must keep them flowing.
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://gov.example', token: 't' } },
-    stored: { eventQueue: [pasteEvent('e0')] },
+    stored: { eventQueue: [pasteEvent('e0')], reporterMeta: { destination: 'https://gov.example' } },
     fetch: async () => ({ ok: true, status: 200 }),
   });
   await w.settle();

@@ -47,12 +47,19 @@
   const PAUSE_STATUS = new Set([401, 403, 404]);
   const PAUSE_RETRY_MS = 60 * 60000; // hourly self-heal attempt
 
-  // A destination's identity is its origin: https://gov.example/events and
-  // https://gov.example/other are one collector; a different origin is a
-  // different organization. Unparseable endpoints (never produced by the
+  // A destination's identity is its origin AND path: two tenants sharing
+  // one collector host are two organizations (https://col.example/tenant-a
+  // and /tenant-b must never read each other's queue). Query and fragment
+  // are not identity — a changed search parameter or a trailing slash is
+  // the same endpoint. Unparseable endpoints (never produced by the
   // sanitizer) compare as opaque strings.
-  function originOf(url) {
-    try { return new URL(url).origin; } catch (e) { return url || ''; }
+  function destinationOf(url) {
+    try {
+      const u = new URL(url);
+      let path = u.pathname;
+      if (path.length > 1 && path.endsWith('/')) path = path.replace(/\/+$/, '');
+      return u.origin + path;
+    } catch (e) { return url || ''; }
   }
 
   SR.createReporter = function (opts) {
@@ -77,6 +84,17 @@
     let paused = null; // 'auth' | 'config' while a 401/403/404 is unresolved
     let dropped = 0; // events dead-lettered (never accepted, never resent)
     let droppedOverflow = 0; // events lost to the queue cap
+    // The destination the RESTORED queue was persisted under, awaiting the
+    // worker's first configure():
+    //   { identity: '<origin><path>' } — persisted with the queue (1c-1)
+    //   { identity: '' }               — queued while no endpoint existed;
+    //                                    no prior destination to leak from
+    //   { identity: null }             — persisted by a pre-identity build
+    //                                    (or without meta): cannot prove
+    //                                    the same destination, so the queue
+    //                                    is quarantined, never delivered
+    // null = no restored queue pending a decision (in-life queue only).
+    let restored = null;
 
     function save() {
       try {
@@ -84,6 +102,8 @@
           nextAttemptAt,
           headAttempts,
           dropped,
+          droppedOverflow,
+          destination: endpoint,
         });
       } catch (e) { /* persistence is best-effort */ }
     }
@@ -100,29 +120,53 @@
 
     // Update the destination (the service worker may reload whenever policy
     // changes). Events are queued *for a destination*: when the endpoint
-    // moves to another origin, pending events belong to the old collector
-    // and must never be delivered to the new one (two organizations must
-    // not read each other's telemetry). Those events are returned here as
-    // a quarantine payload — the caller decides their fate; the queue
+    // moves to another destination identity, pending events belong to the
+    // old collector and must never be delivered to the new one (two
+    // organizations — even two tenants of one collector host — must not
+    // read each other's telemetry). Those events are returned here as a
+    // quarantine payload — the caller decides their fate; the queue
     // restarts empty. A token change on the same endpoint is a rotation,
-    // not a destination change, and keeps the queue. The first
-    // configuration of a worker life adopts the restored queue: it was
-    // persisted under that same destination.
+    // not a destination change, and keeps the queue.
+    //
+    // A restored queue is decided by what was persisted with it
+    // (meta.destination): the same identity is adopted; a different one is
+    // quarantined; no identity (queue persisted while no endpoint was set)
+    // is adopted — nothing prior existed to leak to; no recorded
+    // destination at all (a pre-identity build's queue) is quarantined —
+    // unprovable provenance is never delivered, and the caller's
+    // quarantine store keeps the events rather than destroying them.
     function configure(next) {
       if (!next) return null;
       let quarantine = null;
       if (typeof next.endpoint === 'string') {
         const previous = endpoint;
-        const previousOrigin = originOf(previous);
-        (globalThis.__dbg = globalThis.__dbg || []).push(`configure prev=${previous || '(unset)'} next=${next.endpoint} queue=${queue.length} prevOrigin=${previousOrigin || '(null)'}`);
+        const previousIdentity = destinationOf(previous);
         endpoint = next.endpoint;
-        if (previousOrigin && queue.length && originOf(endpoint) !== previousOrigin) {
-          quarantine = { destination: previous, events: queue };
+        const nextIdentity = destinationOf(endpoint);
+        (globalThis.__dbg = globalThis.__dbg || []).push(`configure prev=${previous || '(unset)'} next=${next.endpoint} queue=${queue.length} prevIdentity=${previousIdentity || '(none)'}`);
+        let adopt = true;
+        let adoptFrom = previous;
+        if (restored !== null) {
+          // First configuration of this worker life: decide the restored
+          // queue's fate by its recorded destination. An empty identity
+          // means the events were queued while no endpoint existed —
+          // nothing prior to leak from, so they are adopted.
+          adopt = restored.identity === '' || restored.identity === nextIdentity;
+          adoptFrom = previous || restored.identity || 'unknown (queue persisted without a destination)';
+          restored = null;
+        } else if (previousIdentity && nextIdentity !== previousIdentity) {
+          // Mid-life re-point: the queue was built under the old identity.
+          adopt = false;
+        }
+        if (!adopt && queue.length) {
+          quarantine = { destination: adoptFrom, events: queue };
           queue = [];
           headAttempts = 0; // retry state belongs to the old destination too
           nextAttemptAt = 0;
-          save();
         }
+        // Persist the queue's destination so the next restart can make
+        // this same decision instead of guessing.
+        save();
       }
       if (typeof next.token === 'string' && next.token !== token) {
         token = next.token;
@@ -138,7 +182,11 @@
     // Pull in what a previous worker life persisted: its queue (deduped by
     // id, so a race between in-memory and stored queues cannot double-send)
     // and its retry state — without the latter, a restarted worker would
-    // hammer a failing endpoint every minute and report zero dropped.
+    // hammer a failing endpoint every minute and report zero dropped. The
+    // queue's destination is recorded with it (1c-1): the first configure()
+    // of this life adopts the queue only when the identity matches — a
+    // queue from a pre-identity build (no recorded destination) is never
+    // delivered on guesswork; configure() quarantines it instead.
     function mergeStored(stored) {
       if (!stored) return;
       const events = Array.isArray(stored) ? stored : stored.eventQueue;
@@ -147,6 +195,7 @@
         if (Number.isFinite(meta.nextAttemptAt)) nextAttemptAt = meta.nextAttemptAt;
         if (Number.isFinite(meta.headAttempts)) headAttempts = Math.max(0, meta.headAttempts | 0);
         if (Number.isFinite(meta.dropped)) dropped = Math.max(0, meta.dropped | 0);
+        if (Number.isFinite(meta.droppedOverflow)) droppedOverflow = Math.max(0, meta.droppedOverflow | 0);
       }
       if (!Array.isArray(events)) return;
       const seen = new Set(queue.map((e) => e && e.eventId));
@@ -159,6 +208,14 @@
         }
       }
       if (changed) {
+        // Record where the restored events were headed. Meta with no
+        // destination key (a pre-identity build) is the unprovable case;
+        // destination === '' means the old life had no endpoint at all.
+        restored = {
+          identity: meta
+            ? (typeof meta.destination === 'string' ? destinationOf(meta.destination) : null)
+            : null,
+        };
         trim();
         save();
       }

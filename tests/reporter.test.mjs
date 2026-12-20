@@ -394,15 +394,19 @@ test('changing the endpoint quarantines the pending queue and starts empty', asy
   assert.equal(calls[1].auth, 'Bearer tb');
 });
 
-test('re-pointing to the same origin (path change) keeps the queue', async () => {
+test('re-pointing to the same origin (path change) quarantines (1c-1)', async () => {
+  // Supersedes the old "same origin, same collector" rule: two tenants
+  // sharing a collector host are two organizations. The path is part of
+  // the destination identity.
   const r = SR.createReporter({
     endpoint: 'https://gov.example/events',
     token: 't',
     fetchImpl: async () => ({ ok: true }),
   });
   r.enqueue(event(1));
-  assert.equal(r.configure({ endpoint: 'https://gov.example/ingest' }), null, 'same origin, same collector');
-  assert.equal(r.size(), 1);
+  const q = r.configure({ endpoint: 'https://gov.example/ingest' });
+  assert.ok(q, 'same origin, different path = different destination');
+  assert.equal(r.size(), 0);
 });
 
 test('token rotation on the same endpoint keeps the queue', async () => {
@@ -463,4 +467,122 @@ test('mergeStored overflow is accounted like live-queue overflow', () => {
   assert.equal(r.size(), 2);
   assert.equal(r.droppedTotal(), 2, 'two restored events were dropped by the cap');
   assert.equal(r.droppedOverflow(), 2);
+});
+
+// --- 1c-1: queue destination identity --------------------------------------
+// Events are queued FOR a destination. The identity is origin AND path
+// (two tenants of one collector host are two organizations), and the
+// destination is persisted with the queue so a restarted worker decides
+// by evidence, not by guesswork.
+
+test('destination identity is origin AND path: a tenant re-point quarantines', async () => {
+  const r = SR.createReporter({
+    endpoint: 'https://col.example/tenant-a/events',
+    persist: () => {},
+  });
+  r.enqueue(event(1));
+  const q = r.configure({ endpoint: 'https://col.example/tenant-b/events' });
+  assert.ok(q, 'same origin, different path = different destination');
+  assert.equal(q.events.length, 1);
+  assert.equal(r.size(), 0);
+  // Same path, different origin is also a different destination.
+  const r2 = SR.createReporter({
+    endpoint: 'https://col.example/events',
+    persist: () => {},
+  });
+  r2.enqueue(event(2));
+  assert.ok(r2.configure({ endpoint: 'https://other.example/events' }));
+});
+
+test('query and trailing slash do not change the destination identity', () => {
+  const r = SR.createReporter({
+    endpoint: 'https://col.example/events',
+    persist: () => {},
+  });
+  r.enqueue(event(1));
+  assert.equal(r.configure({ endpoint: 'https://col.example/events?region=in' }), null);
+  assert.equal(r.size(), 1, 'the queue survives a cosmetic endpoint change');
+  assert.equal(r.configure({ endpoint: 'https://col.example/events/' }), null);
+  assert.equal(r.size(), 1);
+});
+
+test('a restart keeps the queue when the destination matches what was recorded', async () => {
+  const saved = [];
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    persist: (q, meta) => saved.push({ q, meta }),
+  });
+  r.enqueue(event(1));
+  assert.equal(saved.at(-1).meta.destination, 'https://gov.example/events', 'destination persisted with the queue');
+
+  // New worker life: same recorded destination, so the queue is adopted
+  // and actually delivered.
+  const calls = [];
+  const r2 = SR.createReporter({
+    persist: () => {},
+    fetchImpl: async (url, opts) => { calls.push({ url, body: JSON.parse(opts.body) }); return { ok: true }; },
+  });
+  r2.mergeStored({ eventQueue: saved.at(-1).q, reporterMeta: saved.at(-1).meta });
+  const q = r2.configure({ endpoint: 'https://gov.example/events' });
+  assert.equal(q, null, 'matching identity adopts the restored queue');
+  assert.equal(r2.size(), 1);
+  await r2.flush();
+  assert.equal(calls.length, 1, 'the adopted queue reaches the collector');
+});
+
+test('a restart quarantines when the destination changed since the queue was persisted', () => {
+  const saved = [];
+  const r = SR.createReporter({
+    endpoint: 'https://tenant-a.col.example/events',
+    persist: (q, meta) => saved.push({ q, meta }),
+  });
+  r.enqueue(event(1));
+  const r2 = SR.createReporter({ persist: () => {} });
+  r2.mergeStored({ eventQueue: saved.at(-1).q, reporterMeta: saved.at(-1).meta });
+  const q = r2.configure({ endpoint: 'https://tenant-b.col.example/events' });
+  assert.ok(q, 'a queue recorded for tenant A is not delivered to tenant B');
+  assert.equal(q.destination, 'https://tenant-a.col.example/events');
+  assert.equal(r2.size(), 0);
+});
+
+test('a restored queue with no recorded destination is quarantined, not delivered', () => {
+  // A pre-identity build persisted this queue: its provenance is
+  // unprovable, so it is never delivered on guesswork. The caller's
+  // quarantine store (background.js) keeps the events rather than
+  // destroying them.
+  const r = SR.createReporter({ persist: () => {} });
+  r.mergeStored({ eventQueue: [event(1), event(2)], reporterMeta: { headAttempts: 0, dropped: 0 } });
+  const q = r.configure({ endpoint: 'https://gov.example/events' });
+  assert.ok(q, 'unprovable provenance is not delivered');
+  assert.equal(q.events.length, 2);
+  assert.equal(r.size(), 0);
+});
+
+test('a queue recorded with an empty destination is adopted (nothing prior to leak)', () => {
+  // Unreachable via enqueue in production — events need an endpoint —
+  // but the rule is explicit: identity '' means no destination existed
+  // when these were queued, so the first configure adopts them.
+  const r = SR.createReporter({ persist: () => {} });
+  r.mergeStored({ eventQueue: [event(1)], reporterMeta: { dropped: 0, destination: '' } });
+  assert.equal(r.configure({ endpoint: 'https://gov.example/events' }), null,
+    'nothing prior existed to leak from — the queue is adopted');
+  assert.equal(r.size(), 1);
+});
+
+test('droppedOverflow survives a restart', () => {
+  const saved = [];
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    maxQueue: 1,
+    persist: (q, meta) => saved.push({ q, meta }),
+  });
+  r.enqueue(event(1));
+  r.enqueue(event(2)); // over the cap: one overflow loss
+  assert.equal(r.droppedOverflow(), 1);
+  assert.ok(saved.at(-1).meta.droppedOverflow === 1, 'overflow loss persisted');
+
+  const r2 = SR.createReporter({ persist: () => {} });
+  r2.mergeStored({ eventQueue: saved.at(-1).q, reporterMeta: saved.at(-1).meta });
+  assert.equal(r2.droppedOverflow(), 1, 'the restart does not reset the loss counter');
+  assert.equal(r2.droppedTotal(), 1);
 });
