@@ -42,6 +42,7 @@ function zip(entries) {
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(e.flag || 0, 6);
     local.writeUInt16LE(e.store ? 0 : 8, 8);
     local.writeUInt32LE(0, 14); // crc — the reader does not check it
     local.writeUInt32LE(stored, 18);
@@ -52,6 +53,7 @@ function zip(entries) {
     cen.writeUInt32LE(0x02014b50, 0);
     cen.writeUInt16LE(20, 4);
     cen.writeUInt16LE(20, 6);
+    cen.writeUInt16LE(e.flag || 0, 8);
     cen.writeUInt16LE(e.store ? 0 : 8, 10);
     cen.writeUInt32LE(0, 16);
     cen.writeUInt32LE(stored, 20);
@@ -68,6 +70,36 @@ function zip(entries) {
   eocd.writeUInt32LE(cd.length, 12);
   eocd.writeUInt32LE(offset, 16);
   return Buffer.concat([...chunks, cd, eocd]);
+}
+
+// The same container in ZIP64 form: the classic EOCD's count and offset
+// are sentinels (0xFFFF / 0xFFFFFFFF) and the real values live in a ZIP64
+// EOCD record addressed by the locator that sits just before the classic
+// EOCD. Layout per the APPNOTE: central directory, ZIP64 EOCD record,
+// ZIP64 EOCD locator, classic EOCD.
+function zip64(entries) {
+  const inner = zip(entries); // ends with the classic EOCD
+  const body = inner.subarray(0, inner.length - 22);
+  // The classic EOCD carries cd length (12) and offset (16) — small enough
+  // here to be true values; only the count/offset sentinels in the fields
+  // the reader consults first are faked.
+  const cdLen = inner.readUInt32LE(inner.length - 22 + 12);
+  const cdOff = inner.readUInt32LE(inner.length - 22 + 16);
+  const z64 = Buffer.alloc(56);
+  z64.writeUInt32LE(0x06064b50, 0);
+  z64.writeBigUint64LE(44n, 4); // size of the record that follows the fixed part
+  z64.writeBigUint64LE(BigInt(entries.length), 32); // total entries
+  z64.writeBigUint64LE(BigInt(cdLen), 40);
+  z64.writeBigUint64LE(BigInt(cdOff), 48);
+  const locator = Buffer.alloc(20);
+  locator.writeUInt32LE(0x07064b50, 0);
+  locator.writeBigUint64LE(BigInt(inner.length - 22), 8); // offset of the z64 record
+  locator.writeUInt32LE(1, 16); // total disks
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0xffff, 10); // sentinel: see ZIP64
+  eocd.writeUInt32LE(0xffffffff, 16); // sentinel: see ZIP64
+  return Buffer.concat([body, z64, locator, eocd]);
 }
 
 const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -272,6 +304,7 @@ test('scanFiles tolerates junk input', async () => {
     bytes: 0,
     scannedBytes: 0,
     unscannedFiles: 0,
+    skipped: {},
     kinds: {},
   });
   const empty = file('empty.txt', ['']);
@@ -294,4 +327,112 @@ test('upload events carry scannedBytes; paste events do not', () => {
   assert.equal(up.scannedBytes, 50);
   const paste = SR.buildEvent({ site: 'x.com', type: 'paste', action: 'warned', classes: {}, bytes: 10 });
   assert.equal('scannedBytes' in paste, false, 'no scan happened, no field');
+});
+
+// ---- 1c-9: the remaining scan-budget scopes -----------------------------
+
+test('a stream past the decompression cap is cancelled, not left inflating', async () => {
+  // The cap throw used to leave the pipe running: the reader kept pulling
+  // the bomb through DecompressionStream in the background, so the cap
+  // bounded memory but not the CPU. Spy on getReader to observe that the
+  // breach path now cancels the pump.
+  const realGetReader = ReadableStream.prototype.getReader;
+  let cancels = 0;
+  ReadableStream.prototype.getReader = function (...args) {
+    const r = realGetReader.apply(this, args);
+    const realCancel = r.cancel.bind(r);
+    r.cancel = (...a) => { cancels++; return realCancel(...a); };
+    return r;
+  };
+  try {
+    // 64 MB of zeros deflate to ~64 KB (method 8): the reader's stream cap
+    // is 8 MB, so the inflate breaches and must cancel its pump.
+    const bombDocx = office('bomb.docx', [
+      { name: '[Content_Types].xml', data: Buffer.from('<?xml version="1.0"?><Types/>') },
+      { name: 'word/document.xml', data: Buffer.alloc(64 * 1024 * 1024) },
+    ], DOCX_TYPE);
+    const scan = await SR.scanFiles([bombDocx]);
+    assert.ok(cancels >= 1, 'the breached reader was cancelled');
+    assert.equal(scan.total, 0, 'the bomb yielded no scanned text');
+    assert.equal(scan.unscannedFiles, 1, 'and it is visible as unscanned');
+    assert.equal(scan.kinds['bomb.docx'], 'docx');
+  } finally {
+    ReadableStream.prototype.getReader = realGetReader;
+  }
+});
+
+test('submissions are bounded by a file cap, and the loss is visible', async () => {
+  // 300 tiny CSVs, every one scannable and far under the byte budget: the
+  // file cap is what stops the loop, and the files it stopped count as
+  // unscanned rather than vanishing.
+  const files = [];
+  for (let i = 0; i < 300; i++) files.push(file(`f${i}.csv`, [`id,pan\n${i},ABCDE1234F\n`]));
+  const scan = await SR.scanFiles(files);
+  assert.equal(Object.keys(scan.kinds).length, SR.MAX_SCAN_FILES, 'only capped-count files were attempted');
+  assert.equal(scan.unscannedFiles, files.length - SR.MAX_SCAN_FILES, 'the rest are visible as unscanned');
+  assert.ok(scan.total > 0, 'the scanned files still contribute');
+  assert.equal(scan.bytes, files.reduce((n, f) => n + f.size, 0), 'every file is counted in bytes');
+  // The cap is opt-overridable for callers that know better.
+  const wide = await SR.scanFiles(files.slice(0, 5), { maxFiles: 2 });
+  assert.equal(Object.keys(wide.kinds).length, 2);
+  assert.equal(wide.unscannedFiles, 3);
+});
+
+test('files past the byte budget count as unscanned, not invisible', async () => {
+  const a = file('a.txt', ['x'.repeat(4 * 1024 * 1024)]);
+  const b = file('b.txt', ['y'.repeat(4 * 1024 * 1024)]);
+  const c = file('c.txt', ['PAN ABCDE1234F']);
+  const scan = await SR.scanFiles([a, b, c]);
+  assert.equal(scan.scannedBytes, SR.SCAN_LIMIT, 'a fills 4 MB, b the last 1 MB');
+  assert.equal(scan.unscannedFiles, 1, 'c was never attempted and is reported');
+  assert.equal(scan.total, 0);
+});
+
+test('encrypted container entries are skipped and the decision is recorded', async () => {
+  // General-purpose bit 0 marks ciphertext; the reader must not inflate it
+  // (garbage output would get scanned as document text) and must say so.
+  const mixed = office('mixed.docx', [
+    { name: '[Content_Types].xml', data: Buffer.from('<?xml version="1.0"?><Types/>') },
+    { name: 'word/document.xml', data: Buffer.from('<w:t>PAN ABCDE1234F</w:t>'), flag: 1 },
+    { name: 'word/header1.xml', data: Buffer.from('<w:t>account 123456789012</w:t>') },
+  ], DOCX_TYPE);
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.bank, 1, 'the readable part was still scanned');
+  assert.ok(!scan.classes.pan, 'the encrypted part was not scanned as text');
+  assert.equal(scan.skipped.encrypted, 1, 'the skip is recorded');
+  assert.equal(scan.unscannedFiles, 0, 'partial coverage is not under-coverage');
+
+  const all = office('locked.docx', [
+    { name: '[Content_Types].xml', data: Buffer.from('<?xml version="1.0"?><Types/>') },
+    { name: 'word/document.xml', data: Buffer.from('<w:t>PAN ABCDE1234F</w:t>'), flag: 1 },
+  ], DOCX_TYPE);
+  const locked = await SR.scanFiles([all]);
+  assert.equal(locked.total, 0);
+  assert.equal(locked.unscannedFiles, 1, 'nothing readable: under-coverage is visible');
+  assert.equal(locked.skipped.encrypted, 1);
+});
+
+test('ZIP64 containers are read through their 64-bit EOCD', async () => {
+  // Sentinels in the classic EOCD (0xFFFF / 0xFFFFFFFF) used to be walked
+  // as literal values; the locator's ZIP64 record carries the real ones.
+  const z = office('big.docx', [
+    { name: '[Content_Types].xml', data: Buffer.from('<?xml version="1.0"?><Types/>') },
+    { name: 'word/document.xml', data: Buffer.from('<w:t>PAN ABCDE1234F</w:t>') },
+  ], DOCX_TYPE);
+  const z64file = file('big.docx', [zip64([
+    { name: '[Content_Types].xml', data: Buffer.from('<?xml version="1.0"?><Types/>') },
+    { name: 'word/document.xml', data: Buffer.from('<w:t>PAN ABCDE1234F</w:t>') },
+  ])], DOCX_TYPE);
+  const plain = await SR.scanFiles([z]);
+  const z64 = await SR.scanFiles([z64file]);
+  assert.deepEqual({ ...z64.classes }, { ...plain.classes }, 'ZIP64 reads the same parts');
+  assert.equal(z64.classes.pan, 1);
+  assert.equal(z64.scannedBytes, z64.bytes);
+});
+
+test('a file named __proto__ becomes an own key of kinds, not prototype surgery', async () => {
+  const scan = await SR.scanFiles([file('__proto__', ['PAN ABCDE1234F'], 'text/plain')]);
+  assert.ok(Object.getOwnPropertyNames(scan.kinds).includes('__proto__'));
+  assert.equal(scan.kinds.__proto__, 'text');
+  assert.equal(Object.getPrototypeOf(scan.kinds), Object.prototype, 'the aggregate prototype is untouched');
 });

@@ -7,19 +7,31 @@
  * the event, like pastes.
  *
  * Limits: at most SR.SCAN_LIMIT bytes per submission are scanned (larger
- * text files are scanned up to the cap; larger PDFs are size-only), and
- * decompression is capped to bound zip bombs — both for PDF streams and
- * for Office Open XML parts. Extraction is best-effort: image-only or
+ * text files are scanned up to the cap; larger PDFs are size-only), at most
+ * SR.MAX_SCAN_FILES files are attempted per submission, and decompression
+ * is capped to bound zip bombs — both for PDF streams and for Office Open
+ * XML parts; a stream past its cap is CANCELLED, not merely abandoned, so
+ * the bomb stops inflating. Extraction is best-effort: image-only or
  * encrypted PDFs and containers with no readable text yield nothing and
  * fall back to size-only reporting — `unscannedFiles` on the aggregate
- * makes that visible instead of silent. Images, archives, legacy binary
- * office formats (.doc/.xls/.ppt) and UTF-16 text stay size-only.
+ * makes that visible instead of silent. Inside a container the decisions
+ * are explicit and recorded: ZIP64 archives are read through their 64-bit
+ * EOCD, encrypted entries are never inflated (counted in `skipped`), and
+ * files beyond either cap count as unscanned when their kind is one the
+ * scan would have read. Images, archives, legacy binary office formats
+ * (.doc/.xls/.ppt) and UTF-16 text stay size-only.
  */
 (function () {
   'use strict';
   const SR = (globalThis.SR = globalThis.SR || {});
 
   SR.SCAN_LIMIT = 5 * 1024 * 1024; // bytes scanned per submission
+  // Files attempted per submission (1c-9). The byte budget bounds what is
+  // read; this bounds the per-file overhead (a read + a container walk per
+  // file) so a pathological submission — thousands of one-byte files —
+  // cannot turn the scan into an unbounded loop in the page. Generous
+  // against real submissions (form multi-file, email attachments: tens).
+  SR.MAX_SCAN_FILES = 256;
 
   const TEXT_EXTENSIONS = new Set([
     'txt', 'text', 'csv', 'tsv', 'json', 'md', 'markdown', 'log', 'xml',
@@ -85,7 +97,15 @@
       const { done, value } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > cap) throw new Error('decompressed stream too large');
+      if (size > cap) {
+        // Cancel the pump before giving up (1c-9): without cancel, the pipe
+        // keeps inflating the rest of the stream in the background and the
+        // cap would bound memory but not the CPU a bomb burns. Best-effort
+        // and not awaited — a source that stalls cancel must not hang the
+        // scan.
+        void reader.cancel().catch(() => {});
+        throw new Error('decompressed stream too large');
+      }
       parts.push(value);
     }
     const out = new Uint8Array(size);
@@ -105,7 +125,11 @@
       const { done, value } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > cap) throw new Error('decompressed stream too large');
+      if (size > cap) {
+        // Same cancel-on-breach as inflate (1c-9).
+        void reader.cancel().catch(() => {});
+        throw new Error('decompressed stream too large');
+      }
       parts.push(value);
     }
     const out = new Uint8Array(size);
@@ -253,12 +277,33 @@
       if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     }
     if (eocd < 0) throw new Error('not a zip');
-    const count = view.getUint16(eocd + 10, true);
+    let count = view.getUint16(eocd + 10, true);
     let ptr = view.getUint32(eocd + 16, true);
+    // ZIP64 (1c-9, recorded decision: supported, not skipped): when the
+    // archive uses the 64-bit format the short fields here are 0xFFFF /
+    // 0xFFFFFFFF sentinels and the real values live in a ZIP64 EOCD record
+    // that the locator just before this EOCD points at. Parse it, so a
+    // modern large archive is read rather than silently walked into
+    // garbage offsets. If the locator or record is unreadable the
+    // sentinels stand and the walk below breaks on the first signature
+    // mismatch — the container then yields no text and surfaces as
+    // unscanned, like any unreadable one.
+    if (eocd >= 20 && view.getUint32(eocd - 20, true) === 0x07064b50) {
+      const z64At = Number(view.getBigUint64(eocd - 20 + 8, true));
+      if (z64At + 56 <= bytes.length && view.getUint32(z64At, true) === 0x06064b50) {
+        if (count === 0xffff) count = Number(view.getBigUint64(z64At + 32, true));
+        if (ptr === 0xffffffff) ptr = Number(view.getBigUint64(z64At + 48, true));
+      }
+    }
     const parts = [];
+    // Decisions about entries that will not be read, kept for the
+    // aggregate: only `encrypted` exists today. Counted for the text parts
+    // alone — a non-text entry was never going to be read either way.
+    const skipped = { encrypted: 0 };
     let total = 0;
     for (let n = 0; n < count && ptr + 46 <= bytes.length; n++) {
       if (view.getUint32(ptr, true) !== 0x02014b50) break;
+      const flag = view.getUint16(ptr + 8, true);
       const method = view.getUint16(ptr + 10, true);
       const compSize = view.getUint32(ptr + 20, true);
       const nameLen = view.getUint16(ptr + 28, true);
@@ -268,6 +313,11 @@
       const name = latin1(bytes.subarray(ptr + 46, ptr + 46 + nameLen));
       ptr += 46 + nameLen + extraLen + commentLen;
       if (!isOfficeTextPart(name)) continue;
+      // Encrypted entries are never inflated (1c-9, recorded decision):
+      // general-purpose bit 0 (or an AES method) marks ciphertext, and
+      // feeding ciphertext to inflate either throws or — worse — decompress
+      // garbage that then gets scanned as if it were document text.
+      if (flag & 1 || method === 99) { skipped.encrypted++; continue; }
       // Local header: its name/extra lengths can differ from the central
       // entry's, so the data offset must come from the local record.
       if (localOff + 30 > bytes.length || view.getUint32(localOff, true) !== 0x04034b50) continue;
@@ -287,22 +337,23 @@
       if (total > caps.total) throw new Error('decompressed document too large');
       parts.push(text);
     }
-    return parts;
+    return { parts, skipped };
   }
 
   // Best-effort office text: concatenate the extracted text nodes of the
   // document parts. (Scanning the raw XML instead "works" for plain
   // identifiers — `<` and `>` bound the matches — but skips anything
   // entity-encoded and invites attribute-value false matches, so the
-  // text-node pass is not optional.)
+  // text-node pass is not optional.) The recorded container decisions ride
+  // along so the aggregate can surface them.
   async function officeText(buffer, caps) {
-    const parts = await zipTextParts(new Uint8Array(buffer), caps);
-    return parts.map(xmlText).join('\n');
+    const { parts, skipped } = await zipTextParts(new Uint8Array(buffer), caps);
+    return { text: parts.map(xmlText).join('\n'), skipped };
   }
 
   async function scanOne(file, limitBytes) {
     const kind = kindOf(file);
-    const result = { kind, scannedBytes: 0, unscanned: false, counts: {}, total: 0, strongCounts: {}, strongTotal: 0 };
+    const result = { kind, scannedBytes: 0, unscanned: false, counts: {}, total: 0, strongCounts: {}, strongTotal: 0, skipped: {} };
     if (!kind || file.size <= 0) return result;
     try {
       if (kind === 'pdf') {
@@ -330,7 +381,8 @@
         // zip) never reach this branch — they stay size-only.
         if (file.size > limitBytes) { result.unscanned = true; return result; }
         const buffer = await file.arrayBuffer();
-        const text = await officeText(buffer, { stream: 8 * 1024 * 1024, total: 16 * 1024 * 1024 });
+        const { text, skipped } = await officeText(buffer, { stream: 8 * 1024 * 1024, total: 16 * 1024 * 1024 });
+        result.skipped = skipped; // recorded container decisions (1c-9)
         if (!text) {
           // A valid container with no readable text parts (or one whose
           // parts would not inflate) — report it, don't claim it.
@@ -362,18 +414,22 @@
       result.strongTotal = found.strongTotal;
       return result;
     } catch (err) {
-      return { kind, scannedBytes: 0, unscanned: true, counts: {}, total: 0, strongCounts: {}, strongTotal: 0 };
+      return { kind, scannedBytes: 0, unscanned: true, counts: {}, total: 0, strongCounts: {}, strongTotal: 0, skipped: {} };
     }
   }
 
   // Scan a submission's files and aggregate. Resolves with
   // { classes, total, strongCounts, strongTotal, bytes, scannedBytes,
-  //   unscannedFiles, kinds } — mirrors countMatches so upload events read
-  // like paste events. `unscannedFiles` counts text/PDF files that were
-  // expected to be scannable but yielded nothing (binary noise, a PDF with
-  // no extractable text, over-cap PDFs) so under-coverage is visible.
+  //   unscannedFiles, skipped, kinds } — mirrors countMatches so upload
+  // events read like paste events. `unscannedFiles` counts files that were
+  // expected to be scannable but were not scanned — yielded nothing
+  // (binary noise, a PDF with no extractable text), sat over the byte
+  // budget, or sat over the file cap — so under-coverage is visible.
+  // `skipped` records the container-level decisions (encrypted entries
+  // never inflated) so a "why" survives next to the count.
   SR.scanFiles = async function (files, opts) {
     const limitBytes = Math.max(1, Number(opts && opts.limitBytes) || SR.SCAN_LIMIT);
+    const maxFiles = Math.max(1, Number(opts && opts.maxFiles) || SR.MAX_SCAN_FILES);
     const list = Array.from(files || []);
     const aggregate = {
       classes: {},
@@ -383,17 +439,38 @@
       bytes: 0,
       scannedBytes: 0,
       unscannedFiles: 0,
+      skipped: {},
       kinds: {},
     };
     let budget = limitBytes;
+    let scanned = 0;
     for (const file of list) {
       aggregate.bytes += file.size || 0;
-      if (budget <= 0) continue; // cap reached: remaining files stay size-only
+      const kind = kindOf(file); // name/type only — no I/O
+      if (kind === null) {
+        // Images, archives, legacy binary office formats, unknown: never
+        // scanned by design. Not a cap slot (nothing to do) and not an
+        // unscanned count (nothing was expected).
+        recordKind(aggregate.kinds, file.name, 'unscanned');
+        continue;
+      }
+      if (budget <= 0 || scanned >= maxFiles) {
+        // Over a cap (byte budget or file count): the file is part of the
+        // submission and its size is reported, but it was never attempted.
+        // It counts as unscanned — same rule as an over-cap PDF — so the
+        // caps cannot hide coverage loss. kinds stays bounded by maxFiles.
+        aggregate.unscannedFiles += 1;
+        continue;
+      }
+      scanned++;
       const one = await scanOne(file, budget);
       budget -= one.scannedBytes;
       aggregate.scannedBytes += one.scannedBytes;
       if (one.unscanned) aggregate.unscannedFiles += 1;
-      aggregate.kinds[file.name] = one.kind || 'unscanned';
+      for (const [reason, n] of Object.entries(one.skipped || {})) {
+        aggregate.skipped[reason] = (aggregate.skipped[reason] || 0) + n;
+      }
+      recordKind(aggregate.kinds, file.name, one.kind || 'unscanned');
       for (const [klass, count] of Object.entries(one.counts)) {
         aggregate.classes[klass] = (aggregate.classes[klass] || 0) + count;
       }
@@ -405,4 +482,11 @@
     }
     return aggregate;
   };
+
+  // The kinds map is keyed by page-controlled file names; defineProperty
+  // makes even a file named "__proto__" an own key instead of an operation
+  // on the aggregate's prototype.
+  function recordKind(kinds, name, value) {
+    Object.defineProperty(kinds, name, { value, enumerable: true, writable: true, configurable: true });
+  }
 })();
