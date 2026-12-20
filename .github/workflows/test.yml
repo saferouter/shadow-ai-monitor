@@ -19,9 +19,9 @@ jobs:
         run: npm test
       - name: Generated files are committed and current
         run: git diff --exit-code -- manifest.json src/registry.js docs/COVERAGE.md
-      - name: Vendored PII implementation is current
+      - name: Vendored PII implementation is current (recognizers ece148f)
         run: |
-          curl -fsSL https://raw.githubusercontent.com/saferouter/indian-pii-recognizers/60ac76ad2363e9ee15f8fc14339b057bde6ecdc1/js/indian-pii.js -o /tmp/indian-pii.js
+          curl -fsSL https://raw.githubusercontent.com/saferouter/indian-pii-recognizers/ece148fe6c0ead6ebf1a467c093fb30bf6469867/js/indian-pii.js -o /tmp/indian-pii.js
           diff -u /tmp/indian-pii.js src/pii-classes.js
       - name: Vendored event contract is current (collector 16caeeb)
         run: |
