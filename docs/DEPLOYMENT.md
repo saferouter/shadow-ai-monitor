@@ -79,9 +79,10 @@ Notes:
 
 The events are metadata only (no content), but they are useless in a pile.
 The reference collector — a zero-dependency Node service with SQLite and a
-dashboard — ships separately from this extension (source lives in the
-SafeRouter org; if you run nothing yet, any endpoint that stores the batches
-will do):
+dashboard — is the `saferouter/collector` repository; the same repo carries
+the v1 ingest contract (`spec/`) and a black-box conformance suite any
+collector implementation can be certified with. If you run nothing yet, any
+endpoint that stores the batches will do:
 
 ```bash
 SAM_TOKEN=change-me node server.js   # http://localhost:8787
