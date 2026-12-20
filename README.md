@@ -17,6 +17,11 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
 - **Scans uploads, not just sizes**: text-like files and PDFs you drop or select
   are read on-device (first 5 MB per submission) and classified like pastes;
   images and archives stay size-only. Contents are discarded after counting.
+- **Reports match quality**: events carry a strong-match count next to the
+  totals, so a dashboard can tell a vouched account number from a stray
+  10-digit blob.
+- **Lets employees contest a flag**: one click on the warning reports a
+  suspected false positive to the same governance stream (metadata only).
 - **Warns** the employee in-page. **Blocks** the submission when policy says so.
 - **Reports** a metadata event to any HTTPS endpoint you configure, with a
   bearer token. No governance endpoint configured = local-only mode.

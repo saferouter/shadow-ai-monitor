@@ -184,6 +184,44 @@
     }
   };
 
+  // --- Match strength ----------------------------------------------------
+  //
+  // Mirrors the Python implementation: shape-only classes (bank, bare
+  // mobile, ABHA) are "weak" unless a context keyword appears within ±40
+  // characters; a PAN is strong when its 4th character is a valid
+  // holder-type code or a PAN keyword is nearby; everything else is
+  // strong. Detection never changes -- countMatches still counts
+  // everything, and strongCounts/strongTotal carry the vouched subset.
+
+  SR.CONTEXT_WINDOW = 40;
+  SR.PAN_HOLDERS = 'PCHFATBLJG';
+  SR.CONTEXT_KEYWORDS = Object.freeze({
+    bank: ['account', 'a/c', 'acct', 'savings', 'neft', 'imps', 'rtgs', 'ifsc', 'micr', 'bank', 'branch', 'beneficiary', 'deposit'],
+    mobile: ['mobile', 'phone', 'contact', 'call', 'whatsapp', 'cell', 'tel'],
+    abha: ['abha', 'abdm', 'health id', 'ayushman', 'pmjay', 'pm-jay'],
+    pan: ['pan', 'permanent account', 'income tax'],
+  });
+  const KEYWORD_RES = {};
+  for (const [klass, words] of Object.entries(SR.CONTEXT_KEYWORDS)) {
+    KEYWORD_RES[klass] = words.map((word) => {
+      const body = word
+        .split(/\s+/)
+        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        .join('\\s+');
+      return new RegExp(`\\b${body}\\b`, 'i');
+    });
+  }
+
+  SR.matchStrength = function (className, raw, window) {
+    if (!SR.CONTEXT_KEYWORDS[className]) return 'strong';
+    if (className === 'pan' && SR.PAN_HOLDERS.includes(raw[3].toUpperCase())) return 'strong';
+    const res = KEYWORD_RES[className];
+    for (let i = 0; i < res.length; i++) {
+      if (res[i].test(window)) return 'strong';
+    }
+    return 'weak';
+  };
+
   // Detection counter for the paste-watch path (monitored sites):
   // claims spans in priority order and counts matches per class without
   // rewriting — the read-only half of the engine.
@@ -220,8 +258,12 @@
 
   SR.countMatches = function (text) {
     const counts = {};
+    const strongCounts = {};
     let total = 0;
-    if (typeof text !== 'string' || text.length === 0) return { counts, total };
+    let strongTotal = 0;
+    if (typeof text !== 'string' || text.length === 0) {
+      return { counts, total, strongCounts, strongTotal };
+    }
     text = SR.normalizeDigits(text);
     const hasAt = text.includes('@');
     const claimed = [];
@@ -238,9 +280,17 @@
         claimed.push([start, end]);
         counts[className] = (counts[className] || 0) + 1;
         total += 1;
+        const window = text.slice(
+          Math.max(0, start - SR.CONTEXT_WINDOW),
+          Math.min(text.length, end + SR.CONTEXT_WINDOW)
+        );
+        if (SR.matchStrength(className, m[0], window) === 'strong') {
+          strongCounts[className] = (strongCounts[className] || 0) + 1;
+          strongTotal += 1;
+        }
       }
     }
-    return { counts, total };
+    return { counts, total, strongCounts, strongTotal };
   };
   // --- Canonicalisation --------------------------------------------------
   // Two spellings of the same value ("98765 43210" and "9876543210",

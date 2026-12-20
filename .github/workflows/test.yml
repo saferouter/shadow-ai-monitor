@@ -21,5 +21,5 @@ jobs:
         run: git diff --exit-code -- manifest.json src/registry.js
       - name: Vendored PII implementation is current
         run: |
-          curl -fsSL https://raw.githubusercontent.com/saferouter/indian-pii-recognizers/c070c946aff1c173e84e283be1ce690867c7c3d7/js/indian-pii.js -o /tmp/indian-pii.js
+          curl -fsSL https://raw.githubusercontent.com/saferouter/indian-pii-recognizers/3e79625ed291165742368dcbc724f3c35f01a73b/js/indian-pii.js -o /tmp/indian-pii.js
           diff -u /tmp/indian-pii.js src/pii-classes.js

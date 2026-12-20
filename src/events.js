@@ -24,10 +24,16 @@
       ts: new Date().toISOString(),
       site: String(input.site || ''),
       app: String(input.app || input.site || ''),
-      type: input.type, // paste | drop | upload | visit
+      type: input.type, // paste | drop | upload | visit | exception-request
       action: input.action, // allowed | audited | warned | blocked
       classes,
       totalIdentifiers: total,
+      // Matches whose strength is "strong" (check-digit valid, specific
+      // shape, or context-vouched). `classes`/`totalIdentifiers` remain
+      // the full counts; collectors use this to triage shape-only noise.
+      ...(input.strongIdentifiers === undefined
+        ? {}
+        : { strongIdentifiers: Number(input.strongIdentifiers) || 0 }),
       bytes: Number(input.bytes) || 0,
       // Uploads only: how many of `bytes` the on-device scan actually read
       // (a cap or an unscannable file leaves the rest unscanned).

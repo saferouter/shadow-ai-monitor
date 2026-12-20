@@ -110,11 +110,30 @@ async function refreshRemotePolicy() {
   } catch (e) { /* keep the last good policy */ }
 }
 
+// The popup reads this to show pipeline health; the persisted event queue
+// is the source of truth for depth, this records the last flush outcome.
+async function recordFlush(result) {
+  try {
+    await chrome.storage.local.set({
+      reporterHealth: {
+        lastFlushAt: new Date().toISOString(),
+        lastFlushOk: !result.error,
+        lastError: result.error || '',
+        queueDepth: reporter.size(),
+      },
+    });
+  } catch (e) { /* diagnostics are best-effort */ }
+}
+
+async function flushNow() {
+  await recordFlush(await reporter.flush());
+}
+
 chrome.runtime.onInstalled.addListener(load);
 chrome.runtime.onStartup.addListener(load);
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name === FLUSH_ALARM) await reporter.flush();
+  if (alarm.name === FLUSH_ALARM) await flushNow();
   if (alarm.name === POLICY_ALARM) await refreshRemotePolicy();
 });
 
@@ -134,6 +153,14 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     });
     respond({ policy: safe });
     return false;
+  }
+  if (msg && msg.type === 'sam:flush') {
+    // Operator-triggered flush from the popup; reply asynchronously.
+    flushNow().then(
+      () => respond({ ok: true }),
+      () => respond({ ok: false })
+    );
+    return true;
   }
   if (msg && msg.type === 'sam:event' && msg.event) {
     const event = Object.assign({}, msg.event, { deviceId });

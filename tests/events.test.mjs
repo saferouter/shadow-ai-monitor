@@ -46,3 +46,26 @@ test('no governance tokens reach content scripts', () => {
   assert.equal(safe.governance.policyToken, '');
   assert.equal(safe.governance.endpoint, 'https://gov.example', 'endpoint stays for messaging');
 });
+
+test('events carry strongIdentifiers when given, never otherwise', () => {
+  const withStrong = SR.buildEvent({
+    site: 'x.com',
+    type: 'paste',
+    action: 'warned',
+    classes: { bank: 2 },
+    bytes: 30,
+    strongIdentifiers: 1,
+  });
+  assert.equal(withStrong.strongIdentifiers, 1, 'the context-vouched subset');
+  assert.equal(withStrong.totalIdentifiers, 2, 'total stays the full count');
+  const plain = SR.buildEvent({ site: 'x.com', type: 'paste', action: 'warned', classes: {}, bytes: 1 });
+  assert.equal('strongIdentifiers' in plain, false);
+  const request = SR.buildEvent({
+    site: 'x.com',
+    type: 'exception-request',
+    action: 'blocked',
+    classes: { pan: 1 },
+    bytes: 12,
+  });
+  assert.equal(request.type, 'exception-request');
+});

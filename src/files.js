@@ -158,7 +158,7 @@
 
   async function scanOne(file, limitBytes) {
     const kind = kindOf(file);
-    const result = { kind, scannedBytes: 0, counts: {}, total: 0 };
+    const result = { kind, scannedBytes: 0, counts: {}, total: 0, strongCounts: {}, strongTotal: 0 };
     if (!kind || file.size <= 0) return result;
     try {
       if (kind === 'pdf') {
@@ -170,6 +170,8 @@
           const found = SR.countMatches(text);
           result.counts = found.counts;
           result.total = found.total;
+          result.strongCounts = found.strongCounts;
+          result.strongTotal = found.strongTotal;
         }
         return result;
       }
@@ -182,19 +184,29 @@
       const found = SR.countMatches(text);
       result.counts = found.counts;
       result.total = found.total;
+      result.strongCounts = found.strongCounts;
+      result.strongTotal = found.strongTotal;
       return result;
     } catch (err) {
-      return { kind, scannedBytes: 0, counts: {}, total: 0 };
+      return { kind, scannedBytes: 0, counts: {}, total: 0, strongCounts: {}, strongTotal: 0 };
     }
   }
 
   // Scan a submission's files and aggregate. Resolves with
-  // { classes, total, bytes, scannedBytes, kinds } — classes/total mirror
-  // countMatches so upload events read like paste events.
+  // { classes, total, strongCounts, strongTotal, bytes, scannedBytes, kinds }
+  // — mirrors countMatches so upload events read like paste events.
   SR.scanFiles = async function (files, opts) {
     const limitBytes = Math.max(1, Number(opts && opts.limitBytes) || SR.SCAN_LIMIT);
     const list = Array.from(files || []);
-    const aggregate = { classes: {}, total: 0, bytes: 0, scannedBytes: 0, kinds: {} };
+    const aggregate = {
+      classes: {},
+      total: 0,
+      strongCounts: {},
+      strongTotal: 0,
+      bytes: 0,
+      scannedBytes: 0,
+      kinds: {},
+    };
     let budget = limitBytes;
     for (const file of list) {
       aggregate.bytes += file.size || 0;
@@ -207,6 +219,10 @@
         aggregate.classes[klass] = (aggregate.classes[klass] || 0) + count;
       }
       aggregate.total += one.total;
+      for (const [klass, count] of Object.entries(one.strongCounts || {})) {
+        aggregate.strongCounts[klass] = (aggregate.strongCounts[klass] || 0) + count;
+      }
+      aggregate.strongTotal += one.strongTotal || 0;
     }
     return aggregate;
   };

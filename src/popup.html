@@ -12,12 +12,25 @@
     .governed { background: rgba(52,211,153,.12); color: #34d399; border: 1px solid rgba(52,211,153,.35); }
     p { color: #97a3b8; margin: 10px 0; }
     button { width: 100%; padding: 8px; border-radius: 8px; border: 1px solid #33405f; background: #111827; color: #e5e7eb; font: inherit; cursor: pointer; }
+    .health { border: 1px solid #26304a; border-radius: 10px; padding: 10px 12px; margin: 12px 0; }
+    .health .row { display: flex; justify-content: space-between; gap: 8px; font-size: 0.85rem; color: #97a3b8; }
+    .health .row + .row { margin-top: 4px; }
+    .health .row b { font-weight: 600; color: #c7d0de; }
+    .health .ok { color: #34d399; }
+    .health .bad { color: #ef4444; }
+    #flushBtn { display: none; margin-bottom: 8px; }
   </style>
 </head>
 <body>
   <h1>Shadow AI Monitor</h1>
   <span id="mode" class="mode local">local</span>
   <p id="summary">Warns when sensitive information goes to AI websites.</p>
+  <div class="health">
+    <div class="row"><b>Queue</b><span id="queue">—</span></div>
+    <div class="row"><b>Last flush</b><span id="flush">—</span></div>
+    <div class="row"><b>Agent</b><span id="version">—</span></div>
+  </div>
+  <button id="flushBtn">Send queued events now</button>
   <button id="open">Open settings</button>
   <script src="policy.js"></script>
   <script src="popup.js"></script>

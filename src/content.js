@@ -40,7 +40,31 @@
   let toastHost = null;
   let toastBox = null;
 
-  function toast(message, kind) {
+  // One employee-facing escape hatch: contest a flag. The request is
+  // metadata only — the contested action and the class counts, never the
+  // submission — and lands in the same governance stream for review.
+  function reportException(ctx, link) {
+    try {
+      chrome.runtime.sendMessage({
+        type: 'sam:event',
+        event: SR.buildEvent({
+          site: host,
+          app: app.name,
+          type: 'exception-request',
+          action: ctx.action,
+          classes: ctx.classes,
+          bytes: ctx.bytes,
+        }),
+      });
+    } catch (e) { return; /* extension context invalidated */ }
+    link.remove();
+    const done = document.createElement('div');
+    done.textContent = 'Reported for review.';
+    done.style.cssText = 'margin-top:8px;color:#34d399;font-size:12px';
+    toastBox.appendChild(done);
+  }
+
+  function toast(message, kind, ctx) {
     try {
       const now = Date.now();
       // Throttle repeats, but a block must always be shown.
@@ -59,26 +83,35 @@
         toastHost.attachShadow({ mode: 'closed' }).appendChild(toastBox);
       }
       toastHost.dataset.at = String(now);
-      toastBox.textContent = message;
+      const msg = document.createElement('div');
+      msg.textContent = message;
+      toastBox.replaceChildren(msg);
       toastBox.style.borderColor = kind === 'block' ? '#ef4444' : '#f59e0b';
       toastBox.style.display = 'block';
+      if (ctx) {
+        const link = document.createElement('a');
+        link.href = '#';
+        link.textContent = 'Not sensitive? Report a false positive';
+        link.style.cssText =
+          'display:inline-block;margin-top:8px;color:#93c5fd;font-size:12px;cursor:pointer;text-decoration:underline';
+        link.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          reportException(ctx, link);
+        });
+        toastBox.appendChild(link);
+      }
       setTimeout(() => { toastBox.style.display = 'none'; }, 8000);
     } catch (e) { /* page protections: never break the page */ }
   }
 
-  function report(type, action, classes, bytes, scannedBytes) {
+  function report(type, action, classes, bytes, extra) {
     try {
       chrome.runtime.sendMessage({
         type: 'sam:event',
-        event: SR.buildEvent({
-          site: host,
-          app: app.name,
-          type,
-          action,
-          classes,
-          bytes,
-          scannedBytes,
-        }),
+        event: SR.buildEvent(Object.assign(
+          { site: host, app: app.name, type, action, classes, bytes },
+          extra || {}
+        )),
       });
     } catch (e) { /* extension context invalidated: drop silently */ }
   }
@@ -97,6 +130,26 @@
     if (action === 'block') return `Shadow AI Monitor: ${what}. This submission is blocked on this site by policy.`;
     if (SR.isGoverned(policy)) return `Shadow AI Monitor: ${what}. This AI service is monitored by your organisation.`;
     return `Shadow AI Monitor: ${what}. You are sending personal information to an AI service — remove it, or use an approved tool.`;
+  }
+
+  // ---- text submissions (paste, dragged text) ---------------------------
+  // One path for both: scan, act, report, and offer the escape hatch.
+  // `prevent` stops the submission when policy blocks.
+  function handleText(type, text, prevent) {
+    const { counts, total, strongTotal } = SR.countMatches(text);
+    if (!total) return;
+    const classes = Object.keys(counts);
+    const bytes = new TextEncoder().encode(text).length;
+    const action = SR.effectiveAction(policy, host, classes);
+    if (action === 'block') prevent();
+    if (action !== 'allow' && action !== 'audit') {
+      toast(messageFor(action, total, classes), action, {
+        action: outcome(action),
+        classes,
+        bytes,
+      });
+    }
+    report(type, outcome(action), counts, bytes, { strongIdentifiers: strongTotal });
   }
 
   // ---- paste of text or files -------------------------------------------
@@ -120,16 +173,10 @@
     let text = '';
     try { text = (e.clipboardData && e.clipboardData.getData('text/plain')) || ''; } catch (err) { return; }
     if (!text) return;
-    const { counts, total } = SR.countMatches(text);
-    if (!total) return;
-    const classes = Object.keys(counts);
-    const action = SR.effectiveAction(policy, host, classes);
-    if (action === 'block') {
+    handleText('paste', text, () => {
       e.preventDefault();
       e.stopPropagation();
-    }
-    if (action !== 'allow' && action !== 'audit') toast(messageFor(action, total, classes), action);
-    report('paste', outcome(action), counts, new TextEncoder().encode(text).length);
+    });
   }, true);
 
   // ---- uploads (file drop, file input) ----------------------------------
@@ -160,30 +207,54 @@
             try { input.value = ''; } catch (err) { /* detached input */ }
           }
           if (action !== decided && action !== 'allow' && action !== 'audit') {
-            toast(messageFor(action, scan.total, classes), action);
+            toast(messageFor(action, scan.total, classes), action, {
+              action: outcome(action),
+              classes,
+              bytes,
+            });
           }
         }
-        report(type, outcome(action), scan.classes, bytes, scan.scannedBytes);
+        report(type, outcome(action), scan.classes, bytes, {
+          scannedBytes: scan.scannedBytes,
+          strongIdentifiers: scan.strongTotal || 0,
+        });
       },
       () => report(type, outcome(decided), {}, bytes) // scan failed: size-only report
     );
   }
 
-  // ---- file drop --------------------------------------------------------
+  // ---- drops: files or dragged text -------------------------------------
   document.addEventListener('drop', (e) => {
-    let files;
+    let files = [];
+    let text = '';
     try {
-      files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+      const dt = e.dataTransfer;
+      files = Array.from((dt && dt.files) || []);
+      if (!files.length && dt) {
+        // Dragged text (a selection dropped into the chat box) is a
+        // submission too; the data is only readable during the drop event.
+        try { text = dt.getData('text/plain') || ''; } catch (err) { /* protected */ }
+      }
     } catch (err) { return; }
-    if (!files.length) return;
-    let bytes = 0;
-    for (const f of files) bytes += f.size || 0;
-    const action = SR.uploadDecision(policy, host);
-    if (action === 'block') {
+    if (files.length) {
+      let bytes = 0;
+      for (const f of files) bytes += f.size || 0;
+      // The drop cannot be withdrawn once handled, so blocking stays
+      // synchronous and size-based; the content scan only enriches the
+      // report.
+      const action = SR.uploadDecision(policy, host);
+      if (action === 'block') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      handleUpload('drop', files, bytes, { decided: action });
+      return;
+    }
+    if (!text) return;
+    handleText('drop', text, () => {
       e.preventDefault();
       e.stopPropagation();
-    }
-    handleUpload('drop', files, bytes, { decided: action });
+    });
   }, true);
 
   // ---- file input -------------------------------------------------------

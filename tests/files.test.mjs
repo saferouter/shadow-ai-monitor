@@ -118,11 +118,28 @@ test('PDFs past the cap are size-only, like other unscannable types', async () =
 });
 
 test('scanFiles tolerates junk input', async () => {
-  assert.deepEqual(await SR.scanFiles([]), { classes: {}, total: 0, bytes: 0, scannedBytes: 0, kinds: {} });
+  assert.deepEqual(await SR.scanFiles([]), {
+    classes: {},
+    total: 0,
+    strongCounts: {},
+    strongTotal: 0,
+    bytes: 0,
+    scannedBytes: 0,
+    kinds: {},
+  });
   const empty = file('empty.txt', ['']);
   const scan = await SR.scanFiles([empty]);
   assert.equal(scan.total, 0);
   assert.equal(scan.bytes, 0);
+});
+
+test('upload scans carry strong counts alongside the full counts', async () => {
+  // one context-vouched account number, one bare number far from any keyword
+  const csv = file('mixed.csv', ['account 123456789012 ' + 'x'.repeat(60) + ' 11111111111\n']);
+  const scan = await SR.scanFiles([csv]);
+  assert.deepEqual(scan.classes, { bank: 2 });
+  assert.deepEqual(scan.strongCounts, { bank: 1 });
+  assert.equal(scan.strongTotal, 1);
 });
 
 test('upload events carry scannedBytes; paste events do not', () => {
