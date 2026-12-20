@@ -75,6 +75,11 @@ export them at informational severity; the event itself is never dropped.
   total) are persisted in `chrome.storage.local`, so events and retry
   behaviour survive service worker restarts — a suspended worker does not
   forget that it is backing off, and the dropped counter does not reset.
+  The persist write is **awaited, not fire-and-forget**: an event is only
+  acknowledged as queued after the storage write settles, a completed send
+  or dropped batch is persisted before its result is returned, and a
+  persistence failure is surfaced (`durable: false`) rather than silently
+  promising durability the storage layer did not deliver.
 - Events are queued **for a destination**: if the reporting endpoint moves to
   a different origin (re-enrollment, admin push), the pending events are
   quarantined in `chrome.storage.local` (`eventQueue:quarantined`) and never

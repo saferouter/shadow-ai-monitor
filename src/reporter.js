@@ -32,6 +32,15 @@
  * without warning, and state that lived only in memory would reset the
  * backoff to every-minute retries and zero the dropped counter.
  *
+ * Durability contract (1c-4): the caller's `persist` callback may return a
+ * promise, and the reporter WAITS for it at the points where an event's
+ * survival depends on it — `enqueue` resolves only after the persist
+ * settles, and a completed send or a dropped batch is persisted before the
+ * result is returned. `save()` never throws and never rejects: it resolves
+ * `{ durable: false, error }` on a persistence failure, and the callers
+ * surface that (`enqueue` → `{ queued, durable }`) instead of quietly
+ * promising durability the storage layer did not deliver.
+ *
  * Destination changes: pending events are bound to the endpoint they were
  * queued for. When configure() moves reporting to a different origin, the
  * pending queue is handed back as a quarantine payload (never sent
@@ -96,16 +105,27 @@
     // null = no restored queue pending a decision (in-life queue only).
     let restored = null;
 
+    // Persistence never throws or rejects: the promise is settled into a
+    // status so every caller can await durability without a try/catch and
+    // without unhandled rejections on the fire-and-forget paths
+    // (scheduleRetry, configure, mergeStored).
     function save() {
+      let attempt;
       try {
-        persist(queue.slice(), {
+        attempt = Promise.resolve(persist(queue.slice(), {
           nextAttemptAt,
           headAttempts,
           dropped,
           droppedOverflow,
           destination: endpoint,
-        });
-      } catch (e) { /* persistence is best-effort */ }
+        }));
+      } catch (e) {
+        attempt = Promise.reject(e);
+      }
+      return attempt.then(
+        () => ({ durable: true }),
+        (e) => ({ durable: false, error: String((e && e.message) || e) })
+      );
     }
 
     // The cap bounds storage; dropping the oldest is the only choice left,
@@ -229,13 +249,16 @@
       return Math.round(waitMs / 60000);
     }
 
-    function dropBatch(batch, why) {
+    async function dropBatch(batch, why) {
       dropped += batch.length;
       queue = queue.slice(batch.length);
       headAttempts = 0;
       nextAttemptAt = 0;
-      save();
-      return { sent: 0, dropped: batch.length, error: why };
+      // A dropped batch must be persisted as dropped before the result
+      // returns: a restart that restores the old queue would re-send
+      // events the collector already judged unacceptable.
+      const saved = await save();
+      return { sent: 0, dropped: batch.length, durable: saved.durable, error: why };
     }
 
     function pausedMessage() {
@@ -299,13 +322,13 @@
             return { sent: 0, deferred: true, paused, error: pausedMessage() };
           }
           if (status >= 400 && status < 500 && !RETRYABLE_STATUS.has(status)) {
-            return dropBatch(
+            return await dropBatch(
               batch,
               `governance endpoint ${status}: these events will never be accepted, dropped ${batch.length}`
             );
           }
           if (headAttempts + 1 >= maxAttempts) {
-            return dropBatch(
+            return await dropBatch(
               batch,
               `governance endpoint ${status}: ${maxAttempts} attempts failed, dropped ${batch.length}`
             );
@@ -317,12 +340,16 @@
         headAttempts = 0;
         nextAttemptAt = 0;
         paused = null; // the destination accepts us again
-        save();
+        // The send succeeded; persist the trimmed queue before returning,
+        // so a worker death right after this line cannot resurrect the
+        // accepted batch (the collector would dedupe it, but the queue
+        // depth and retry state the popup reads would be stale).
+        const saved = await save();
         (globalThis.__dbg = globalThis.__dbg || []).push(`flush sent=${batch.length} status=${res.status}`);
-        return { sent: batch.length };
+        return { sent: batch.length, durable: saved.durable };
       } catch (e) {
         if (headAttempts + 1 >= maxAttempts) {
-          return dropBatch(batch, `${e}: ${maxAttempts} attempts failed, dropped ${batch.length}`);
+          return await dropBatch(batch, `${e}: ${maxAttempts} attempts failed, dropped ${batch.length}`);
         }
         const minutes = scheduleRetry(0);
         return { sent: 0, error: `${e} (retry ${headAttempts} in ~${minutes}m)` };
@@ -331,12 +358,20 @@
       }
     }
 
-    function enqueue(event) {
-      if (!endpoint) return false;
+    // Durability-critical: resolves only after the persist settles. A
+    // caller awaiting this knows the event survived a worker death when
+    // (and only when) `durable` is true. On a persistence failure the
+    // event stays queued in memory (the next save may still land it), but
+    // the caller is told — the old fire-and-forget claimed a durability
+    // the storage layer may not have delivered.
+    async function enqueue(event) {
+      if (!endpoint) return { queued: false, durable: false };
       queue.push(event);
       trim();
-      save();
-      return true;
+      const saved = await save();
+      return saved.durable
+        ? { queued: true, durable: true }
+        : { queued: true, durable: false, error: saved.error };
     }
 
     return {

@@ -46,8 +46,11 @@ function sanitize(p) {
 // state are persisted: a suspended worker must not forget its backoff or
 // its dropped count.
 const reporter = SR.createReporter({
+  // The rejection must reach the reporter: save() settles it into a
+  // { durable: false, error } status, so the durability failure is
+  // surfaced instead of silently swallowed (1c-4).
   persist: (queue, meta) =>
-    chrome.storage.local.set({ eventQueue: queue, reporterMeta: meta }).catch(() => {}),
+    chrome.storage.local.set({ eventQueue: queue, reporterMeta: meta }),
 });
 
 // Alarms persist across worker restarts. Creating them unconditionally
@@ -319,10 +322,19 @@ function handle(msg, sender, respond) {
   }
   if (msg && msg.type === 'sam:event' && msg.event) {
     const event = Object.assign({}, msg.event, { deviceId });
+    // enqueue resolves only after the queue is durably persisted (1c-4).
     // Flush through flushNow so a failed enqueue-time delivery is recorded
     // in reporterHealth — otherwise the popup shows nothing until the next
     // alarm (up to a minute later) and a delivery outage starts invisible.
-    if (reporter.enqueue(event)) flushNow(false);
+    reporter.enqueue(event).then((enqueued) => {
+      if (enqueued.queued) flushNow(false);
+      if (!enqueued.durable) {
+        // Storage failed under us: the popup must not claim an event
+        // count the next restart cannot confirm. Logged for the console;
+        // the queue keeps the event in memory for the next save.
+        console.warn('[sam] event not durably queued:', enqueued.error);
+      }
+    });
     respond({ ok: true });
     return;
   }

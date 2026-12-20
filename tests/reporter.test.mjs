@@ -341,7 +341,7 @@ test('the first configuration adopts the destination without quarantining', asyn
       return { ok: true };
     },
   });
-  assert.equal(r.enqueue(event(1)), false, 'no endpoint, nothing queued');
+  assert.equal((await r.enqueue(event(1))).queued, false, 'no endpoint, nothing queued');
   assert.equal(r.configure({ endpoint: 'https://gov.example/events', token: 't' }), null);
   r.enqueue(event(3));
   assert.equal(r.size(), 1);
@@ -440,9 +440,9 @@ test('reverting to ungoverned quarantines rather than carrying the queue', async
   assert.equal(r.size(), 0);
 });
 
-test('no endpoint means nothing is queued', () => {
+test('no endpoint means nothing is queued', async () => {
   const r = SR.createReporter({ endpoint: '' });
-  assert.equal(r.enqueue(event(1)), false);
+  assert.deepEqual(await r.enqueue(event(1)), { queued: false, durable: false });
   assert.equal(r.size(), 0);
 });
 
@@ -585,4 +585,70 @@ test('droppedOverflow survives a restart', () => {
   r2.mergeStored({ eventQueue: saved.at(-1).q, reporterMeta: saved.at(-1).meta });
   assert.equal(r2.droppedOverflow(), 1, 'the restart does not reset the loss counter');
   assert.equal(r2.droppedTotal(), 1);
+});
+
+// 1c-4: the persist callback's promise is awaited at the durability-critical
+// points. An enqueue is not "done" until the storage layer has settled, and
+// a persistence failure is reported, not swallowed.
+test('enqueue resolves only after the persist settles (worker-death safe)', async () => {
+  const saved = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    persist: (q, meta) => gate.then(() => saved.push({ q, meta })),
+  });
+  const pending = r.enqueue(event(1));
+  // Not settled yet: a worker dying here must find the event in storage…
+  // (it cannot — storage has not answered — so the caller is still awaiting.)
+  let settled = false;
+  pending.then(() => { settled = true; });
+  await new Promise((r2) => setTimeout(r2, 0));
+  assert.equal(settled, false, 'enqueue waits for the persist promise');
+  release();
+  const result = await pending;
+  assert.deepEqual(result, { queued: true, durable: true });
+  assert.equal(saved.length, 1, 'the queue reached storage before enqueue resolved');
+
+  // Simulate the worker death: a new life restores from storage and finds
+  // the event — because enqueue did not resolve until it was stored.
+  const r2 = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    restore: saved.at(-1).q,
+  });
+  assert.equal(r2.size(), 1, 'the event survived the restart');
+});
+
+test('a persistence failure is surfaced, not swallowed', async () => {
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    persist: () => Promise.reject(new Error('storage unavailable')),
+  });
+  const result = await r.enqueue(event(1));
+  assert.equal(result.queued, true, 'the event stays queued in memory');
+  assert.equal(result.durable, false, 'the caller is told storage failed');
+  assert.match(result.error, /storage unavailable/);
+  assert.equal(r.size(), 1, 'the in-memory queue keeps the event for the next save');
+
+  // Same honesty after a successful send whose trailing save failed.
+  const r2 = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    persist: () => { throw new Error('sync throw from storage'); },
+    fetchImpl: async () => ({ ok: true, status: 200 }),
+  });
+  await r2.enqueue(event(1));
+  const flushed = await r2.flush();
+  assert.equal(flushed.sent, 1);
+  assert.equal(flushed.durable, false, 'the post-send save failure is reported');
+  // And a dropped batch reports its durability too.
+  const r3 = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    persist: () => Promise.reject(new Error('gone')),
+    fetchImpl: async () => ({ ok: false, status: 400 }),
+  });
+  await r3.enqueue(event(1));
+  const dropped = await r3.flush();
+  assert.equal(dropped.dropped, 1);
+  assert.equal(dropped.durable, false, 'a dropped batch says whether the drop persisted');
+  assert.equal(r3.droppedTotal(), 1);
 });
