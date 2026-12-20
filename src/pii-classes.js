@@ -1,14 +1,14 @@
 /*
- * Shadow AI Monitor — PII data classes and validators.
+ * Indian PII Recognizers — JavaScript implementation.
  *
- * The Indian identifier classes and check-digit validators used for
- * on-device detection. Shape-only at match time; the checks that make a
- * match definitive (Verhoeff for Aadhaar, Luhn for cards, mod-36 for
- * GSTIN) happen in code.
+ * The same identifier classes and check-digit validators as the Python
+ * package, for browsers and service workers. Shape-only at match time;
+ * the checks that make a match definitive (Verhoeff for Aadhaar, Luhn for
+ * cards, mod-36 for GSTIN) happen in code.
  *
- * Mirrors the indian-pii-recognizers Python package. Runs in the MAIN
- * world (page context) and in the service worker, so it stays
- * dependency-free and attaches to globalThis.SR.
+ * Dependency-free; attaches to globalThis.SR (SafeRouter namespace).
+ * Vendored by shadow-ai-monitor; keep the two rule sets in sync through
+ * the shared vectors in js/vectors.json.
  */
 (function () {
   'use strict';
