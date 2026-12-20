@@ -128,9 +128,16 @@ async function recordDeliveryMode() {
   } catch (e) { /* diagnostics are best-effort */ }
 }
 
-// A revocation (chrome://extensions) must downgrade the visible state.
+// A revocation (chrome://extensions) must downgrade the visible state,
+// and a fresh grant must upgrade it — both re-record the delivery mode,
+// which the popup reads from storage.
 if (chrome.permissions && chrome.permissions.onRemoved) {
   chrome.permissions.onRemoved.addListener(() => {
+    ready().then(() => recordDeliveryMode(), () => {});
+  });
+}
+if (chrome.permissions && chrome.permissions.onAdded) {
+  chrome.permissions.onAdded.addListener(() => {
     ready().then(() => recordDeliveryMode(), () => {});
   });
 }
