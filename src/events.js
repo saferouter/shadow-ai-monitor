@@ -1,0 +1,37 @@
+/*
+ * Shadow AI Monitor — the event envelope.
+ *
+ * Metadata only, by construction: there is no field for prompt or file
+ * content, and none may be added. `classes` carries per-class counts, never
+ * the matched text.
+ */
+(function () {
+  'use strict';
+  const SR = (globalThis.SR = globalThis.SR || {});
+  let seq = 0;
+
+  SR.buildEvent = function (input) {
+    const classes = input.classes || {};
+    const total = Object.keys(classes).reduce((n, k) => n + Number(classes[k] || 0), 0);
+    return {
+      schemaVersion: 1,
+      eventId: `${Date.now().toString(36)}-${(seq++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      ts: new Date().toISOString(),
+      site: String(input.site || ''),
+      app: String(input.app || input.site || ''),
+      type: input.type, // paste | drop | upload | visit
+      action: input.action, // allowed | audited | warned | blocked
+      classes,
+      totalIdentifiers: total,
+      bytes: Number(input.bytes) || 0,
+      deviceId: input.deviceId || null,
+      agentVersion: SR.VERSION || '0.1.0',
+    };
+  };
+
+  // One-line human summary for the popup or a governance dashboard.
+  SR.eventSummary = function (e) {
+    const ids = e.totalIdentifiers ? ` · ${e.totalIdentifiers} identifier${e.totalIdentifiers === 1 ? '' : 's'} (${Object.keys(e.classes).join(', ')})` : '';
+    return `${e.action} · ${e.type} · ${e.site}${ids}`;
+  };
+})();

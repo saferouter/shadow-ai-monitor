@@ -1,0 +1,9 @@
+Shadow AI Monitor
+Copyright 2026 SafeRouter (https://saferouter.in)
+
+This product includes software developed by SafeRouter.
+
+The identifier classes and validators in src/pii-classes.js mirror the
+indian-pii-recognizers package (Apache-2.0), also published by SafeRouter.
+Verhoeff, Luhn and the GSTIN mod-36 check are public algorithms; their
+implementations here are original.

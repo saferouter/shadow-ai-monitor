@@ -1,0 +1,58 @@
+/* Shadow AI Monitor — options page. */
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const status = $('status');
+
+  function parseJson(text, field) {
+    if (!text.trim()) return {};
+    const value = JSON.parse(text);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(`${field} must be a JSON object`);
+    }
+    return value;
+  }
+
+  async function load() {
+    const { policyOverrides } = await chrome.storage.local.get('policyOverrides');
+    const p = window.SR.mergePolicy(window.SR.defaultPolicy(), policyOverrides || {});
+    $('endpoint').value = p.governance.endpoint;
+    $('token').value = p.governance.token;
+    $('policyUrl').value = p.governance.policyUrl;
+    $('defaultAction').value = p.defaultAction;
+    $('uploadAction').value = p.uploadAction;
+    $('perSite').value = Object.keys(p.perSite).length ? JSON.stringify(p.perSite, null, 2) : '';
+    $('perClass').value = Object.keys(p.perClass).length ? JSON.stringify(p.perClass, null, 2) : '';
+  }
+
+  $('save').addEventListener('click', async () => {
+    try {
+      const overrides = {
+        defaultAction: $('defaultAction').value,
+        uploadAction: $('uploadAction').value,
+        perSite: parseJson($('perSite').value, 'per-site overrides'),
+        perClass: parseJson($('perClass').value, 'per-identifier overrides'),
+        governance: {
+          endpoint: $('endpoint').value.trim(),
+          token: $('token').value,
+          policyUrl: $('policyUrl').value.trim(),
+        },
+      };
+      await chrome.storage.local.set({ policyOverrides: overrides });
+      status.textContent = 'Saved. Reload open AI tabs to pick it up.';
+      setTimeout(() => { status.textContent = ''; }, 4000);
+    } catch (e) {
+      status.textContent = String(e.message || e);
+      status.style.color = '#ef4444';
+    }
+  });
+
+  $('reset').addEventListener('click', async () => {
+    await chrome.storage.local.remove('policyOverrides');
+    await load();
+    status.textContent = 'Reset.';
+    setTimeout(() => { status.textContent = ''; }, 3000);
+  });
+
+  load();
+})();

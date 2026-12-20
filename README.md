@@ -1,0 +1,103 @@
+# Shadow AI Monitor
+
+A browser agent that watches AI websites on managed devices and tells you when
+sensitive information is being pasted or uploaded into them. It warns the
+employee, optionally blocks the submission, and reports metadata to whatever
+governance system you run. If you run none, it still warns.
+
+Apache-2.0. Built by [SafeRouter](https://saferouter.in).
+
+## What it does
+
+- **Detects** paste, file drop and file-input submissions on the AI services in
+  the [registry](registry/registry.json) (28 apps at v0.1).
+- **Counts Indian identifiers on-device** (PAN, Aadhaar, GSTIN, UPI IDs, mobile
+  numbers, ABHA, IFSC, bank accounts, emails, cards) with check-digit validation
+  where one exists. The content never leaves the page.
+- **Warns** the employee in-page. **Blocks** the submission when policy says so.
+- **Reports** a metadata event to any HTTPS endpoint you configure, with a
+  bearer token. No governance endpoint configured = local-only mode.
+- **Stays out of the request path**: it does not rewrite prompts, replace
+  identifiers or proxy AI traffic. It observes submissions and applies policy.
+
+## What it does not do
+
+- It does not rewrite or surrogate PII (that is a separate, proprietary engine).
+- It cannot block a whole AI site at the network level (use DNS/firewall for
+  that); it blocks submissions in the page.
+- It does not cover mobile apps, desktop apps or unmanaged devices.
+- It does not read, store or transmit prompt or file content.
+
+## Install (development)
+
+```bash
+npm run build     # registry -> src/registry.js + manifest.json
+npm test
+```
+
+Then in Chrome: `chrome://extensions` → Developer mode → *Load unpacked* →
+this directory.
+
+## Configure
+
+Click the extension → **Open settings**:
+
+- **Event endpoint** and **bearer token** (optional). Empty endpoint =
+  local-only: warnings on the device, nothing reported.
+- **Remote policy URL** (optional): a JSON policy merged over local settings.
+- **Default action**: warn (default), block, audit or allow.
+- **Upload action** for file drops and file inputs.
+- **Per-site / per-identifier overrides**.
+
+With no governance system configured, the agent never silently allows: an
+`allow` policy degrades to `warn`.
+
+Policy reference: [`docs/POLICY.md`](docs/POLICY.md). Event envelope:
+[`docs/EVENT-SCHEMA.md`](docs/EVENT-SCHEMA.md).
+
+## Reporting to a governance system
+
+The agent POSTs batches to your endpoint:
+
+```json
+{ "schemaVersion": 1, "events": [
+  { "schemaVersion": 1, "eventId": "…", "ts": "2026-12-19T…", "site": "chatgpt.com",
+    "app": "ChatGPT", "type": "paste", "action": "warned",
+    "classes": { "pan": 2 }, "totalIdentifiers": 2, "bytes": 120,
+    "deviceId": "…", "agentVersion": "0.1.0" }
+] }
+```
+
+Anything that accepts that envelope works: a collector, a SIEM webhook, an
+internal API. There is no SafeRouter dependency in this repo.
+
+## Layout
+
+```
+manifest.template.json   manifest source; npm run build fills matches from the registry
+scripts/build.mjs        registry -> src/registry.js + manifest.json
+src/pii-classes.js       identifier classes + validators (on-device)
+src/policy.js            policy model and merge rules
+src/events.js            metadata event envelope
+src/reporter.js          batched, bounded delivery
+src/content.js           paste / drop / file-input watcher
+src/background.js        config, device id, policy refresh, reporter
+src/options.html|js      settings
+src/popup.html|js        status
+registry/                the AI application catalogue (contribute here)
+tests/                   node --test
+docs/                    event schema and policy reference
+```
+
+## Contributing
+
+The easiest first contribution is one app in the registry. See
+[`CONTRIBUTING.md`](CONTRIBUTING.md) and [`registry/README.md`](registry/README.md).
+
+## Security
+
+Report issues to contact@saferouter.in — see [`SECURITY.md`](SECURITY.md).
+
+## License
+
+Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).

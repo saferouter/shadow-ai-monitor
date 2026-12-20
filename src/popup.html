@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Shadow AI Monitor</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { width: 300px; margin: 0; padding: 16px; background: #0a0e1a; color: #e5e7eb; font: 14px/1.5 system-ui, sans-serif; }
+    h1 { font-size: 1rem; margin: 0 0 8px; }
+    .mode { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+    .local { background: rgba(251,191,36,.12); color: #fbbf24; border: 1px solid rgba(251,191,36,.35); }
+    .governed { background: rgba(52,211,153,.12); color: #34d399; border: 1px solid rgba(52,211,153,.35); }
+    p { color: #97a3b8; margin: 10px 0; }
+    button { width: 100%; padding: 8px; border-radius: 8px; border: 1px solid #33405f; background: #111827; color: #e5e7eb; font: inherit; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h1>Shadow AI Monitor</h1>
+  <span id="mode" class="mode local">local</span>
+  <p id="summary">Warns when sensitive information goes to AI websites.</p>
+  <button id="open">Open settings</button>
+  <script src="policy.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

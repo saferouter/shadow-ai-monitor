@@ -1,0 +1,58 @@
+# Requirements
+
+*Status: v0.1, 2026-12-19. Scope: the public Shadow AI Monitor (browser agent).*
+
+## 1. Purpose
+
+Give a person or a firm a working, privacy-preserving way to see when AI
+services are being used to submit sensitive information, warn at the moment of
+submission, optionally stop it, and report metadata to whatever governance
+system they already run.
+
+## 2. Users
+
+| User | Need |
+|---|---|
+| Employee at a firm | A clear warning before sending client data to an AI site |
+| Firm owner / compliance lead | Evidence of where AI is used, by site, without capturing content |
+| Platform admin | A policy they can enforce, and an endpoint their system can consume |
+
+## 3. Functional requirements
+
+| ID | Requirement |
+|---|---|
+| FR-1 | The agent runs only on the AI services listed in the registry. |
+| FR-2 | It acts on **submissions** (paste, file drop, file input), never on mere visits. |
+| FR-3 | Pasted text is scanned on-device for the supported identifier classes; counts are per class, never the text. |
+| FR-4 | A match produces an in-page warning. Policy may instead block, audit or allow. |
+| FR-5 | Blocking prevents the submission (`preventDefault`, file input cleared). |
+| FR-6 | Every handled submission produces one metadata event: site, app, type, action, class counts, byte size, device id, agent version, timestamp. |
+| FR-7 | If a governance endpoint is configured, events are batched and delivered with a bearer token, with bounded retry. |
+| FR-8 | If no governance endpoint is configured, the agent is local-only and must never silently allow a sensitive submission: `allow` degrades to `warn`. |
+| FR-9 | Policy is configurable locally (default, upload, per-site, per-class) and can be merged from an optional remote policy URL. |
+| FR-10 | The strictest applicable rule wins between site, class and default. |
+| FR-11 | A PII-rewrite hook may be attached by a downstream build; the public build ships no rewriting. |
+| FR-12 | The registry is data: `npm run build` generates the extension's matches from it. |
+
+## 4. Non-functional requirements
+
+| ID | Requirement |
+|---|---|
+| NF-1 | No prompt, file or matched text is stored or transmitted. There is no field for it in the event schema. |
+| NF-2 | No third-party services. Only the configured governance endpoint receives data. |
+| NF-3 | Detection stays on-device and under 10 ms for a typical paste (regex + check digit). |
+| NF-4 | MV3, Chrome 120+, no remote code. |
+| NF-5 | The agent never breaks the host page; all page interactions are wrapped. |
+| NF-6 | Local-only mode works with zero configuration. |
+| NF-7 | The registry is schema-validated and reviewed per app. |
+
+## 5. Acceptance criteria (v0.1)
+
+- Pasting a Verhoeff-valid Aadhaar on a registry site shows a warning and records
+  one `warned` event.
+- With `defaultAction: block`, the paste is prevented and the event says
+  `blocked`.
+- With no endpoint configured, the warning still appears.
+- Events posted to a test endpoint match `docs/EVENT-SCHEMA.md`.
+- `npm run build` regenerates `manifest.json` and `src/registry.js` from the
+  registry, and `npm test` passes.

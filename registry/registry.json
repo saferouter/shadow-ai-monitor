@@ -1,0 +1,449 @@
+{
+  "schemaVersion": 2,
+  "version": 3,
+  "_note": "AI Application Registry for the Shadow AI Monitor: public AI surfaces where people paste sensitive text or upload documents. Policy: monitor (warn and record) or block (deny submissions by default). Detection is about SUBMISSIONS, not visits.",
+  "license": "Apache-2.0",
+  "apps": [
+    {
+      "domain": "chatgpt.com",
+      "name": "ChatGPT",
+      "tier": 1,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "file-upload",
+        "image-upload",
+        "voice",
+        "connectors"
+      ],
+      "surfaces": [
+        "web",
+        "desktop",
+        "mobile",
+        "extension",
+        "api"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "gemini.google.com",
+      "name": "Google Gemini",
+      "tier": 1,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "file-upload",
+        "image-upload",
+        "voice",
+        "connectors"
+      ],
+      "surfaces": [
+        "web",
+        "mobile"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "claude.ai",
+      "name": "Claude",
+      "tier": 1,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "file-upload",
+        "image-upload",
+        "connectors"
+      ],
+      "surfaces": [
+        "web",
+        "desktop",
+        "mobile"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "copilot.microsoft.com",
+      "name": "Microsoft Copilot",
+      "tier": 1,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "file-upload",
+        "image-upload",
+        "voice"
+      ],
+      "surfaces": [
+        "web",
+        "office-embedded",
+        "mobile"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "www.perplexity.ai",
+      "name": "Perplexity",
+      "tier": 1,
+      "type": "research-ai",
+      "capabilities": [
+        "text",
+        "file-upload",
+        "image-upload"
+      ],
+      "surfaces": [
+        "web",
+        "mobile",
+        "extension"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "chat.deepseek.com",
+      "name": "DeepSeek",
+      "tier": 1,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "file-upload",
+        "image-upload"
+      ],
+      "surfaces": [
+        "web",
+        "mobile"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "grok.com",
+      "name": "Grok",
+      "tier": 1,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "image-upload"
+      ],
+      "surfaces": [
+        "web",
+        "mobile"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "www.meta.ai",
+      "name": "Meta AI",
+      "tier": 1,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "image-upload"
+      ],
+      "surfaces": [
+        "web",
+        "whatsapp-embedded"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "chat.mistral.ai",
+      "name": "Mistral Le Chat",
+      "tier": 1,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "file-upload",
+        "image-upload",
+        "voice"
+      ],
+      "surfaces": [
+        "web",
+        "mobile"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "poe.com",
+      "name": "Poe",
+      "tier": 1,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "file-upload",
+        "image-upload"
+      ],
+      "surfaces": [
+        "web",
+        "mobile"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "www.kimi.com",
+      "name": "Kimi",
+      "tier": 2,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "file-upload"
+      ],
+      "surfaces": [
+        "web",
+        "mobile"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "chat.qwen.ai",
+      "name": "Qwen Chat",
+      "tier": 2,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "file-upload",
+        "image-upload"
+      ],
+      "surfaces": [
+        "web",
+        "mobile"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "chat.z.ai",
+      "name": "Z.ai / GLM",
+      "tier": 2,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "file-upload"
+      ],
+      "surfaces": [
+        "web"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "you.com",
+      "name": "You.com",
+      "tier": 2,
+      "type": "research-ai",
+      "capabilities": [
+        "text",
+        "file-upload"
+      ],
+      "surfaces": [
+        "web",
+        "extension"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "huggingface.co",
+      "name": "HuggingChat",
+      "tier": 2,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "file-upload"
+      ],
+      "surfaces": [
+        "web"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "duck.ai",
+      "name": "Duck.ai",
+      "tier": 2,
+      "type": "research-ai",
+      "capabilities": [
+        "text",
+        "image-upload"
+      ],
+      "surfaces": [
+        "web",
+        "extension"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "character.ai",
+      "name": "Character.AI",
+      "tier": 2,
+      "type": "general-chat",
+      "capabilities": [
+        "text",
+        "voice"
+      ],
+      "surfaces": [
+        "web",
+        "mobile"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "www.chatpdf.com",
+      "name": "ChatPDF",
+      "tier": 2,
+      "type": "document-ai",
+      "capabilities": [
+        "file-upload"
+      ],
+      "surfaces": [
+        "web"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "notebooklm.google.com",
+      "name": "NotebookLM",
+      "tier": 2,
+      "type": "document-ai",
+      "capabilities": [
+        "text",
+        "file-upload"
+      ],
+      "surfaces": [
+        "web"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "aistudio.google.com",
+      "name": "Google AI Studio",
+      "tier": 2,
+      "type": "developer-ai",
+      "capabilities": [
+        "text",
+        "file-upload",
+        "image-upload"
+      ],
+      "surfaces": [
+        "web"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "www.notion.so",
+      "name": "Notion AI",
+      "tier": 3,
+      "type": "productivity-ai",
+      "capabilities": [
+        "text",
+        "file-upload",
+        "connectors"
+      ],
+      "surfaces": [
+        "web",
+        "desktop",
+        "mobile"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "www.canva.com",
+      "name": "Canva AI",
+      "tier": 3,
+      "type": "productivity-ai",
+      "capabilities": [
+        "text",
+        "image-upload",
+        "file-upload"
+      ],
+      "surfaces": [
+        "web",
+        "desktop",
+        "mobile"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "gamma.app",
+      "name": "Gamma",
+      "tier": 3,
+      "type": "productivity-ai",
+      "capabilities": [
+        "text",
+        "file-upload"
+      ],
+      "surfaces": [
+        "web"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "www.blackbox.ai",
+      "name": "Blackbox AI",
+      "tier": 3,
+      "type": "coding-ai",
+      "capabilities": [
+        "text",
+        "file-upload"
+      ],
+      "surfaces": [
+        "web",
+        "extension"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "www.cursor.com",
+      "name": "Cursor",
+      "tier": 3,
+      "type": "coding-ai",
+      "capabilities": [
+        "text",
+        "file-upload",
+        "connectors"
+      ],
+      "surfaces": [
+        "ide",
+        "web"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "replit.com",
+      "name": "Replit",
+      "tier": 3,
+      "type": "coding-ai",
+      "capabilities": [
+        "text",
+        "file-upload"
+      ],
+      "surfaces": [
+        "web",
+        "ide"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "writesonic.com",
+      "name": "Writesonic",
+      "tier": 3,
+      "type": "productivity-ai",
+      "capabilities": [
+        "text",
+        "file-upload"
+      ],
+      "surfaces": [
+        "web"
+      ],
+      "policy": "monitor"
+    },
+    {
+      "domain": "app.grammarly.com",
+      "name": "Grammarly",
+      "tier": 3,
+      "type": "productivity-ai",
+      "capabilities": [
+        "text",
+        "connectors"
+      ],
+      "surfaces": [
+        "web",
+        "extension",
+        "desktop"
+      ],
+      "policy": "monitor"
+    }
+  ]
+}

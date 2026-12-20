@@ -1,0 +1,93 @@
+{
+  "manifest_version": 3,
+  "name": "Shadow AI Monitor",
+  "version": "0.1.0",
+  "description": "Warns when sensitive information is pasted or uploaded to AI websites, reports metadata to any governance system, and blocks by policy.",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "storage",
+    "alarms"
+  ],
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://aistudio.google.com/*",
+        "https://app.grammarly.com/*",
+        "https://character.ai/*",
+        "https://chat.deepseek.com/*",
+        "https://chat.mistral.ai/*",
+        "https://chat.qwen.ai/*",
+        "https://chat.z.ai/*",
+        "https://chatgpt.com/*",
+        "https://claude.ai/*",
+        "https://copilot.microsoft.com/*",
+        "https://duck.ai/*",
+        "https://gamma.app/*",
+        "https://gemini.google.com/*",
+        "https://grok.com/*",
+        "https://huggingface.co/*",
+        "https://notebooklm.google.com/*",
+        "https://poe.com/*",
+        "https://replit.com/*",
+        "https://writesonic.com/*",
+        "https://www.blackbox.ai/*",
+        "https://www.canva.com/*",
+        "https://www.chatpdf.com/*",
+        "https://www.cursor.com/*",
+        "https://www.kimi.com/*",
+        "https://www.meta.ai/*",
+        "https://www.notion.so/*",
+        "https://www.perplexity.ai/*",
+        "https://you.com/*"
+      ],
+      "js": [
+        "src/pii-classes.js",
+        "src/registry.js",
+        "src/policy.js",
+        "src/content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "host_permissions": [
+    "https://aistudio.google.com/*",
+    "https://app.grammarly.com/*",
+    "https://character.ai/*",
+    "https://chat.deepseek.com/*",
+    "https://chat.mistral.ai/*",
+    "https://chat.qwen.ai/*",
+    "https://chat.z.ai/*",
+    "https://chatgpt.com/*",
+    "https://claude.ai/*",
+    "https://copilot.microsoft.com/*",
+    "https://duck.ai/*",
+    "https://gamma.app/*",
+    "https://gemini.google.com/*",
+    "https://grok.com/*",
+    "https://huggingface.co/*",
+    "https://notebooklm.google.com/*",
+    "https://poe.com/*",
+    "https://replit.com/*",
+    "https://writesonic.com/*",
+    "https://www.blackbox.ai/*",
+    "https://www.canva.com/*",
+    "https://www.chatpdf.com/*",
+    "https://www.cursor.com/*",
+    "https://www.kimi.com/*",
+    "https://www.meta.ai/*",
+    "https://www.notion.so/*",
+    "https://www.perplexity.ai/*",
+    "https://you.com/*"
+  ],
+  "options_ui": {
+    "page": "src/options.html",
+    "open_in_tab": true
+  },
+  "action": {
+    "default_popup": "src/popup.html",
+    "default_title": "Shadow AI Monitor"
+  }
+}

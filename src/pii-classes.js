@@ -1,0 +1,234 @@
+/*
+ * Shadow AI Monitor — PII data classes and validators.
+ *
+ * The Indian identifier classes and check-digit validators used for
+ * on-device detection. Shape-only at match time; the checks that make a
+ * match definitive (Verhoeff for Aadhaar, Luhn for cards, mod-36 for
+ * GSTIN) happen in code.
+ *
+ * Mirrors the indian-pii-recognizers Python package. Runs in the MAIN
+ * world (page context) and in the service worker, so it stays
+ * dependency-free and attaches to globalThis.SR.
+ */
+(function () {
+  'use strict';
+  const SR = (globalThis.SR = globalThis.SR || {});
+
+  // Priority order mirrors the gateway: email first (so the UPI rule never
+  // swallows an address), credit cards, Aadhaar, GSTIN, PAN, UPI,
+  // +91-prefixed mobile before the bare mobile rule, ABHA, IFSC, bank
+  // accounts last (deliberately broad — over-matching is the safe
+  // direction). GSTIN claims before PAN because every GSTIN embeds a
+  // PAN-shaped substring.
+  SR.CLASSES = Object.freeze([
+    'email',
+    'creditcard',
+    'aadhaar',
+    'gstin',
+    'pan',
+    'upi',
+    'mobile91',
+    'mobile',
+    'abha',
+    'ifsc',
+    'bank',
+  ]);
+
+  // Regexes — identical shapes to the gateway's rules.
+  SR.REGEX = Object.freeze({
+    // Standard email shape (the gateway uses its builtin email rule).
+    email: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+    // 13–19 digits, contiguous or space/hyphen grouped; Luhn decides.
+    creditcard: /\b\d(?:[ -]?\d){12,18}\b/g,
+    // Aadhaar: leading digit 2–9, optionally space-grouped; Verhoeff decides.
+    aadhaar: /\b[2-9]\d{3}\s?\d{4}\s?\d{4}\b/g,
+    // GSTIN: 2-digit state + PAN + entity code + reserved + check char.
+    // Position 14 accepts Z/D/C (TDS/TCS variants) — the checksum decides;
+    // over-matching is the safe direction.
+    gstin: /\b\d{2}[A-Za-z]{5}\d{4}[A-Za-z][1-9A-Z][A-Z0-9][A-Za-z0-9]\b/g,
+    // PAN: 5 letters, 4 digits, 1 letter — normalised to uppercase first.
+    pan: /\b[A-Za-z]{5}\d{4}[A-Za-z]\b/g,
+    // UPI ID: local@handle, handle 2–64 letters (gateway's shape).
+    upi: /\b[A-Za-z0-9._-]{2,256}@[A-Za-z]{2,64}\b/g,
+    // +91-prefixed mobile — prefix must be replaced too; must precede bare.
+    mobile91: /\+91[\-\s]?[6-9](?:[\-\s]?\d){9}\b/g,
+    // Bare 10-digit mobile — also catches other grouped 10-digit numbers
+    // (account numbers, for instance). The safe direction.
+    mobile: /\b[6-9](?:[\-\s]?\d){9}\b/g,
+    // ABHA: gateway's grouped 14+-digit shape.
+    abha: /\b\d{2}-\d{4}-\d{4}-\d{4}-\d{2}\b/g,
+    // IFSC: 4 letters + 0 + 6 alphanumerics (the 0 is enforced by shape).
+    ifsc: /\b[A-Z]{4}0[A-Z0-9]{6}\b/g,
+    // Bank accounts: 9–18 digits, contiguous or space/hyphen grouped.
+    bank: /\b\d(?:[ -]?\d){8,17}\b/g,
+  });
+
+  // --- Validators -------------------------------------------------------
+
+  // Verhoeff (Aadhaar): tables per the standard algorithm.
+  const VERHOEFF_D = [
+    [0,1,2,3,4,5,6,7,8,9],
+    [1,2,3,4,0,6,7,8,9,5],
+    [2,3,4,0,1,7,8,9,5,6],
+    [3,4,0,1,2,8,9,5,6,7],
+    [4,0,1,2,3,9,5,6,7,8],
+    [5,9,8,7,6,0,4,3,2,1],
+    [6,5,9,8,7,1,0,4,3,2],
+    [7,6,5,9,8,2,1,0,4,3],
+    [8,7,6,5,9,3,2,1,0,4],
+    [9,8,7,6,5,4,3,2,1,0],
+  ];
+  const VERHOEFF_P = [
+    [0,1,2,3,4,5,6,7,8,9],
+    [1,5,7,6,2,8,3,0,9,4],
+    [5,8,0,3,7,9,6,1,4,2],
+    [8,9,1,6,0,4,3,5,2,7],
+    [9,4,5,3,1,2,6,8,7,0],
+    [4,2,8,6,5,7,3,9,0,1],
+    [2,7,9,3,8,0,6,4,1,5],
+    [7,0,4,6,9,1,3,2,5,8],
+  ];
+  const VERHOEFF_INV = [0,4,3,2,1,5,6,7,8,9];
+
+  SR.verhoeffValid = function (digits) {
+    let c = 0;
+    const rev = String(digits).split('').reverse();
+    for (let i = 0; i < rev.length; i++) {
+      c = VERHOEFF_D[c][VERHOEFF_P[i % 8][+rev[i]]];
+    }
+    return c === 0;
+  };
+
+  // Check digit that makes `prefixDigits + check` Verhoeff-valid.
+  SR.verhoeffCheckDigit = function (prefixDigits) {
+    let c = 0;
+    const rev = String(prefixDigits).split('').reverse();
+    // The check digit will sit at position 0 of the reversed full number,
+    // so existing digits shift one place: use (i+1) % 8.
+    for (let i = 0; i < rev.length; i++) {
+      c = VERHOEFF_D[c][VERHOEFF_P[(i + 1) % 8][+rev[i]]];
+    }
+    return VERHOEFF_INV[c];
+  };
+
+  // Luhn (credit cards).
+  SR.luhnValid = function (digits) {
+    const rev = String(digits).split('').reverse();
+    let sum = 0;
+    for (let i = 0; i < rev.length; i++) {
+      let d = +rev[i];
+      if (i % 2 === 1) {
+        d *= 2;
+        if (d > 9) d -= 9;
+      }
+      sum += d;
+    }
+    return sum % 10 === 0;
+  };
+
+  SR.luhnCheckDigit = function (prefixDigits) {
+    const rev = String(prefixDigits).split('').reverse();
+    let sum = 0;
+    for (let i = 0; i < rev.length; i++) {
+      let d = +rev[i];
+      if (i % 2 === 0) {
+        // After the check digit is appended, this position is odd — double.
+        d *= 2;
+        if (d > 9) d -= 9;
+      }
+      sum += d;
+    }
+    return (10 - (sum % 10)) % 10;
+  };
+
+  // GSTIN checksum (mod-36 Luhn over the first 14 characters; weights
+  // alternate 1, 2 starting at 1).
+  const GST_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  SR.gstinValid = function (gstin) {
+    const s = String(gstin).toUpperCase();
+    if (!/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z][A-Z0-9][A-Z0-9]$/.test(s)) return false;
+    return SR.gstinCheckChar(s.slice(0, 14)) === s[14];
+  };
+
+  SR.gstinCheckChar = function (first14) {
+    let total = 0;
+    for (let i = 0; i < 14; i++) {
+      const product = GST_ALPHABET.indexOf(first14[i]) * (i % 2 === 0 ? 1 : 2);
+      total += Math.floor(product / 36) + (product % 36);
+    }
+    return GST_ALPHABET[(36 - (total % 36)) % 36];
+  };
+
+  // Contextual validators: a shape match is only accepted when the
+  // class's check passes (P-1). IFSC's 0 is enforced by its regex shape;
+  // GSTIN's Z is enforced by its regex shape.
+  SR.validMatch = function (className, raw) {
+    switch (className) {
+      case 'aadhaar':
+        return SR.verhoeffValid(SR.canonicalize('aadhaar', raw));
+      case 'creditcard':
+        return SR.luhnValid(SR.canonicalize('creditcard', raw));
+      case 'gstin':
+        return SR.gstinValid(SR.canonicalize('gstin', raw));
+      default:
+        return true;
+    }
+  };
+
+  // Detection counter for the paste-watch path (monitored sites):
+  // claims spans in priority order and counts matches per class without
+  // rewriting — the read-only half of the engine.
+  SR.countMatches = function (text) {
+    const counts = {};
+    let total = 0;
+    if (typeof text !== 'string' || text.length === 0) return { counts, total };
+    const claimed = [];
+    for (const className of SR.CLASSES) {
+      const re = SR.REGEX[className];
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        const start = m.index;
+        const end = start + m[0].length;
+        if (claimed.some((c) => start < c[1] && end > c[0])) continue;
+        if (!SR.validMatch(className, m[0])) continue;
+        claimed.push([start, end]);
+        counts[className] = (counts[className] || 0) + 1;
+        total += 1;
+      }
+    }
+    return { counts, total };
+  };
+  // --- Canonicalisation --------------------------------------------------
+  // Two spellings of the same value ("98765 43210" and "9876543210",
+  // "abcde1234f" and "ABCDE1234F") must yield the same surrogate.
+
+  SR.canonicalize = function (className, raw) {
+    const digits = () => String(raw).replace(/\D/g, '');
+    switch (className) {
+      case 'pan':
+      case 'ifsc':
+      case 'gstin':
+        return String(raw).toUpperCase();
+      case 'email':
+        return String(raw).toLowerCase();
+      case 'upi':
+        return String(raw).toLowerCase();
+      case 'aadhaar':
+      case 'mobile':
+      case 'abha':
+      case 'bank':
+      case 'creditcard':
+        return digits();
+      case 'mobile91': {
+        // Canonical form excludes the +91 prefix: '+919876543210' and
+        // '+91 98765 43210' are the same number.
+        const s = String(raw);
+        const m = s.match(/^\+91/);
+        return (m ? s.slice(m[0].length) : s).replace(/\D/g, '');
+      }
+      default:
+        return String(raw);
+    }
+  };
+})();

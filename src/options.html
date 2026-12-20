@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Shadow AI Monitor — settings</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; padding: 32px; background: #0a0e1a; color: #e5e7eb; font: 15px/1.55 system-ui, sans-serif; }
+    main { max-width: 720px; margin: 0 auto; }
+    h1 { font-size: 1.5rem; margin: 0 0 4px; }
+    p.lead { color: #97a3b8; margin: 0 0 28px; }
+    fieldset { border: 1px solid #26304a; border-radius: 10px; padding: 18px 20px; margin: 0 0 20px; }
+    legend { padding: 0 6px; font-weight: 600; color: #22d3ee; }
+    label { display: block; margin: 12px 0 4px; font-weight: 600; font-size: 0.92rem; }
+    input[type=text], input[type=url], input[type=password], input[type=number], select, textarea {
+      width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 8px;
+      border: 1px solid #33405f; background: #111827; color: #e5e7eb; font: inherit;
+    }
+    textarea { min-height: 84px; font-family: ui-monospace, Menlo, monospace; font-size: 0.88rem; }
+    .hint { color: #7c8aa3; font-size: 0.84rem; margin-top: 4px; }
+    .row { display: flex; gap: 16px; }
+    .row > div { flex: 1; }
+    .actions { display: flex; gap: 12px; align-items: center; margin-top: 8px; }
+    button { padding: 10px 22px; border-radius: 8px; border: 0; font: inherit; font-weight: 600; cursor: pointer; }
+    button.primary { background: #22d3ee; color: #0a0e1a; }
+    button.ghost { background: transparent; color: #97a3b8; border: 1px solid #33405f; }
+    #status { color: #34d399; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Shadow AI Monitor</h1>
+  <p class="lead">Warns when sensitive information is pasted or uploaded to AI websites. Optionally reports metadata to your governance system and blocks by policy.</p>
+
+  <fieldset>
+    <legend>Governance system (optional)</legend>
+    <label for="endpoint">Event endpoint</label>
+    <input id="endpoint" type="url" placeholder="https://governance.example.com/ai/events">
+    <div class="hint">Any HTTPS endpoint that accepts the JSON envelope in <code>docs/EVENT-SCHEMA.md</code>. Empty = local-only mode: the agent warns but reports nowhere.</div>
+    <label for="token">Bearer token</label>
+    <input id="token" type="password" autocomplete="off" placeholder="optional">
+    <label for="policyUrl">Remote policy URL</label>
+    <input id="policyUrl" type="url" placeholder="https://governance.example.com/ai/policy.json">
+    <div class="hint">Optional JSON policy merged over the local settings below (see <code>docs/POLICY.md</code>).</div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Policy</legend>
+    <div class="row">
+      <div>
+        <label for="defaultAction">Default action</label>
+        <select id="defaultAction">
+          <option value="warn">Warn and record</option>
+          <option value="block">Block the submission</option>
+          <option value="audit">Record silently</option>
+          <option value="allow">Allow</option>
+        </select>
+      </div>
+      <div>
+        <label for="uploadAction">File drop / upload</label>
+        <select id="uploadAction">
+          <option value="warn">Warn and record</option>
+          <option value="block">Block the upload</option>
+          <option value="audit">Record silently</option>
+          <option value="allow">Allow</option>
+        </select>
+      </div>
+    </div>
+    <label for="perSite">Per-site overrides (JSON)</label>
+    <textarea id="perSite" placeholder='{"chatgpt.com": "block"}'></textarea>
+    <label for="perClass">Per-identifier overrides (JSON)</label>
+    <textarea id="perClass" placeholder='{"aadhaar": "block", "email": "audit"}'></textarea>
+    <div class="hint">The strictest rule wins between site, class and default.</div>
+  </fieldset>
+
+  <div class="actions">
+    <button id="save" class="primary">Save</button>
+    <button id="reset" class="ghost">Reset</button>
+    <span id="status"></span>
+  </div>
+</main>
+<script src="policy.js"></script>
+<script src="options.js"></script>
+</body>
+</html>

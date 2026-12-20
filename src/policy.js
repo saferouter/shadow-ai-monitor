@@ -1,0 +1,77 @@
+/*
+ * Shadow AI Monitor — policy model.
+ *
+ * Local policy by default; an optional remote policy can be fetched from a
+ * governance system and merged on top. With no governance endpoint the
+ * agent is local-only and must still warn: a sensitive submission is never
+ * silently allowed.
+ */
+(function () {
+  'use strict';
+  const SR = (globalThis.SR = globalThis.SR || {});
+  SR.VERSION = '0.1.0';
+
+  SR.ACTIONS = Object.freeze(['allow', 'audit', 'warn', 'block']);
+  const RANK = Object.freeze({ allow: 0, audit: 1, warn: 2, block: 3 });
+
+  SR.defaultPolicy = function () {
+    return {
+      schemaVersion: 1,
+      defaultAction: 'warn', // warn | block | audit | allow
+      perSite: {}, // hostname -> action
+      perClass: {}, // identifier class -> action
+      uploadAction: 'warn', // file drops and file inputs
+      reportVisits: false, // off: submissions only
+      governance: {
+        endpoint: '', // any HTTPS collector; empty = local-only
+        token: '',
+        policyUrl: '', // optional remote policy document
+        refreshMinutes: 15,
+      },
+    };
+  };
+
+  function action(value, fallback) {
+    return SR.ACTIONS.includes(value) ? value : fallback;
+  }
+
+  SR.mergePolicy = function (base, incoming) {
+    if (!incoming || typeof incoming !== 'object') return base;
+    const out = Object.assign({}, base, incoming);
+    out.perSite = Object.assign({}, base.perSite || {}, incoming.perSite || {});
+    out.perClass = Object.assign({}, base.perClass || {}, incoming.perClass || {});
+    out.governance = Object.assign({}, base.governance || {}, incoming.governance || {});
+    out.defaultAction = action(out.defaultAction, base.defaultAction);
+    out.uploadAction = action(out.uploadAction, base.uploadAction);
+    out.reportVisits = Boolean(out.reportVisits);
+    for (const k of Object.keys(out.perSite)) out.perSite[k] = action(out.perSite[k], out.defaultAction);
+    for (const k of Object.keys(out.perClass)) out.perClass[k] = action(out.perClass[k], out.defaultAction);
+    return out;
+  };
+
+  // Strictest of the site rule, the per-class rules and the default.
+  SR.actionFor = function (policy, site, classes) {
+    let result = policy.perSite[site] || policy.defaultAction;
+    for (const c of classes || []) {
+      const a = policy.perClass[c];
+      if (a && RANK[a] > RANK[result]) result = a;
+    }
+    return result;
+  };
+
+  SR.isGoverned = function (policy) {
+    return Boolean(policy && policy.governance && policy.governance.endpoint);
+  };
+
+  // Local-only mode cannot silently allow: `allow` degrades to `warn`.
+  SR.effectiveAction = function (policy, site, classes) {
+    const a = SR.actionFor(policy, site, classes);
+    if (!SR.isGoverned(policy) && a === 'allow') return 'warn';
+    return a;
+  };
+
+  SR.uploadDecision = function (policy, site) {
+    const siteAction = policy.perSite[site] || policy.defaultAction;
+    return RANK[policy.uploadAction] > RANK[siteAction] ? policy.uploadAction : siteAction;
+  };
+})();
