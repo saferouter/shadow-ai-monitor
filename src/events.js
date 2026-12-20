@@ -13,6 +13,15 @@
   SR.buildEvent = function (input) {
     const classes = input.classes || {};
     const total = Object.keys(classes).reduce((n, k) => n + Number(classes[k] || 0), 0);
+    // Per-class split of strongIdentifiers (1c-2): the engine counts strong
+    // matches per class; without the split, a collector's per-class
+    // aggregation can only guess (and multi-class events would be
+    // double-counted). Keys stay within `classes`; the sum stays consistent
+    // with strongIdentifiers when that rides along too.
+    const strongCounts = input.strongClasses || {};
+    const strongClasses = Object.keys(strongCounts)
+      .filter((k) => k in classes && Number(strongCounts[k]) > 0)
+      .reduce((m, k) => Object.assign(m, { [k]: Number(strongCounts[k]) || 0 }), {});
     // UUIDs let collectors dedupe; the compact form is the fallback for
     // contexts without crypto.randomUUID.
     const eventId = globalThis.crypto && crypto.randomUUID
@@ -31,9 +40,15 @@
       // Matches whose strength is "strong" (check-digit valid, specific
       // shape, or context-vouched). `classes`/`totalIdentifiers` remain
       // the full counts; collectors use this to triage shape-only noise.
-      ...(input.strongIdentifiers === undefined
+      ...(input.strongIdentifiers === undefined && Object.keys(strongClasses).length === 0
         ? {}
-        : { strongIdentifiers: Number(input.strongIdentifiers) || 0 }),
+        : {
+            strongIdentifiers:
+              input.strongIdentifiers !== undefined
+                ? Number(input.strongIdentifiers) || 0
+                : Object.values(strongClasses).reduce((n, v) => n + v, 0),
+          }),
+      ...(Object.keys(strongClasses).length === 0 ? {} : { strongClasses }),
       bytes: Number(input.bytes) || 0,
       // Uploads only: how many of `bytes` the on-device scan actually read
       // (a cap or an unscannable file leaves the rest unscanned).

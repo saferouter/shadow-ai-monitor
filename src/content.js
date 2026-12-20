@@ -170,13 +170,16 @@
   // One path for both: scan, act, report, and offer the escape hatch.
   // `prevent` stops the submission when policy blocks.
   function handleText(type, text, prevent) {
-    const { counts, total, strongTotal } = SR.countMatches(text);
+    const { counts, total, strongCounts, strongTotal } = SR.countMatches(text);
     if (!total) return;
     const classes = Object.keys(counts);
     const bytes = new TextEncoder().encode(text).length;
     const action = SR.effectiveAction(policy, host, classes);
     if (action === 'block') prevent();
-    const event = report(type, outcome(action), counts, bytes, { strongIdentifiers: strongTotal });
+    const event = report(type, outcome(action), counts, bytes, {
+      strongIdentifiers: strongTotal,
+      strongClasses: strongCounts,
+    });
     if (action !== 'allow' && action !== 'audit') {
       toast(messageFor(action, total, classes), action, {
         action: outcome(action),
@@ -261,6 +264,7 @@
           scannedBytes: scan.scannedBytes,
           unscannedFiles: scan.unscannedFiles || 0,
           strongIdentifiers: scan.strongTotal || 0,
+          strongClasses: scan.strongCounts || {},
         });
       },
       () => report(type, outcome(decided), {}, bytes) // scan failed: size-only report

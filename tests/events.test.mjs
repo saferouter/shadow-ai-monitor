@@ -58,6 +58,37 @@ test('events carry strongIdentifiers when given, never otherwise', () => {
   });
   assert.equal(withStrong.strongIdentifiers, 1, 'the context-vouched subset');
   assert.equal(withStrong.totalIdentifiers, 2, 'total stays the full count');
+  // 1c-2: the per-class split rides along when given, keys within classes,
+  // and the sum derives the event-level total when that is absent.
+  const split = SR.buildEvent({
+    site: 'x.com',
+    type: 'paste',
+    action: 'warned',
+    classes: { bank: 2, email: 1 },
+    bytes: 30,
+    strongClasses: { bank: 1 },
+  });
+  assert.deepEqual(split.strongClasses, { bank: 1 }, 'the split survives');
+  assert.equal(split.strongIdentifiers, 1, 'the split alone derives the total');
+  const derived = SR.buildEvent({
+    site: 'x.com',
+    type: 'paste',
+    action: 'warned',
+    classes: { bank: 2 },
+    bytes: 30,
+    strongIdentifiers: 1,
+    strongClasses: { bank: 1 },
+  });
+  assert.equal(derived.strongIdentifiers, 1, 'both present: the given total wins');
+  const outside = SR.buildEvent({
+    site: 'x.com',
+    type: 'paste',
+    action: 'warned',
+    classes: { bank: 2 },
+    bytes: 30,
+    strongClasses: { email: 1, bank: 1 },
+  });
+  assert.deepEqual(outside.strongClasses, { bank: 1 }, 'a key outside classes is dropped, not sent');
   const plain = SR.buildEvent({ site: 'x.com', type: 'paste', action: 'warned', classes: {}, bytes: 1 });
   assert.equal('strongIdentifiers' in plain, false);
   const request = SR.buildEvent({

@@ -18,6 +18,7 @@ text, and a change adding one would be rejected.
       "classes": { "pan": 2, "email": 1 },
       "totalIdentifiers": 3,
       "strongIdentifiers": 3,
+      "strongClasses": { "pan": 2, "email": 1 },
       "bytes": 184320,
       "scannedBytes": 184320,
       "deviceId": "3f0c…",
@@ -34,6 +35,7 @@ text, and a change adding one would be rejected.
 | `classes` | Count per identifier class. Never the matched values. |
 | `totalIdentifiers` | Sum of `classes`. |
 | `strongIdentifiers` | Optional. How many of the matches are *strong* — check-digit valid, a specific shape, or vouched by nearby context (an `account`/`phone`/`PAN` keyword). The rest are shape-only matches away from context (a bare 10-digit number, say). Collectors can use it to triage noise; enforcement counts all matches either way. |
+| `strongClasses` | Optional. Per-class split of `strongIdentifiers` (`strongClasses[k] ≤ classes[k]`, keys a subset of `classes`; the sum equals `strongIdentifiers`). Without it, a collector can only guess which class a strong match belonged to — and would double-count multi-class events in per-class aggregates. |
 | `bytes` | Length of the pasted text or total size of the files. |
 | `scannedBytes` | Uploads only: how many bytes the on-device scan actually read. Absent for pastes. Less than `bytes` when the scan cap (5 MB per submission) or an unscannable type (images, archives, legacy binary Office formats, UTF-16 text) left part of the upload unscanned. |
 | `unscannedFiles` | Uploads only: how many files were expected to be scannable but yielded nothing — binary noise on decode, a PDF with no extractable text (image-only, scanned or encrypted), an Office container with no readable text parts, or a scannable file over the scan cap. Zero or absent when everything offered was scanned; pair it with `scannedBytes` to see under-coverage rather than infer it. |
