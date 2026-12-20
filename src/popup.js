@@ -18,6 +18,31 @@
         ? `Reporting to ${p.governance.endpoint}. Default action: ${p.defaultAction}.`
         : `No governance system configured: warnings stay on this device. Default action: ${p.defaultAction}.`;
 
+      // Remote-policy staleness (1c-8): a governed deployment whose
+      // administrator document expired or stopped fetching has fallen
+      // back to local + managed posture — visible, not silent.
+      const remoteRow = $('remoteRow');
+      const remoteEl = $('remote');
+      const rp = resp && resp.remotePolicy;
+      if (rp && rp.state === 'stale') {
+        remoteRow.style.display = 'flex';
+        remoteEl.className = 'bad';
+        const age = rp.at ? ` (last accepted ${Math.round((Date.now() - rp.at) / 60000)} min ago)` : '';
+        remoteEl.textContent = 'stale' + age;
+        remoteEl.title = rp.error
+          ? `The administrator policy document is not in effect (${rp.error}). Posture fell back to local + managed settings.`
+          : 'The administrator policy document is older than 24h and is no longer trusted. Posture fell back to local + managed settings.';
+      } else if (rp && rp.state === 'current') {
+        remoteRow.style.display = 'flex';
+        remoteEl.className = 'ok';
+        remoteEl.textContent = 'current';
+        remoteEl.title = rp.error
+          ? `The administrator policy document is in effect, but refreshing it is failing (${rp.error}).`
+          : 'The administrator policy document is in effect.';
+      } else {
+        remoteRow.style.display = 'none';
+      }
+
       // Diagnostics: the persisted queue is the source of truth for depth
       // (it survives worker restarts); health comes from the last flush.
       // Quarantined events were queued for a previous reporting destination

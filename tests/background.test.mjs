@@ -209,29 +209,91 @@ test('the flush alarm drains the queue once the worker is ready', async () => {
   assert.equal(w.state.fetches.length, 1, 'exactly one POST, from the alarm');
 });
 
-test('the last good remote policy survives a restart', async () => {
-  // A previous worker life fetched and cached a remote document.
+test('a fresh cached remote policy survives a restart; an expired one does not', async () => {
+  // A previous worker life fetched and cached a remote document recently.
   const w = makeWorker({
-    managed: { governance: { endpoint: 'https://gov.example' } },
-    stored: { remotePolicyCache: { defaultAction: 'block', perSite: { 'x.com': 'block' } } },
+    managed: { governance: { endpoint: 'https://gov.example', policyUrl: 'https://gov.example/policy' } },
+    stored: { remotePolicyCache: { doc: { defaultAction: 'block', perSite: { 'x.com': 'block' } }, at: Date.now() - 60_000 } },
     fetch: async () => ({ ok: false, status: 599 }), // the refresh fails this life
   });
+  await w.settle();
   const resp = await w.send({ type: 'sam:policy-request' });
-  assert.equal(resp.policy.defaultAction, 'block', 'the cached document governs before any fetch');
+  assert.equal(resp.policy.defaultAction, 'block', 'the fresh cached document governs');
   assert.equal(resp.policy.perSite['x.com'], 'block');
+  assert.equal(resp.remotePolicy.state, 'current', 'and the popup is told so');
+  assert.match(resp.remotePolicy.error, /599/, 'a failing refresh is named even while the fresh document holds');
+
+  // Past the TTL the same document no longer speaks for the
+  // administrator: the posture falls back to local + managed, and the
+  // popup says the remote policy is stale. (A refreshed document takes
+  // over as soon as the fetch succeeds — it trails startup.)
+  const w3 = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example', policyUrl: 'https://gov.example/policy' } },
+    stored: { remotePolicyCache: { doc: { defaultAction: 'block', perSite: { 'x.com': 'block' } }, at: Date.now() - 25 * 60 * 60 * 1000 } },
+    fetch: async () => ({ ok: false, status: 599 }),
+  });
+  await w3.settle();
+  const resp3 = await w3.send({ type: 'sam:policy-request' });
+  assert.equal(resp3.policy.defaultAction, 'warn', 'an expired cache does not compose');
+  assert.equal(resp3.policy.perSite['x.com'], undefined);
+  assert.equal(resp3.remotePolicy.state, 'stale', 'the fallback is visible');
+});
+
+test('a legacy bare-document cache is untrusted until a refresh re-accepts it', async () => {
+  // Pre-1c-8 caches stored the bare document with no fetch time: its age
+  // is unknowable, so it must not compose on guesswork.
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example', policyUrl: 'https://gov.example/policy' } },
+    stored: { remotePolicyCache: { defaultAction: 'warn' } },
+    fetch: async () => ({ ok: false, status: 599 }),
+  });
+  await w.settle();
+  const resp = await w.send({ type: 'sam:policy-request' });
+  assert.equal(resp.policy.defaultAction, 'warn', 'defaults, not the ageless document');
+  assert.equal(resp.remotePolicy.state, 'stale');
+  assert.match(resp.remotePolicy.error, /599/);
+
   // a successful refresh replaces the cache — and a remote document cannot
   // loosen below the floor (managed set no default, so `warn` holds; the
-  // remote `block` tightens it)
+  // remote `block` tightens it). The cache now carries its fetch time.
   const w2 = makeWorker({
     managed: { governance: { endpoint: 'https://gov.example', policyUrl: 'https://gov.example/policy' } },
     stored: { remotePolicyCache: { defaultAction: 'warn' } },
-    fetch: async () => ({ ok: true, status: 200, json: async () => ({ defaultAction: 'block' }) }),
+    fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ defaultAction: 'block' }) }),
   });
   await w2.settle();
   const cache = w2.state.local.remotePolicyCache;
-  assert.deepEqual(cache, { defaultAction: 'block' }, 'the cache tracks the newest good document');
+  // The parsed document is created inside the worker's vm realm, so it is
+  // compared over a spread (own properties copied into this realm).
+  assert.deepEqual({ ...cache.doc }, { defaultAction: 'block' }, 'the cache tracks the newest good document');
+  assert.ok(cache.at > Date.now() - 60_000, 'with the time it was accepted');
   const resp2 = await w2.send({ type: 'sam:policy-request' });
   assert.equal(resp2.policy.defaultAction, 'block');
+  assert.equal(resp2.remotePolicy.state, 'current');
+});
+
+test('a hostile or broken policy document is rejected and the failure is visible', async () => {
+  const body = async (t) => ({ ok: true, status: 200, text: async () => t });
+  const run = async (fetcher) => {
+    const w = makeWorker({
+      managed: { governance: { endpoint: 'https://gov.example', policyUrl: 'https://gov.example/policy' } },
+      fetch: fetcher,
+    });
+    await w.settle();
+    const resp = await w.send({ type: 'sam:policy-request' });
+    return resp.remotePolicy;
+  };
+  const tooBig = 'x'.repeat(256 * 1024 + 1);
+  let state = await run(() => body(tooBig));
+  assert.equal(state.state, 'stale');
+  assert.match(state.error, /too large/, 'an oversized body is refused before parsing');
+  state = await run(() => body('<html>not json</html>'));
+  assert.match(state.error, /not valid JSON/);
+  state = await run(() => body('[1,2,3]'));
+  assert.match(state.error, /not an object/, 'a JSON array is not a policy document');
+  state = await run(() => ({ ok: false, status: 503 }));
+  assert.match(state.error, /503/, 'a failed fetch names the status');
+  // The failures did not poison the policy: defaults + managed floor hold.
 });
 
 test('the toast gate allows one toast per tab window', async () => {

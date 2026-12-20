@@ -22,10 +22,30 @@ const POLICY_ALARM = 'sam-policy';
 const QUARANTINE_KEY = 'eventQueue:quarantined';
 const QUARANTINE_CAP = 500; // same bound as the live queue
 
+// A cached remote policy composes only within this window (1c-8). Past
+// it, the document no longer speaks for the administrator and the
+// composed policy falls back to local + managed — the same rule the
+// stack agent applies to its last-good cache.
+const REMOTE_POLICY_TTL_MS = 24 * 60 * 60 * 1000;
+// The policy document is fetched as TEXT and parsed only under this cap:
+// `res.json()` on a hostile/misconfigured endpoint reads the whole body
+// into memory first. Real policy documents are small; 256 KiB bounds a
+// malicious one without excluding any sane document.
+const MAX_REMOTE_POLICY_BYTES = 256 * 1024;
+
 let policy = SR.defaultPolicy();
 let rawLocal = {}; // options-page overrides (policyOverrides)
 let rawManaged = null; // enterprise policy, if any
+// The remote policy cache is {doc, at}: the fetch time is part of the
+// cached state, because a cached document composes only within
+// REMOTE_POLICY_TTL_MS — a stale document is the administrator's
+// posture only as long as it is plausibly current (1c-8; the stack
+// agent's LAST_GOOD_TTL_MS is the reference design). null = none.
 let remotePolicy = null;
+// What the popup shows about the remote policy: { state: 'none' |
+// 'current' | 'stale', at?, ageMs?, error? }. Never the document
+// itself; the popup already renders the composed policy.
+let remotePolicyState = { state: 'none' };
 let deviceId = null;
 
 function isHttps(url) {
@@ -80,7 +100,13 @@ async function ensureAlarms() {
 // destination changes between popup visits); the oldest quarantine's
 // destination is the one shown.
 async function rebuild() {
-  policy = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: remotePolicy }));
+  // The cached document composes only while it is fresh (1c-8): past the
+  // TTL it no longer speaks for the administrator, and the composition
+  // falls back to local + managed.
+  const remoteDoc = remotePolicy && Date.now() - remotePolicy.at < REMOTE_POLICY_TTL_MS
+    ? remotePolicy.doc
+    : null;
+  policy = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: remoteDoc }));
   const quarantined = reporter.configure({
     endpoint: policy.governance.endpoint,
     token: policy.governance.token,
@@ -99,6 +125,9 @@ async function rebuild() {
       await chrome.storage.local.set({ [QUARANTINE_KEY]: prior });
     } catch (e) { /* quarantine persistence is best-effort, like the queue */ }
   }
+  // The remote-policy state describes the policy just composed; it is
+  // only meaningful once policy (incl. its policyUrl) is up to date.
+  remotePolicyState = describeRemoteState(remotePolicyState.error);
   ensureAlarms();
   recordDeliveryMode();
 }
@@ -173,15 +202,44 @@ async function rebuildBase() {
   // The last good remote policy survives worker suspension: without this,
   // every restart composed policy from local overrides alone until the
   // fetch came back, and the first policy replies of a worker life could
-  // be looser than the administrator's document.
-  remotePolicy = stored.remotePolicyCache || null;
+  // be looser than the administrator's document. The cache carries its
+  // fetch time ({doc, at}); a pre-TTL cache (the bare document) has an
+  // unknown age and is treated as expired — the refresh that trails
+  // startup re-accepts it with a real timestamp.
+  const cached = stored.remotePolicyCache;
+  if (cached && typeof cached === 'object' && !Array.isArray(cached)) {
+    remotePolicy = cached.doc && typeof cached.doc === 'object' && !Array.isArray(cached.doc)
+      ? { doc: cached.doc, at: Number(cached.at) || 0 }
+      : { doc: cached, at: 0 };
+  }
   rawManaged = await readManaged();
   await rebuild();
 }
 
+// What the popup should believe about the remote policy, given the
+// in-memory cache and (when a refresh just failed) the error. 'none' =
+// no policy URL configured — the remote document is not part of this
+// deployment; 'current' = a fresh document is in effect; 'stale' = the
+// deployment expects a remote document but none is in effect (expired
+// cache, failed refresh) and the posture fell back to local + managed.
+function describeRemoteState(error) {
+  const url = policy.governance.policyUrl;
+  if (!url || !isHttps(url)) return { state: 'none' };
+  const at = remotePolicy ? remotePolicy.at : null;
+  const fresh = remotePolicy && Date.now() - remotePolicy.at < REMOTE_POLICY_TTL_MS;
+  const state = { state: fresh ? 'current' : 'stale' };
+  if (at) state.at = at;
+  if (fresh) state.ageMs = Date.now() - at;
+  if (error) state.error = error;
+  return state;
+}
+
 async function refreshRemotePolicy() {
   const url = policy.governance.policyUrl;
-  if (!url || !isHttps(url)) return;
+  if (!url || !isHttps(url)) {
+    remotePolicyState = { state: 'none' };
+    return;
+  }
   try {
     // The policy document gets its own token when one is configured; the
     // event token is never sent to a second host.
@@ -189,18 +247,37 @@ async function refreshRemotePolicy() {
     const res = await fetch(url, {
       headers: policyToken ? { authorization: `Bearer ${policyToken}` } : {},
     });
-    if (!res.ok) return;
-    const remote = await res.json();
-    if (!remote || typeof remote !== 'object') return;
+    if (!res.ok) throw new Error(`policy endpoint answered ${res.status}`);
+    // Read as text under a byte cap, then parse: res.json() would read a
+    // hostile body whole before rejecting it.
+    const text = await res.text();
+    if (text.length > MAX_REMOTE_POLICY_BYTES) {
+      throw new Error(`policy document too large (${text.length} bytes; cap ${MAX_REMOTE_POLICY_BYTES})`);
+    }
+    let remote;
+    try {
+      remote = JSON.parse(text);
+    } catch (e) {
+      throw new Error('policy document is not valid JSON');
+    }
+    if (!remote || typeof remote !== 'object' || Array.isArray(remote)) {
+      throw new Error('policy document is not an object');
+    }
     // The remote document may shape policy, never the reporting destination:
     // a hijacked policy URL must not be able to re-point the event stream.
     delete remote.governance;
-    remotePolicy = remote;
-    // Cache it: a restarted worker composes from the last good document
-    // until the next fetch resolves, instead of from local policy alone.
-    chrome.storage.local.set({ remotePolicyCache: remote }).catch(() => {});
+    remotePolicy = { doc: remote, at: Date.now() };
+    remotePolicyState = describeRemoteState(null);
+    // Cache it with its fetch time: a restarted worker composes from the
+    // last good document within the TTL, instead of from local policy
+    // alone — and never from a document older than the TTL.
+    chrome.storage.local.set({ remotePolicyCache: remotePolicy }).catch(() => {});
     await rebuild();
-  } catch (e) { /* keep the last good policy */ }
+  } catch (e) {
+    // Keep the last good policy; say what happened and how stale the
+    // posture is, so a falling-back deployment is visible in the popup.
+    remotePolicyState = describeRemoteState(String((e && e.message) || e));
+  }
 }
 
 // One ready gate: every entry point awaits it. Until the first
@@ -285,7 +362,10 @@ function handle(msg, sender, respond) {
     const safe = Object.assign({}, policy, {
       governance: Object.assign({}, policy.governance, { token: '', policyToken: '' }),
     });
-    respond({ policy: safe });
+    // How the remote half of that policy is doing (1c-8): 'stale' means
+    // the deployment expects an administrator document but none is in
+    // effect — the posture fell back to local + managed.
+    respond({ policy: safe, remotePolicy: remotePolicyState });
     return;
   }
   if (msg && msg.type === 'sam:flush') {
