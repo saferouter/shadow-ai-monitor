@@ -18,9 +18,10 @@
  * Usage:  node scripts/chrome-pass.mjs [--headed]
  * Needs:  playwright (npm i -D playwright && npx playwright install chromium),
  *         the sibling collector checkout, and openssl for the throwaway
- *         test certificate. Leg C (the optional-permission grant) cannot be
- *         automated: headless auto-declines/never resolves — answer the
- *         prompt by hand in a headed run to cover it.
+ *         test certificate. Leg C (the optional-permission grant) needs a
+ *         real display: headed, the bubble is answered automatically via
+ *         xdotool (Tab+Return; coordinate fallback) when DISPLAY is set —
+ *         otherwise answer the prompt by hand. Headless cannot grant.
  */
 import { chromium } from 'playwright';
 import http from 'node:http';
@@ -311,6 +312,8 @@ try {
       '--no-first-run',
       '--no-default-browser-check',
       '--ignore-certificate-errors',
+      // pinned so the leg-C coordinate fallback lands on the Allow button
+      '--window-position=0,0', '--window-size=1280,900',
     ],
   });
 
@@ -452,16 +455,44 @@ try {
 
   // ---- Leg C --------------------------------------------------------------
   section('Leg C — full mode with the optional host permission');
+  // In a headed run (a real or Xvfb display), the permission bubble renders
+  // and can be answered programmatically: Deny holds the initial focus, so
+  // Tab+Return activates Allow; the coordinate click is the fallback. In
+  // headless the request never resolves and the manual note stands.
+  const xdotool = !HEADLESS && process.env.DISPLAY
+    ? (() => { try { return execFileSync('which', ['xdotool']).toString().trim(); } catch { return null; } })()
+    : null;
+
   const optionsC = await openExtensionPage(ctx, worker, 'src/options.html');
   await optionsC.click('#grant'); // real (trusted) click: the prompt needs a user gesture
-  // The grant resolves (or the prompt auto-declines) within a few seconds;
-  // the status line reports the outcome either way.
+
+  let granted = null;
+  if (xdotool) {
+    const xdo = (args) => { try { execFileSync(xdotool, args, { stdio: 'ignore' }); } catch { /* best effort */ } };
+    await optionsC.waitForTimeout(1500); // the bubble renders
+    xdo(['key', 'Tab']); xdo(['key', 'Return']); // Deny has focus → Tab lands on Allow
+    granted = await pollUntil(async () =>
+      worker.evaluate(() => chrome.permissions.contains({ origins: ['https://localhost:8444/*'] })), 8000);
+    if (!granted) { // fallback: the Allow button's position in the bubble
+      xdo(['mousemove', '810', '253', 'click', '1']);
+      granted = await pollUntil(async () =>
+        worker.evaluate(() => chrome.permissions.contains({ origins: ['https://localhost:8444/*'] })), 8000);
+      if (granted) console.log('   bubble answered via coordinate click');
+    } else {
+      console.log('   bubble answered via keyboard (Tab+Return on Deny-focused bubble)');
+    }
+  }
+
+  // In a purely headed run without xdotool, a human answers here; in
+  // headless the request never resolves and the manual note stands.
   const grantStatus = (await pollUntil(
     () => optionsC.textContent('#status').then((t) => t.trim() || null), 10000)) || '(status empty)';
   console.log(`   grant button status: "${grantStatus}"`);
+  granted = granted === null
+    ? await worker.evaluate(() => chrome.permissions.contains({ origins: ['https://localhost:8444/*'] }))
+    : granted;
 
-  const contains = await worker.evaluate(() =>
-    chrome.permissions.contains({ origins: ['https://localhost:8444/*'] }));
+  const contains = granted;
   if (contains) {
     record('C', 'the optional permission is granted', true, grantStatus);
     const popupC = await openExtensionPage(ctx, worker, 'src/popup.html');
