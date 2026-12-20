@@ -37,12 +37,31 @@ It should be reviewable in an afternoon.
 
 | Transport | Where it lives |
 |---|---|
-| HTTPS webhook with bearer token | Extension (today) — the collector must send CORS headers permitting the extension origin (`Origin: chrome-extension://<id>`), since the service worker has no host permission for arbitrary endpoints |
+| HTTPS webhook with bearer token | Extension (today) — dual path: in **limited mode** (no site access) the collector must send CORS headers permitting the extension origin (`Origin: chrome-extension://<id>`); with **site access granted** (full mode, optional permission accepted by the user) the service worker fetches regardless of the collector's CORS configuration. The popup shows which mode is active. |
 | Slack / Teams incoming webhook | Extension (P0) |
 | OTLP/HTTP | Collector (or extension, P0) |
 | Syslog / UDP | Collector only |
 | Kafka / Kinesis / Pub/Sub / S3 | Collector only |
 | SMTP digest | Collector only |
+
+### Delivery failure semantics
+
+The reporter distinguishes event-level failures from configuration-level
+rejections — a collector that refuses the configuration must not destroy the
+telemetry it was supposed to receive:
+
+- **401 / 403 / 404** — the endpoint judged the *configuration*, not the events.
+  Reporting **pauses** (popup shows `PAUSED` with the reason), the queue is kept,
+  and an hourly self-heal attempt runs. A token rotation clears the pause
+  immediately; so does a successful force-flush. `Retry-After` (seconds or
+  HTTP-date) is honoured, capped at an hour.
+- **Transient failures (5xx, network)** — exponential backoff, queue kept;
+  after repeated failures the batch is dead-lettered and counted (`dropped` in
+  the popup), never silently lost.
+- **4xx (non-retryable)** — the batch is dead-lettered and counted.
+- **Destination change (different origin)** — events queued for the old
+  destination are quarantined and never delivered to the new one; the popup
+  offers an explicit discard (see `EVENT-SCHEMA.md`).
 
 ## Priority
 
