@@ -354,6 +354,7 @@ async function recordFlush(result) {
         queueDepth: reporter.size(),
         droppedTotal: reporter.droppedTotal(),
         droppedOverflow: reporter.droppedOverflow(),
+        rejectedTotal: reporter.rejectedTotal(),
       },
     });
   } catch (e) { /* diagnostics are best-effort */ }

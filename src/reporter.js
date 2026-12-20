@@ -93,6 +93,7 @@
     let paused = null; // 'auth' | 'config' while a 401/403/404 is unresolved
     let dropped = 0; // events dead-lettered (never accepted, never resent)
     let droppedOverflow = 0; // events lost to the queue cap
+    let rejected = 0; // events the collector refused per-event on a 200 (contract mismatch)
     // The destination the RESTORED queue was persisted under, awaiting the
     // worker's first configure():
     //   { identity: '<origin><path>' } — persisted with the queue (1c-1)
@@ -131,6 +132,7 @@
           headAttempts,
           dropped,
           droppedOverflow,
+          rejected,
           destination: endpoint,
         },
       };
@@ -270,6 +272,7 @@
         if (Number.isFinite(meta.headAttempts)) headAttempts = Math.max(0, meta.headAttempts | 0);
         if (Number.isFinite(meta.dropped)) dropped = Math.max(0, meta.dropped | 0);
         if (Number.isFinite(meta.droppedOverflow)) droppedOverflow = Math.max(0, meta.droppedOverflow | 0);
+        if (Number.isFinite(meta.rejected)) rejected = Math.max(0, meta.rejected | 0);
       }
       if (!Array.isArray(events)) return;
       const seen = new Set(queue.map((e) => e && e.eventId));
@@ -404,13 +407,36 @@
         headAttempts = 0;
         nextAttemptAt = 0;
         paused = null; // the destination accepts us again
-        // The send succeeded; persist the trimmed queue before returning,
-        // so a worker death right after this line cannot resurrect the
-        // accepted batch (the collector would dedupe it, but the queue
-        // depth and retry state the popup reads would be stale).
+        // The 200 body is part of the contract (2026-12-20 review,
+        // §1-ter-3): accepted events were stored; `invalid` ones were
+        // refused per-event — a contract mismatch, not a transport
+        // failure. They will never be accepted by this collector, so
+        // keeping them would resend forever; they leave the queue, but
+        // the refusal is counted and named — a rejection must never be
+        // silent the way it was before this parse (the only trace used
+        // to be a dashboard footer total). An unparseable 200 body
+        // (never the collector's shape) falls back to treating the
+        // batch as sent.
+        let rejectedNow = 0;
+        let rejectedWhy = '';
+        try {
+          const body = await res.json();
+          const n = Number(body && body.invalid);
+          if (Number.isFinite(n) && n > 0) {
+            rejectedNow = Math.min(n, batch.length);
+            rejected += rejectedNow;
+            const first = body.errors && body.errors[0];
+            rejectedWhy = first && first.error
+              ? `collector rejected ${rejectedNow} event(s), first: ${first.eventId || '?'}: ${first.error}`
+              : `collector rejected ${rejectedNow} event(s)`;
+          }
+        } catch (e) { /* body not JSON: nothing to parse, batch stands as sent */ }
+        // Persist the trimmed queue (and the rejection counter) before
+        // returning: a worker death here must not resurrect the batch the
+        // collector already judged.
         const saved = await save();
-        (globalThis.__dbg = globalThis.__dbg || []).push(`flush sent=${batch.length} status=${res.status}`);
-        return { sent: batch.length, durable: saved.durable };
+        (globalThis.__dbg = globalThis.__dbg || []).push(`flush sent=${batch.length} status=${res.status} rejected=${rejectedNow}`);
+        return { sent: batch.length - rejectedNow, rejected: rejectedNow, error: rejectedWhy || undefined, durable: saved.durable };
       } catch (e) {
         if (headAttempts + 1 >= maxAttempts) {
           return await dropBatch(batch, `${e}: ${maxAttempts} attempts failed, dropped ${batch.length}`);
@@ -446,6 +472,7 @@
       size: () => queue.length,
       droppedTotal: () => dropped + droppedOverflow,
       droppedOverflow: () => droppedOverflow,
+      rejectedTotal: () => rejected,
       paused: () => paused,
     };
   };

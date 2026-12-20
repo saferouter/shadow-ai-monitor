@@ -61,6 +61,7 @@ function makePage(policy) {
     console,
     Date,
     TextEncoder,
+    TextDecoder,
     setTimeout,
     clearTimeout,
     setInterval: () => 0, // the real one would hold the test process open
@@ -187,6 +188,12 @@ test('the escape-hatch link exists when governed and links to the event', async 
   const contest = page.sent.at(-1);
   assert.equal(contest.type, 'exception-request');
   assert.equal(contest.relatedEventId, original.eventId, 'the contest references the flagged event');
+  // The contest must carry the COUNTS OBJECT, not the display names
+  // array: an array serialized as ["mobile"] with a NaN total is
+  // rejected by the collector (2026-12-20 review, §1-ter-1). The spread
+  // unwraps the sandbox realm's prototype so deepEqual compares shapes.
+  assert.deepEqual({ ...contest.classes }, { mobile: 1 }, 'classes is the counts object');
+  assert.equal(contest.totalIdentifiers, 1, 'the total is the real count, not NaN');
   assert.ok(link.removed, 'the link is spent after one click');
 });
 
@@ -197,6 +204,62 @@ test('local-only mode offers no escape hatch', async () => {
   page.fire('paste', e);
   await settle();
   assert.ok(!page.created.some((el) => el.tagName === 'A'), 'nothing would be sent, so no link');
+});
+
+test('a scan-escalated upload offers a contest linked to the upload event (§1-ter-1)', async () => {
+  // The scan-path toast used to carry neither an eventId nor the counts
+  // object: the collector rejected the contest twice over (missing
+  // relatedEventId, array classes). Report first, then toast, so the
+  // link can reference the stored upload event.
+  const policy = SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+    uploadAction: 'warn',
+    perClass: { pan: 'block' },
+  });
+  const page = makePage(policy);
+  await settle();
+  const csv = 'name,id\nPriya,ABCDE1234F\n';
+  const file = {
+    name: 'clients.csv', size: csv.length, type: 'text/csv',
+    slice: () => ({ arrayBuffer: async () => new TextEncoder().encode(csv).buffer }),
+  };
+  const input = { tagName: 'INPUT', type: 'file', files: [file], value: 'x' };
+  page.fire('change', { target: input, preventDefault() {}, stopPropagation() {} });
+  await settle();
+
+  const upload = page.sent.find((ev) => ev.type === 'upload');
+  assert.ok(upload, 'the upload event was reported with scan metrics');
+  assert.ok(upload.scannedBytes > 0, 'the csv was really scanned');
+  assert.deepEqual({ ...upload.classes }, { pan: 1 });
+
+  const link = page.created.filter((el) => el.tagName === 'A').at(-1);
+  assert.ok(link, 'the escalated toast offers the contest link');
+  link.handlers.click[0]({ preventDefault() {} });
+  await settle();
+  const contest = page.sent.at(-1);
+  assert.equal(contest.type, 'exception-request');
+  assert.equal(contest.relatedEventId, upload.eventId, 'the contest references the stored upload');
+  assert.deepEqual({ ...contest.classes }, { pan: 1 }, 'classes is the counts object, not a names array');
+  assert.equal(contest.totalIdentifiers, 1);
+  assert.equal(contest.action, 'blocked', 'the contested action rides along');
+});
+
+test('a pasted file is reported as an upload, not a paste (§1-ter-2)', async () => {
+  // scannedBytes/unscannedFiles describe file submissions, which the
+  // contract allows on upload and drop only — a paste-typed event
+  // carrying them was rejected wholesale by the collector.
+  const page = makePage(SR.defaultPolicy());
+  await settle();
+  const file = fakeFile('shot.png', 2048);
+  page.fire('paste', pasteEvent({ files: [file], getData: () => '' }));
+  await settle();
+  const event = page.sent.at(-1);
+  assert.equal(event.type, 'upload', 'the file reports under the file-carrying type');
+  assert.equal(event.totalIdentifiers, 0, 'the unscannable file carries no counts');
+  // The scan metrics ride upload, which the contract allows — the point
+  // is the TYPE, not the absence of the fields (§1-ter-2).
+  assert.equal(event.scannedBytes, 0, 'the image was never scanned');
+  assert.equal(event.unscannedFiles, 0, 'images are unscanned by design, not an unscanned count');
 });
 
 test('the administrator-set identity rides on events', async () => {

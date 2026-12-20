@@ -32,6 +32,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # The collector e2e runs the REAL collector (pinned): the review round
+      # of 2026-12-20 found bugs only a real server could expose (an
+      # exception-request the validator rejected, paste events carrying
+      # upload-only fields), so the e2e must run against the genuine
+      # schema-validator-and-SQLite path, not a stub.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: saferouter/collector
+          ref: 26fe633a32284b26a9ee5d356949672b8ad9c881
+          path: collector
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -39,5 +49,5 @@ jobs:
         run: npm ci
       - name: Install Playwright Chromium (with system deps)
         run: npx playwright install --with-deps chromium
-      - name: End-to-end suite (real extension in Chromium)
+      - name: End-to-end suite (real extension in Chromium, real collector)
         run: npm run test:e2e

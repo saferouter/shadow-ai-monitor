@@ -11,9 +11,11 @@
 //   network is touched.
 // - There are no host_permissions, so the reporter's POST is subject to
 //   CORS: the stub answers preflights permissively.
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -141,4 +143,126 @@ export async function pollFor(fn, { tries = 60, ms = 100 } = {}) {
 
 export function tmpdir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+// ---------------------------------------------------------------------------
+// The REAL collector, behind a local TLS front.
+//
+// Why both: the extension refuses non-HTTPS endpoints (sanitize), and the
+// collector serves plain HTTP by design (it is expected to sit behind a
+// reverse proxy that owns TLS). The e2e must exercise the real server —
+// schema validation, storage, the 200 {accepted, invalid, errors} body —
+// so a thin HTTPS proxy pipes bytes to it; nothing is stubbed.
+//
+// The collector checkout is resolved in order: SAM_COLLECTOR_DIR, then the
+// sibling `collector` directory (local dev and the CI job, which checks it
+// out next to this repo at a pinned SHA). A missing checkout is stated
+// plainly, not guessed around.
+export function collectorDir() {
+  const candidates = [
+    process.env.SAM_COLLECTOR_DIR,
+    path.resolve(EXT_ROOT, '..', 'collector'),
+    path.resolve(EXT_ROOT, 'collector'),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'server.js'))) return dir;
+  }
+  throw new Error(
+    'collector checkout not found: set SAM_COLLECTOR_DIR, or place the ' +
+      'saferouter/collector repo next to this one (CI checks it out there)'
+  );
+}
+
+function pickFreePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.listen(0, '127.0.0.1', () => {
+      const port = probe.address().port;
+      probe.close(() => resolve(port));
+    });
+    probe.on('error', reject);
+  });
+}
+
+export async function startCollector(t, cert, { token, adminToken } = {}) {
+  const dir = collectorDir();
+  const dbPath = path.join(tmpdir('sam-e2e-collector-db-'), 'events.db');
+  const httpPort = await pickFreePort();
+  const tlsPort = await pickFreePort();
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      SAM_TOKEN: token,
+      SAM_ADMIN_TOKEN: adminToken,
+      SAM_HOST: '127.0.0.1',
+      SAM_PORT: String(httpPort),
+      SAM_DB: dbPath,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const logs = [];
+  child.stdout.on('data', (c) => logs.push(c));
+  child.stderr.on('data', (c) => logs.push(c));
+
+  // HTTPS front: pipe the request through to the collector's HTTP port and
+  // the response back, dropping only hop-by-hop headers.
+  const front = https.createServer({ key: cert.key, cert: cert.cert }, (req, res) => {
+    const upstream = http.request(
+      { host: '127.0.0.1', port: httpPort, path: req.url, method: req.method, headers: req.headers },
+      (ur) => {
+        const headers = { ...ur.headers };
+        delete headers['transfer-encoding'];
+        delete headers.connection;
+        res.writeHead(ur.statusCode, headers);
+        ur.pipe(res);
+      }
+    );
+    upstream.on('error', () => {
+      try { res.writeHead(502, { 'content-type': 'application/json' }); res.end('{"error":"front: upstream unreachable"}'); } catch { /* already sent */ }
+    });
+    req.pipe(upstream);
+  });
+
+  await new Promise((resolve, reject) => {
+    front.listen(tlsPort, '127.0.0.1', resolve);
+    front.on('error', reject);
+  });
+
+  // Ready when the collector's own admin API answers (proves the server,
+  // the store and the token all came up, not just that the port is open).
+  const base = `http://127.0.0.1:${httpPort}`;
+  let lastErr;
+  for (let i = 0; i < 100; i++) {
+    if (child.exitCode !== null) {
+      throw new Error(`collector exited with ${child.exitCode}: ${logs.join('')}`);
+    }
+    try {
+      const res = await fetch(`${base}/api/stats?days=1`, {
+        headers: { authorization: `Bearer ${adminToken}` },
+        signal: AbortSignal.timeout(1000),
+      });
+      if (res.ok) {
+        t.after(async () => {
+          await new Promise((r) => front.close(r));
+          child.kill('SIGTERM');
+          await new Promise((r) => child.on('exit', r));
+          fs.rmSync(path.dirname(dbPath), { recursive: true, force: true });
+        });
+        return {
+          url: `https://127.0.0.1:${tlsPort}/events`,
+          base,
+          dbPath,
+          logs,
+        };
+      }
+      lastErr = new Error(`stats answered ${res.status}`);
+    } catch (e) {
+      lastErr = e;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  child.kill('SIGTERM');
+  front.close();
+  throw new Error(`collector never became ready: ${lastErr?.message}\n${logs.join('')}`);
 }

@@ -169,21 +169,25 @@
   // ---- text submissions (paste, dragged text) ---------------------------
   // One path for both: scan, act, report, and offer the escape hatch.
   // `prevent` stops the submission when policy blocks.
+  // The toast context carries the COUNTS OBJECT — the contest event is
+  // built from it, and an array of class names would serialize as a JSON
+  // array with a NaN total (rejected by the collector; 2026-12-20 review
+  // §1-ter-1). The display/action helpers still take the names array.
   function handleText(type, text, prevent) {
     const { counts, total, strongCounts, strongTotal } = SR.countMatches(text);
     if (!total) return;
-    const classes = Object.keys(counts);
+    const names = Object.keys(counts);
     const bytes = new TextEncoder().encode(text).length;
-    const action = SR.effectiveAction(policy, host, classes);
+    const action = SR.effectiveAction(policy, host, names);
     if (action === 'block') prevent();
     const event = report(type, outcome(action), counts, bytes, {
       strongIdentifiers: strongTotal,
       strongClasses: strongCounts,
     });
     if (action !== 'allow' && action !== 'audit') {
-      toast(messageFor(action, total, classes), action, {
+      toast(messageFor(action, total, names), action, {
         action: outcome(action),
-        classes,
+        classes: counts,
         bytes,
         eventId: event && event.eventId,
       });
@@ -198,7 +202,10 @@
     try { text = (e.clipboardData && e.clipboardData.getData('text/plain')) || ''; } catch (err) { text = ''; }
     // A pasted file (a screenshot or PDF copied from the desktop) is an
     // upload, not text: same rules as a drop — the synchronous decision can
-    // prevent it, the scan then enriches the report.
+    // prevent it, the scan then enriches the report. It is REPORTED as an
+    // upload too: scannedBytes/unscannedFiles describe file submissions,
+    // which by contract ride upload and drop only (2026-12-20 review,
+    // §1-ter-2) — a paste-typed event carrying them was rejected wholesale.
     if (clipFiles.length) {
       let bytes = 0;
       for (const f of clipFiles) bytes += f.size || 0;
@@ -207,7 +214,7 @@
         e.preventDefault();
         e.stopPropagation();
       }
-      handleUpload('paste', clipFiles, bytes, { decided: action });
+      handleUpload('upload', clipFiles, bytes, { decided: action });
       // A clipboard can carry text alongside the file — a cells-and-image
       // copy from a spreadsheet is the classic case. The text is a
       // submission too and must be scanned, so fall through instead of
@@ -245,27 +252,32 @@
     }
     SR.scanFiles(files).then(
       (scan) => {
-        const classes = Object.keys(scan.classes);
+        const names = Object.keys(scan.classes);
         let action = decided;
         if (scan.total && input) {
-          action = SR.uploadScanDecision(policy, host, classes);
+          action = SR.uploadScanDecision(policy, host, names);
           if (action === 'block') {
             try { input.value = ''; } catch (err) { /* detached input */ }
           }
-          if (action !== decided && action !== 'allow' && action !== 'audit') {
-            toast(messageFor(action, scan.total, classes), action, {
-              action: outcome(action),
-              classes,
-              bytes,
-            });
-          }
         }
-        report(type, outcome(action), scan.classes, bytes, {
+        // Report BEFORE toasting: the escape hatch needs the stored
+        // event's id — a contest whose relatedEventId is absent is
+        // rejected by the collector (2026-12-20 review, §1-ter-1). The
+        // context carries the COUNTS OBJECT, never the names array.
+        const event = report(type, outcome(action), scan.classes, bytes, {
           scannedBytes: scan.scannedBytes,
           unscannedFiles: scan.unscannedFiles || 0,
           strongIdentifiers: scan.strongTotal || 0,
           strongClasses: scan.strongCounts || {},
         });
+        if (scan.total && input && action !== decided && action !== 'allow' && action !== 'audit') {
+          toast(messageFor(action, scan.total, names), action, {
+            action: outcome(action),
+            classes: scan.classes,
+            bytes,
+            eventId: event && event.eventId,
+          });
+        }
       },
       () => report(type, outcome(decided), {}, bytes) // scan failed: size-only report
     );

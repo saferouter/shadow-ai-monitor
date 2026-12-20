@@ -295,6 +295,67 @@ test('the dropped counter survives a restart', async () => {
   assert.equal(r2.droppedTotal(), 2, 'dead-lettered events are not forgotten');
 });
 
+test('a 200 with per-event refusals is counted and named, not silent (§1-ter-3)', async () => {
+  const saved = [];
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    persist: (q, meta) => saved.push({ q, meta }),
+    // Collector contract on a 200: {accepted, invalid, errors}. Before
+    // this parse, the whole batch counted as sent and the refusals left
+    // no trace outside the dashboard footer.
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        accepted: 2,
+        invalid: 1,
+        errors: [{ eventId: 'e-2', error: 'classes: required object of class-name → count' }],
+      }),
+    }),
+  });
+  r.enqueue(event(1));
+  r.enqueue(event(2));
+  r.enqueue(event(3));
+  const result = await r.flush();
+  assert.equal(result.sent, 2, 'only the accepted events count as sent');
+  assert.equal(result.rejected, 1, 'the refusal is reported to the caller');
+  assert.match(result.error, /collector rejected 1 event\(s\)/);
+  assert.match(result.error, /classes: required object/, 'the refusal reason is surfaced');
+  assert.equal(r.rejectedTotal(), 1, 'the counter is cumulative on the reporter');
+  assert.equal(r.size(), 0, 'refused events leave the queue: they can never be accepted by resending');
+  assert.equal(saved.at(-1).meta.rejected, 1, 'the count is persisted with the queue');
+});
+
+test('a 200 with an unparseable body still counts the batch as sent', async () => {
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    fetchImpl: async () => ({ ok: true, json: async () => { throw new Error('not JSON'); } }),
+  });
+  r.enqueue(event(1));
+  const result = await r.flush();
+  assert.equal(result.sent, 1);
+  assert.equal(result.rejected, 0);
+  assert.equal(r.rejectedTotal(), 0);
+});
+
+test('the rejected counter survives a restart', async () => {
+  const saved = [];
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    persist: (q, meta) => saved.push({ q, meta }),
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({ accepted: 0, invalid: 2, errors: [] }),
+    }),
+  });
+  r.enqueue(event(1));
+  r.enqueue(event(2));
+  await r.flush();
+
+  const r2 = SR.createReporter({ endpoint: 'https://gov.example/events' });
+  r2.mergeStored({ eventQueue: [], reporterMeta: saved.at(-1).meta });
+  assert.equal(r2.rejectedTotal(), 2, 'refusals are not forgotten across a worker restart');
+});
+
 test('being offline defers without counting an attempt', async () => {
   const realNavigator = globalThis.navigator;
   Object.defineProperty(globalThis, 'navigator', { value: { onLine: false }, configurable: true });

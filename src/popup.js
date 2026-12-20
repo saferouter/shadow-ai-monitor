@@ -93,6 +93,13 @@
           $('overflowRow').style.display = overflowTotal > 0 ? 'flex' : 'none';
           $('overflow').textContent = String(overflowTotal);
 
+          // Events the collector refused per-event on a 200 (contract
+          // mismatch): delivered in the transport sense, never stored by
+          // the collector. A refusal must be as visible as a loss.
+          const rejectedTotal = (reporterHealth && reporterHealth.rejectedTotal) || 0;
+          $('rejectedRow').style.display = rejectedTotal > 0 ? 'flex' : 'none';
+          $('rejected').textContent = String(rejectedTotal);
+
           // Delivery mode: full = host permission granted for the collector
           // (CORS-independent); limited = relying on the collector's CORS
           // headers. Visible so a delivery problem is never a mystery.
