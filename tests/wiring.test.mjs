@@ -86,15 +86,19 @@ test('the manifest runs the content script in all frames', () => {
 });
 
 test('the version is declared once and agrees everywhere it is shipped', () => {
-  // Three files carry a version and only one is authoritative (package.json);
-  // the manifests are generated/checked in, so a bump that misses one of
-  // them ships a store listing that disagrees with the npm metadata. This
-  // test is the drift guard: they must move together.
+  // Four files carry a version and only one is authoritative (package.json);
+  // the manifests are generated/checked in and policy.js declares the
+  // SR.VERSION that every event's agentVersion and the popup display carry.
+  // A bump that misses one of them ships a store listing (or events) that
+  // disagree with the npm metadata. This test is the drift guard: they must
+  // move together.
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url)));
   const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url)));
   const template = JSON.parse(fs.readFileSync(new URL('../manifest.template.json', import.meta.url)));
   assert.equal(manifest.version, pkg.version, 'manifest.json tracks package.json');
   assert.equal(template.version, pkg.version, 'manifest.template.json tracks package.json');
+  require('../src/policy.js');
+  assert.equal(globalThis.SR.VERSION, pkg.version, 'SR.VERSION (event agentVersion, popup) tracks package.json');
 });
 
 test('the manifest declares optional — never standing — host permissions', () => {

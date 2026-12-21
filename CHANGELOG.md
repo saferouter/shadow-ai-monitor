@@ -38,6 +38,11 @@ carrying the delta counts (see below).
 
 ### Fixed
 
+- **Events carry the shipped version.** `SR.VERSION` still said 0.6.0
+  after the 0.6.1 bump, so every event's `agentVersion` — and the popup's
+  version line — reported the wrong build. The version drift guard now
+  covers all four declarations: `package.json` (authoritative), both
+  manifests, and `SR.VERSION`.
 - **Uploads are not held hostage by their scan.** The scan reads files one
   at a time and an image's OCR pass can run for tens of seconds, which
   used to delay the whole event and its warning. The site-level
