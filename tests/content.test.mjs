@@ -781,7 +781,8 @@ test('a block-level match found after the budget is enforced and recorded once',
   const late = page.sent[1];
   assert.equal(late.action, 'blocked');
   assert.deepEqual({ ...late.classes }, { pan: 1 }, 'the delta counts only — the first event carried none');
-  assert.equal(late.scannedBytes, 4096, 'the same file bytes the first event reported');
+  assert.equal(late.scannedBytes, 4096, 'the delta bytes: the first event had scanned none of this file');
+  assert.equal(late.unscannedFiles, 0, 'no new unscanned files: the first event already claimed the pending one');
   assert.equal(page.sent.filter((ev) => ev.type === 'upload').length, 2,
     'exactly one late event: later scan steps ride on the same enforcement');
   const link = page.created.filter((el) => el.tagName === 'A').at(-1);
@@ -789,6 +790,47 @@ test('a block-level match found after the budget is enforced and recorded once',
   link.handlers.click[0]({ preventDefault() {} });
   await settle();
   assert.equal(page.sent.at(-1).relatedEventId, late.eventId, 'the contest references the late event');
+});
+
+test('a scanned PDF block match is enforced when its page arrives, not when the job ends', async () => {
+  // Pages stream through the scan's progress callback as they are read,
+  // so a block-level identifier on page 1 of a long scan is applied while
+  // the OCR job is still reading page 2 — not several seconds later.
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+    uploadAction: 'warn',
+    perClass: { pan: 'block' },
+  }), {
+    prelude: `
+      SR.UPLOAD_SCAN_BUDGET_MS = 250;
+      SR.ocrRecognizeScannedPdf = (file, opts) => {
+        setTimeout(() => opts.onPage('PAN ABCDE1234F', 1, 4), 10);
+        return new Promise(() => {}); // the job never finishes
+      };
+    `,
+  });
+  await settle();
+  const file = {
+    name: 'scan.pdf', size: 4096, type: 'application/pdf',
+    // The PDF branch reads the whole file via arrayBuffer().
+    arrayBuffer: async () => new TextEncoder().encode('%PDF-1.4\n').buffer,
+  };
+  const input = { tagName: 'INPUT', type: 'file', files: [file], value: 'x' };
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  await settle(); // microtasks only: the page has not arrived yet
+  assert.equal(input.value, 'x');
+  await new Promise((r) => setTimeout(r, 60)); // page 1 arrives at 10 ms
+  await settle();
+  assert.equal(input.value, '', 'the page-1 match cleared the selection while the job is still reading');
+  assert.equal(page.sent.length, 0, 'the budget has not expired; nothing is reported yet');
+  await new Promise((r) => setTimeout(r, 250)); // the budget fires
+  await settle();
+  assert.equal(page.sent.length, 1);
+  const event = page.sent[0];
+  assert.equal(event.action, 'blocked', 'the settled report carries the block found mid-scan');
+  assert.deepEqual({ ...event.classes }, { pan: 1 }, 'the page-1 identifiers are in the report');
+  assert.equal(event.scannedBytes, Math.round(4096 / 4), 'coverage is the fraction of pages read so far');
+  assert.equal(event.unscannedFiles, 1, 'the unfinished job is counted unscanned');
 });
 
 test('pagehide reports a pending upload with what the scan already knows', async () => {

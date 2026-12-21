@@ -791,7 +791,7 @@
     return { counts, total, strongCounts, strongTotal };
   }
 
-  async function scanOne(file, limitBytes) {
+  async function scanOne(file, limitBytes, onPartial) {
     const kind = kindOf(file);
     const result = { kind, charged: 0, scannedBytes: 0, unscanned: false, counts: {}, total: 0, strongCounts: {}, strongTotal: 0, skipped: {} };
     if (!kind || file.size <= 0) return result;
@@ -860,6 +860,17 @@
                     result.strongCounts[klass] = (result.strongCounts[klass] || 0) + count;
                   }
                   result.strongTotal += found.strongTotal || 0;
+                  // Coverage grows with each page actually read, so a
+                  // partial snapshot reports the fraction read so far —
+                  // not the whole file, not zero.
+                  if (totalPagesKnown > 0) {
+                    result.scannedBytes = Math.round((file.size * pagesRead) / totalPagesKnown);
+                  }
+                  // Surface the page now: the caller's block rules apply
+                  // per page, not when the whole document finishes. The
+                  // aggregate in scanFiles merges this file's result once,
+                  // at resolve — the partial is only a view.
+                  if (onPartial) onPartial(result);
                 },
               });
             } catch (err) {
@@ -969,7 +980,10 @@
   // loop starts and again each time an attemptable file's outcome is
   // decided (scanned, unscanned, or skipped by a cap), so a caller that
   // cannot wait for the whole scan — the upload's overall time budget, a
-  // page that is closing — can report what is known so far. Each snapshot
+  // page that is closing — can report what is known so far. A scanned PDF
+  // surfaces each of its pages the same way, as a snapshot of the
+  // aggregate plus the pages read so far, while its job is still running.
+  // Each snapshot
   // is a copy and adds `pendingFiles`: attemptable files whose turn has
   // not come yet. A caller that stops waiting must count those as
   // unscanned in its report, so leaving early shrinks nothing silently.
@@ -1016,6 +1030,24 @@
       pendingFiles: attemptable - resolved,
     });
     if (onProgress) onProgress(snapshot());
+    // A scanned PDF streams its pages: each page surfaces as a snapshot of
+    // the aggregate so far plus the file's partial contribution, so a
+    // caller's block rules see page 1 of a long document while the job is
+    // still reading page 3. The aggregate itself is merged only when the
+    // file resolves — the partial is a view, never a second merge.
+    const partialSnapshot = (partial) => {
+      const snap = snapshot(); // the in-flight file still counts as pending
+      for (const [klass, count] of Object.entries(partial.counts || {})) {
+        snap.classes[klass] = (snap.classes[klass] || 0) + count;
+      }
+      snap.total += partial.total || 0;
+      for (const [klass, count] of Object.entries(partial.strongCounts || {})) {
+        snap.strongCounts[klass] = (snap.strongCounts[klass] || 0) + count;
+      }
+      snap.strongTotal += partial.strongTotal || 0;
+      snap.scannedBytes += partial.scannedBytes || 0;
+      return snap;
+    };
     for (const file of list) {
       const kind = kindOf(file); // name/type only — no I/O
       if (kind === null || (kind === 'image' && !ocrAvailable())) {
@@ -1040,7 +1072,8 @@
         continue;
       }
       scanned++;
-      const one = await scanOne(file, budget);
+      const one = await scanOne(file, budget,
+        onProgress ? (partial) => onProgress(partialSnapshot(partial)) : null);
       // Images never charge the byte budget: their scanOne leaves `charged`
       // at 0 (their budget is pixels, inside the OCR client).
       budget -= Math.max(0, Number(one.charged) || 0);

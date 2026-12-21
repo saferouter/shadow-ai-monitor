@@ -579,11 +579,12 @@
     // The report went out on the budget with what was known; the scan
     // keeps running past it. A block-level match found after that is still
     // enforced — the input is cleared — and recorded, as a second and
-    // final event for this submission carrying only the identifiers the
-    // scan found after the report (delta counts: a collector summing
+    // final event for this submission carrying only what the scan found
+    // after the report: delta per-class counts (a collector summing
     // per-class counts across events must not double-count what the first
-    // event already carried). Once: further matches ride on the same
-    // enforcement, not on more events.
+    // event already carried), delta scanned bytes, and no new unscanned
+    // files (the first event already claimed those). Once: further matches
+    // ride on the same enforcement, not on more events.
     function escalateLate(snap) {
       if (!reported || lateHandled || !input || forcedBlock) return;
       const classes = (snap && snap.classes) || {};
@@ -607,8 +608,20 @@
         if (added > 0) { deltaStrong[klass] = added; deltaStrongTotal += added; }
       }
       const event = report(type, 'blocked', delta, bytes, {
-        scannedBytes: snap.scannedBytes || 0,
-        unscannedFiles: snap.unscannedFiles || 0,
+        // Delta here too: the bytes scanned after the report. The first
+        // event already carried the bytes read by then — sending the
+        // absolute total would have a collector that sums events across
+        // one submission count the same bytes twice.
+        scannedBytes: Math.max(
+          0,
+          (snap.scannedBytes || 0) - ((snapshotAtReport && snapshotAtReport.scannedBytes) || 0)
+        ),
+        // Nothing can become newly unscanned after the report: every file
+        // the scan had not reached by then was already claimed by the
+        // first event (pending files are counted conservatively as
+        // unscanned), and a file's outcome never changes back. The
+        // absolute total would double-count those same files.
+        unscannedFiles: 0,
         strongIdentifiers: deltaStrongTotal,
         strongClasses: deltaStrong,
       });

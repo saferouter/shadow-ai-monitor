@@ -404,6 +404,42 @@ test('PDF: a job that dies mid-document keeps the pages it already read', async 
   assert.deepEqual(scan.skipped, { ocrFailed: 1, pdfPagesUnread: 6 });
 });
 
+test('PDF: page counts reach onProgress while the job is still running', async (t) => {
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const imageOp = Buffer.from('q 100 0 0 100 10 10 cm /Im1 Do Q');
+  const f = pdf(imageOp, { noFilter: true });
+  let resolved = false;
+  SR.ocrRecognizeScannedPdf = async (file, opts) => {
+    opts.onPage('PAN ABCDE1234F', 1, 3);
+    opts.onPage('nothing on page two', 2, 3);
+    await new Promise((r) => setTimeout(r, 20)); // the job keeps the scan waiting
+    resolved = true;
+    opts.onPage('nothing on page three', 3, 3);
+    return { ok: true, pagesScanned: 3, totalPages: 3 };
+  };
+  const progress = [];
+  const scan = await SR.scanFiles([f], {
+    onProgress: (snap) => progress.push({
+      resolved,
+      pan: snap.classes.pan || 0,
+      total: snap.total,
+      scannedBytes: snap.scannedBytes,
+      pending: snap.pendingFiles,
+    }),
+  });
+  const third = Math.round(f.size / 3);
+  const seen = progress.filter((p) => p.pan >= 1);
+  assert.ok(seen.length >= 1, 'the page with the identifier surfaced through onProgress');
+  assert.equal(seen[0].resolved, false, 'it surfaced while the OCR job was still running');
+  assert.equal(seen[0].scannedBytes, third, 'coverage is the fraction of pages read so far');
+  assert.equal(seen[0].pending, 1, 'the in-flight file still counts as pending');
+  // The aggregate merges the file's result exactly once at resolve: three
+  // per-page snapshots must not triple the counts.
+  assert.equal(scan.total, 1);
+  assert.equal(scan.classes.pan, 1);
+  assert.equal(scan.scannedBytes, f.size, 'the final aggregate counts the whole file once');
+});
+
 test('PDF: a failed scanned-PDF job is a counted ocr failure, never silent', async (t) => {
   t.after(() => { delete SR.ocrRecognizeScannedPdf; });
   const imageOp = Buffer.from('q 100 0 0 100 10 10 cm /Im1 Do Q');
