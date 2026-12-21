@@ -54,9 +54,6 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
 
 ## What it does not do
 
-- It does not rewrite or surrogate PII (that is a separate, proprietary engine).
-- It cannot block a whole AI site at the network level (use DNS/firewall for
-  that); it blocks submissions in the page.
 - **PII entered by typing is never logged by this monitor.** There is no
   keystroke or input-field monitoring, by design: only submissions (paste,
   drop, file input) are observed, and even those leave the device as
@@ -66,6 +63,9 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
   extensions, embedded surfaces, connectors and server-side flows, or
   unmanaged devices. `docs/COVERAGE.md` maps each to why the agent cannot
   see it and the control that covers it instead.
+- It does not rewrite or surrogate PII (that is a separate, proprietary engine).
+- It cannot block a whole AI site at the network level (use DNS/firewall for
+  that); it blocks submissions in the page.
 - It does not store or transmit prompt or file content; contents are read in
   memory only to count identifiers, then discarded.
 - **It runs on Chrome and Edge (Chromium) today.** Firefox and Safari are not
