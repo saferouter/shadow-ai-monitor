@@ -205,6 +205,16 @@ async function openExtensionPage(ctx, worker, file) {
   const id = new URL(worker.url()).host;
   const page = await ctx.newPage();
   await page.goto(`chrome-extension://${id}/${file}`);
+  if (file === 'src/options.html') {
+    // options.js load() awaits chrome.storage.local.get before populating its
+    // fields; a later write of ours could be overwritten by that load. Wait
+    // for a storage read issued after navigation to settle (FIFO) plus a
+    // turn of the event loop so load() has written its values.
+    await page.evaluate(async () => {
+      await chrome.storage.local.get('policyOverrides');
+      await new Promise((r) => setTimeout(r, 50));
+    });
+  }
   return page;
 }
 
@@ -280,7 +290,14 @@ async function saveOptions(page, xdo) {
   if (!xdo) return;
   await page.waitForTimeout(1500);
   xdo(['key', 'Escape']);
-  await page.waitForTimeout(300);
+  // Wait for the save handler to finish (the permission request resolves
+  // once the bubble is denied). Retry Escape if the bubble was slow to open.
+  for (let i = 0; i < 6; i++) {
+    await page.waitForTimeout(500);
+    const text = (await page.textContent('#status').catch(() => '')) || '';
+    if (/Saved|Saved with|limited mode|must be/.test(text)) break;
+    xdo(['key', 'Escape']);
+  }
 }
 
 // --- the pass ----------------------------------------------------------------

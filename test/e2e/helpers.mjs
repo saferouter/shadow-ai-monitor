@@ -203,12 +203,19 @@ export async function dropTrusted(page, selector, { text, filePaths } = {}) {
 // reporter actually see the endpoint.
 export async function configurePolicy(worker, overrides) {
   await worker.evaluate((o) => chrome.storage.local.set({ policyOverrides: o }), overrides);
-  // `policy` is a script-scoped binding in the worker; the onChanged →
-  // rebuildBase chain makes the endpoint visible within a tick or two.
-  for (let i = 0; i < 50; i++) {
-    const endpoint = await worker.evaluate(
-      () => (typeof policy === 'undefined' ? '' : policy.governance.endpoint)
-    );
+  // storage.onChanged normally applies the write. Also await ready() and
+  // rebuild explicitly: on a cold-starting CI worker the listener can miss
+  // the first change or the initial load can still be resolving.
+  await worker.evaluate(() => ready().then(() => rebuildBase()));
+  // `policy` is a script-scoped binding in the worker; confirm the composed
+  // policy and reporter actually see the endpoint before the test proceeds.
+  for (let i = 0; i < 150; i++) {
+    let endpoint = '';
+    try {
+      endpoint = await worker.evaluate(
+        () => (typeof policy === 'undefined' ? '' : policy.governance.endpoint)
+      );
+    } catch (e) { /* worker restarting: retry */ }
     if (endpoint) return;
     await new Promise((r) => setTimeout(r, 100));
   }
