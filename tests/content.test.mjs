@@ -122,6 +122,9 @@ function makePage(policy, opts = {}) {
   for (const f of ['policy.js', 'events.js', 'pii-classes.js', 'files.js']) {
     vm.runInContext(read(f), ctx);
   }
+  // Test hooks that must live INSIDE the sandbox realm (they mutate the
+  // SR the content script actually reads), applied before content.js runs.
+  if (opts.prelude) vm.runInContext(opts.prelude, ctx);
   vm.runInContext('SR.REGISTRY = [{ domain: "chat.example", name: "Chat Example" }];', ctx);
   // content.js starts with a top-level guard `return`, illegal for a Script:
   // wrap it in a function body like a classic content script effectively is.
@@ -629,4 +632,183 @@ test('oversized pastes are bounded before scanning and encoding (P3-5)', async (
   const ev = page.sent.find((e) => e.type === 'paste');
   assert.ok(ev && ev.classes.pan === 1, 'the bounded window is still scanned');
   assert.ok(ev.bytes <= 4 * 1024 * 1024, 'reported bytes reflect the bounded scan, not the full paste');
+});
+
+// ---- 2026-12-21 recheck item 1: uploads are not held hostage by the scan --
+
+test('an upload shows its site-level warning before the scan finishes', async () => {
+  // The warn toast used to wait for the whole scan — for images that meant
+  // an OCR pass running for seconds after the site already had the file.
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+    uploadAction: 'warn',
+  }));
+  await settle();
+  const csv = 'name,id\nPriya,ABCDE1234F\n';
+  const file = {
+    name: 'clients.csv', size: csv.length, type: 'text/csv',
+    slice: () => ({ arrayBuffer: () => new Promise((r) => setTimeout(() => r(new TextEncoder().encode(csv).buffer), 150)) }),
+  };
+  const input = { tagName: 'INPUT', type: 'file', files: [file], value: 'x' };
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  await settle(); // the gate reply lands; the file is still being read
+  assert.equal(page.sent.length, 0, 'nothing is reported while the scan runs');
+  assert.ok(page.created.some((el) => el.id === 'sam-toast'), 'the warn toast is already up');
+
+  await new Promise((r) => setTimeout(r, 250));
+  await settle();
+  const upload = page.sent.find((ev) => ev.type === 'upload');
+  assert.ok(upload, 'the scan result is reported once it exists');
+  assert.deepEqual({ ...upload.classes }, { pan: 1 });
+  assert.equal(upload.unscannedFiles, 0, 'nothing was left pending');
+  const link = page.created.filter((el) => el.tagName === 'A').at(-1);
+  assert.ok(link, 'the escape hatch is attached once the event has an id');
+  link.handlers.click[0]({ preventDefault() {} });
+  await settle();
+  const contest = page.sent.at(-1);
+  assert.equal(contest.type, 'exception-request');
+  assert.equal(contest.relatedEventId, upload.eventId, 'the contest references the reported upload');
+});
+
+test('a blocking upload shows its block toast immediately, before any scan', async () => {
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), { uploadAction: 'block' }));
+  await settle();
+  const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('a.csv', 10)], value: 'x' };
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  // No settle at all: a block decision must be on screen synchronously.
+  assert.ok(page.created.some((el) => el.id === 'sam-toast'), 'the block toast shows at once');
+  await settle();
+  assert.equal(page.sent.filter((ev) => ev.type === 'upload').length, 1, 'exactly one upload event');
+});
+
+test('the upload scan budget reports with what is known and never reports twice', async () => {
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+  }), {
+    prelude: `
+      SR.UPLOAD_SCAN_BUDGET_MS = 40;
+      SR.ocrRecognizeImage = () => new Promise((resolve) => setTimeout(() => resolve({ text: 'PAN ABCDE1234F' }), 400));
+    `,
+  });
+  await settle();
+  const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('shot.png', 4096)], value: 'x' };
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  await settle();
+  assert.equal(page.sent.length, 0, 'the OCR is still running inside the budget');
+  await new Promise((r) => setTimeout(r, 120)); // the budget (40 ms) expires first
+  await settle();
+  assert.equal(page.sent.length, 1, 'exactly one event, reported at the deadline');
+  const event = page.sent[0];
+  assert.equal(event.action, 'warned', 'the site-level decision stands');
+  assert.equal(event.unscannedFiles, 1, 'the image the scan never finished is counted unscanned');
+  assert.equal(event.scannedBytes, 0);
+  assert.equal(event.totalIdentifiers, 0, 'nothing had been counted yet');
+  // The toast from the site-level warning is still on screen (8 s hide
+  // timer): the update completes it in place — final counts plus the
+  // escape hatch, now that the event exists to reference.
+  const link = page.created.filter((el) => el.tagName === 'A').at(-1);
+  assert.ok(link, 'the still-visible toast is completed with the escape hatch');
+  await new Promise((r) => setTimeout(r, 500)); // the OCR finally resolves
+  await settle();
+  assert.equal(page.sent.length, 1, 'the late scan result does not report again');
+  assert.equal(page.created.filter((el) => el.tagName === 'A').length, 1,
+    'no second toast or link for the late result');
+  link.handlers.click[0]({ preventDefault() {} });
+  await settle();
+  assert.equal(page.sent.at(-1).relatedEventId, event.eventId);
+});
+
+test('pagehide reports a pending upload with what the scan already knows', async () => {
+  const page = makePage(SR.defaultPolicy(), {
+    prelude: 'SR.ocrRecognizeImage = () => new Promise(() => {});', // the OCR never finishes
+  });
+  await settle();
+  const csv = 'name,id\nPriya,ABCDE1234F\n';
+  const files = [
+    { name: 'clients.csv', size: csv.length, type: 'text/csv',
+      slice: () => ({ arrayBuffer: async () => new TextEncoder().encode(csv).buffer }) },
+    fakeFile('shot.png', 4096),
+  ];
+  const input = { tagName: 'INPUT', type: 'file', files, value: 'x' };
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  await settle(); // the csv is scanned; the image's OCR hangs
+  assert.equal(page.sent.length, 0);
+  page.fire('pagehide', {});
+  await settle();
+  assert.equal(page.sent.length, 1, 'the upload was reported on pagehide');
+  const event = page.sent[0];
+  assert.equal(event.action, 'warned', 'the site-level decision stands');
+  assert.deepEqual({ ...event.classes }, { pan: 1 }, 'the file already scanned carries its counts');
+  assert.equal(event.scannedBytes, csv.length);
+  assert.equal(event.unscannedFiles, 1, 'the image the scan never reached is counted unscanned');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(page.sent.length, 1, 'no later report doubles the event');
+});
+
+test('a blocked upload is recorded even when the page closes mid-scan', async () => {
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), { uploadAction: 'block' }), {
+    prelude: 'SR.ocrRecognizeImage = () => new Promise(() => {});',
+  });
+  await settle();
+  const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('shot.png', 4096)], value: 'x' };
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  assert.equal(input.value, '', 'the selection is cleared synchronously');
+  assert.equal(page.sent.length, 0, 'the scan is still running');
+  page.fire('pagehide', {});
+  await settle();
+  const event = page.sent[0];
+  assert.ok(event, 'closing the page did not take the blocked upload with it');
+  assert.equal(event.action, 'blocked');
+  assert.equal(event.unscannedFiles, 1);
+});
+
+test('a fast upload hands its complete toast to the pending gate reply', async () => {
+  // The scan of a small text file finishes in microseconds — long before
+  // the one-per-tab gate round trip comes back. The decision toast must
+  // still carry the final counts and the escape hatch: the pending
+  // callback reads the settled toast, not the stale site-level one.
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+    uploadAction: 'warn',
+  }));
+  await settle();
+  const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('clients.csv', 12)], value: 'x' };
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  await settle();
+  const upload = page.sent.find((ev) => ev.type === 'upload');
+  assert.ok(upload, 'the scan was reported');
+  const link = page.created.filter((el) => el.tagName === 'A').at(-1);
+  assert.ok(link, 'the complete toast — counts and escape hatch — survived the race');
+  link.handlers.click[0]({ preventDefault() {} });
+  await settle();
+  assert.equal(page.sent.at(-1).relatedEventId, upload.eventId, 'the contest references this upload');
+});
+
+test('a warn already on screen keeps its contest link when the next upload warns', async () => {
+  // Two submissions seconds apart warn about the same tab. The second
+  // must not replace the first toast: the paste's escape hatch is the one
+  // on screen, and the upload's counts ride its event regardless.
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+    uploadAction: 'warn',
+  }));
+  await settle();
+  page.fire('paste', pasteEvent({ getData: () => 'PAN ABCDE1234F, call 9876543210' }));
+  await settle();
+  const paste = page.sent.find((ev) => ev.type === 'paste');
+  assert.ok(paste);
+  const link = page.created.filter((el) => el.tagName === 'A').at(-1);
+  assert.ok(link, 'the paste toast carries the escape hatch');
+  const linksBefore = page.created.filter((el) => el.tagName === 'A').length;
+  const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('clients.csv', 12)], value: 'x' };
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  await settle();
+  assert.equal(page.created.filter((el) => el.tagName === 'A').length, linksBefore,
+    'the follow-up warn added no toast of its own');
+  const uploads = page.sent.filter((ev) => ev.type === 'upload');
+  assert.equal(uploads.length, 1, 'the upload was still reported');
+  link.handlers.click[0]({ preventDefault() {} });
+  await settle();
+  assert.equal(page.sent.at(-1).relatedEventId, paste.eventId,
+    'the on-screen link still contests the paste it belongs to');
 });

@@ -35,6 +35,20 @@
   // characters; the encoded size is bounded by ~4x this.
   const MAX_PASTE_CHARS = 1024 * 1024;
 
+  // One overall scan budget per upload (2026-12-21 recheck, item 1). The
+  // scan reads files one at a time and an image's OCR can run for up to
+  // SR.OCR_TIMEOUT_MS each, so waiting for every file held the event (and
+  // the warning) hostage. Whatever the scan has counted by this deadline
+  // is reported; the files it never reached are counted as unscanned. A
+  // page that leaves earlier reports the same way at once (pagehide).
+  // Overridable so tests can exercise the deadline.
+  const UPLOAD_SCAN_BUDGET_MS = 10000;
+
+  // Uploads whose scan has not been reported yet. A `pagehide` settles
+  // each one with what is known, so closing the tab cannot take the event
+  // with it.
+  const pendingUploads = new Set();
+
   function applyPolicy(next) {
     policy = SR.mergePolicy(SR.defaultPolicy(), next);
   }
@@ -144,7 +158,16 @@
     toastHost.attachShadow({ mode: 'closed' }).appendChild(toastBox);
   }
 
-  function showToast(message, kind, ctx) {
+  // Toast bookkeeping for upload updates: the toast shown for a submission
+  // is identified by an opaque token, so the escape hatch can be attached
+  // to THAT toast once the event is reported (the link needs the stored
+  // event's id), without resurrecting a toast the hide timer already
+  // retired or speaking for another submission's toast.
+  let toastVisible = false;
+  let shownToastToken = null;
+
+  function showToast(message, kind, ctx, opts) {
+    const token = (opts && opts.token) || null;
     try {
       // A page removing the host node leaves our cached reference detached;
       // check connectivity and rebuild instead of mutating an invisible
@@ -155,10 +178,24 @@
         toastBox = null;
       }
       const now = Date.now();
-      // Throttle repeats, but a block must always be shown.
-      if (kind !== 'block' && toastHost && now - lastToastAt < 8000) return;
+      if (opts && opts.update) {
+        // An update completes the toast this frame already showed for the
+        // same submission. A frame whose toast was gated away (another
+        // frame warned for this tab) has nothing to update and stays
+        // silent; a toast the 8-second hide timer already retired is not
+        // brought back — that was the late-warning bug this update path
+        // exists to avoid. An escalation (warn → block) is new
+        // information and always shows.
+        if (!(opts && opts.force) &&
+            (!toastVisible || token == null || shownToastToken !== token)) return false;
+      } else if (kind !== 'block' && toastHost && now - lastToastAt < 8000) {
+        // Throttle repeats, but a block must always be shown.
+        return false;
+      }
       if (!toastHost) createToastHost();
       lastToastAt = now;
+      shownToastToken = token;
+      toastVisible = true;
       const msg = document.createElement('div');
       msg.textContent = message;
       toastBox.replaceChildren(msg);
@@ -184,30 +221,57 @@
         toastBox.appendChild(link);
       }
       if (toastTimer) clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { toastBox.style.display = 'none'; }, 8000);
-    } catch (e) { /* page protections: never break the page */ }
+      toastTimer = setTimeout(() => { toastBox.style.display = 'none'; toastVisible = false; }, 8000);
+      return true;
+    } catch (e) { return false; /* page protections: never break the page */ }
   }
 
   // The script runs in all frames: mirrored editors and embedded chats can
   // let two frames observe one submission and toast twice. Warn toasts ask
   // the worker to gate one-per-tab; blocks always show. If the worker is
   // unreachable the toast still shows — warning the user beats silence.
-  function toast(message, kind, ctx) {
-    if (kind === 'block') {
-      showToast(message, kind, ctx);
+  // Updates skip the gate: they enrich a toast this frame already showed
+  // for the same submission, and showToast's token check decides whether
+  // this frame is the one that showed it.
+  //
+  // An upload's decision toast passes two more hooks. `opts.live`, read
+  // just before delivery, lets a scan that FINISHED while the gate round
+  // trip was in flight hand the complete toast (final counts, contest
+  // link) to the pending callback — the decision must never wait for the
+  // scan, and the scan must not outrun the gate into a linkless toast.
+  // `opts.onShown(shown)` reports whether a toast actually went on
+  // screen, so the caller knows whether to update it later or to hand off
+  // again; a toast the throttle or the gate suppressed reports false, and
+  // nothing is resurrected for it.
+  function toast(message, kind, ctx, opts) {
+    if (kind === 'block' || (opts && opts.update)) {
+      const shown = showToast(message, kind, ctx, opts);
+      if (opts && opts.onShown) opts.onShown(shown);
       return;
     }
+    const deliver = () => {
+      if (opts && opts.live) {
+        const latest = opts.live();
+        if (latest) { message = latest.message; kind = latest.kind; ctx = latest.ctx; }
+      }
+      const shown = showToast(message, kind, ctx, opts);
+      if (opts && opts.onShown) opts.onShown(shown);
+    };
     try {
       chrome.runtime.sendMessage({ type: 'sam:toast-gate' }, (resp) => {
         if (chrome.runtime.lastError) {
-          showToast(message, kind, ctx);
+          deliver(); // unreachable worker: warning the user beats silence
           return;
         }
-        if (resp && resp.gated) return;
-        showToast(message, kind, ctx);
+        if (resp && resp.gated) {
+          if (opts && opts.onShown) opts.onShown(false); // another frame warned
+          return;
+        }
+        deliver();
       });
     } catch (e) {
-      showToast(message, kind, ctx);
+      const shown = showToast(message, kind, ctx, opts);
+      if (opts && opts.onShown) opts.onShown(shown);
     }
   }
 
@@ -390,43 +454,118 @@
     if (input && decided === 'block') {
       try { input.value = ''; } catch (err) { /* detached input */ }
     }
-    const finish = (action, classes, total, extra) => {
-      const event = report(type, outcome(action), classes, bytes, extra);
+
+    // The site-level decision goes out BEFORE any content is read (2026-12-21
+    // recheck, item 1): the scan reads files one at a time, an image's OCR
+    // can run for up to SR.OCR_TIMEOUT_MS each, and waiting for it left a
+    // blocked upload unacknowledged while a warn could appear long after
+    // the site already had the file. The decision toast is still one warn
+    // among others in the tab — it goes through the worker's one-per-tab
+    // gate and the 8-second throttle, because a warn already on screen from
+    // moments ago IS the timely warning, and replacing it would take its
+    // contest link away. What may not happen is the old delay: the pending
+    // state below shows the decision as soon as the gate answers, and if
+    // the scan finished first (a text CSV takes milliseconds) the complete
+    // toast — final counts and the escape hatch — is handed to that same
+    // callback instead of being lost to the race.
+    const token = {};
+    let toastShown = false;
+    let finalToast = null; // { message, kind, ctx } once settle has run
+    if (decided === 'block' || decided === 'warn') {
+      toast(
+        forcedBlock ? startingMessage(0, []) : messageFor(decided, 0, []),
+        decided,
+        null,
+        { token, live: () => finalToast, onShown: (shown) => { if (shown) toastShown = true; } }
+      );
+    }
+
+    // One overall scan budget per upload: whatever the scan has counted by
+    // the deadline is reported and the files it never reached are counted
+    // unscanned; a page that leaves earlier settles the same way at once
+    // (pagehide). `mode` — 'scan' resolves normally (escalation still
+    // possible); 'budget' and 'pagehide' report the decided action with
+    // what is known and never re-toast.
+    let reported = false;
+    let timer = null;
+    let snapshot = null;
+    function settle(mode) {
+      if (reported) return;
+      reported = true;
+      pendingUploads.delete(entry);
+      if (timer) { clearTimeout(timer); timer = null; }
+      // What the scan has counted so far. null when nothing ran: scanning
+      // is off, or the scan promise rejected wholesale.
+      const snap = snapshot;
+      const classes = (snap && snap.classes) || {};
+      const names = Object.keys(classes);
+      const total = (snap && snap.total) || 0;
+      let action = decided;
+      if (mode === 'scan' && total && input && !forcedBlock) {
+        // Per-class escalation is only judged while the scan is the thing
+        // being waited on. Past the budget — or once the page began
+        // leaving — the event is decided with what was known, and a site
+        // that uploads on selection had the file long since.
+        action = SR.uploadScanDecision(policy, host, names);
+        if (action === 'block') {
+          try { input.value = ''; } catch (err) { /* detached input */ }
+        }
+      }
+      const event = report(type, outcome(action), classes, bytes, snap
+        ? {
+            scannedBytes: snap.scannedBytes || 0,
+            // Files the scan never reached (still pending at the deadline,
+            // or the page left) count as unscanned: leaving early shrinks
+            // coverage visibly, never silently.
+            unscannedFiles: (snap.unscannedFiles || 0) + (snap.pendingFiles || 0),
+            strongIdentifiers: snap.strongTotal || 0,
+            strongClasses: snap.strongCounts || {},
+          }
+        : {});
       if (action !== 'allow' && action !== 'audit') {
-        const names = Object.keys(classes || {});
-        toast(forcedBlock ? startingMessage(total, names) : messageFor(action, total, names), action, {
+        const message = forcedBlock ? startingMessage(total, names) : messageFor(action, total, names);
+        const ctx = {
           action: outcome(action),
-          classes: classes || {},
+          classes,
           bytes,
           eventId: event && event.eventId,
           contestable: !forcedBlock,
-        });
+        };
+        if (toastShown) {
+          // An update completes the toast shown for this submission: it
+          // carries the final counts and the escape hatch. An escalation
+          // to block is new information and always shows; a same-action
+          // refresh only touches a toast still on screen.
+          toast(message, action, ctx, { token, update: true, force: action !== decided });
+        } else {
+          // The decision toast never went on screen: either the gate round
+          // trip is still in flight (the callback will read `finalToast`
+          // and show the complete toast), or it was gated/throttled away —
+          // a warn for this tab is already visible or just was, and the
+          // event still carries the counts. Nothing is resurrected.
+          finalToast = { message, kind: action, ctx };
+        }
       }
       return event;
-    };
+    }
+    const entry = { settle };
+
     if (!policy.uploadScan || typeof SR.scanFiles !== 'function') {
       // Scanning disabled or deferred: size-only report and toast.
-      finish(decided, {}, 0, {});
+      settle('scan');
       return;
     }
-    SR.scanFiles(files).then(
+    pendingUploads.add(entry);
+    const budgetMs = Math.max(1, Number(SR.UPLOAD_SCAN_BUDGET_MS) || UPLOAD_SCAN_BUDGET_MS);
+    try {
+      timer = setTimeout(() => { timer = null; settle('budget'); }, budgetMs);
+    } catch (e) { /* timers unavailable: pagehide still settles the entry */ }
+    SR.scanFiles(files, { onProgress: (snap) => { snapshot = snap; } }).then(
       (scan) => {
-        const names = Object.keys(scan.classes || {});
-        let action = decided;
-        if (scan.total && input) {
-          action = forcedBlock ? 'block' : SR.uploadScanDecision(policy, host, names);
-          if (action === 'block') {
-            try { input.value = ''; } catch (err) { /* detached input */ }
-          }
-        }
-        finish(action, scan.classes || {}, scan.total || 0, {
-          scannedBytes: scan.scannedBytes,
-          unscannedFiles: scan.unscannedFiles || 0,
-          strongIdentifiers: scan.strongTotal || 0,
-          strongClasses: scan.strongCounts || {},
-        });
+        snapshot = scan; // the final aggregate: nothing is pending any more
+        settle('scan');
       },
-      () => finish(decided, {}, 0, {}) // scan failed: size-only report
+      () => settle('scan') // scan failed: size-only report
     );
   }
 
@@ -640,6 +779,17 @@
   window.addEventListener('paste', onPaste, true);
   window.addEventListener('drop', onDrop, true);
   window.addEventListener('change', onFileInputChange, true);
+  // A page that leaves while an upload's scan is still running still
+  // reports that upload (2026-12-21 recheck, item 1): the site-level
+  // decision and whatever the scan has counted so far, with the files it
+  // never reached counted unscanned. Text submissions are judged
+  // synchronously and were never at risk. capture phase, so the report is
+  // not lost to a page stopping its own propagation.
+  window.addEventListener('pagehide', () => {
+    for (const entry of Array.from(pendingUploads)) {
+      try { entry.settle('pagehide'); } catch (e) { /* never break unload */ }
+    }
+  }, true);
   // Discovery only (no reporting/prevention), so no isTrusted gate: hooking
   // a root a synthetic click crossed is harmless and keeps closed-root
   // discovery working wherever the user actually clicks.

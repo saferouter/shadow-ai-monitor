@@ -894,9 +894,21 @@
   // under-coverage is visible. `skipped` records the decisions behind a
   // count (encrypted entries never inflated; images whose OCR failed)
   // so a "why" survives next to the count.
+  //
+  // `opts.onProgress` receives a snapshot of that same aggregate after the
+  // loop starts and again each time an attemptable file's outcome is
+  // decided (scanned, unscanned, or skipped by a cap), so a caller that
+  // cannot wait for the whole scan — the upload's overall time budget, a
+  // page that is closing — can report what is known so far. Each snapshot
+  // is a copy and adds `pendingFiles`: attemptable files whose turn has
+  // not come yet. A caller that stops waiting must count those as
+  // unscanned in its report, so leaving early shrinks nothing silently.
+  // Files that are never scanned by design (archives; images with no OCR
+  // client) are not attemptable and never appear as pending.
   SR.scanFiles = async function (files, opts) {
     const limitBytes = Math.max(1, Number(opts && opts.limitBytes) || SR.SCAN_LIMIT);
     const maxFiles = Math.max(1, Number(opts && opts.maxFiles) || SR.MAX_SCAN_FILES);
+    const onProgress = opts && typeof opts.onProgress === 'function' ? opts.onProgress : null;
     const list = Array.from(files || []);
     const aggregate = {
       classes: {},
@@ -909,10 +921,32 @@
       skipped: {},
       kinds: {},
     };
+    for (const file of list) aggregate.bytes += file.size || 0;
     let budget = limitBytes;
     let scanned = 0;
+    // Attemptable files, counted up front: kindOf reads name/type only —
+    // no I/O — so this pre-pass is free and lets the first snapshot state
+    // how many files are still outstanding.
+    let attemptable = 0;
     for (const file of list) {
-      aggregate.bytes += file.size || 0;
+      const kind = kindOf(file);
+      if (kind !== null && !(kind === 'image' && !ocrAvailable())) attemptable += 1;
+    }
+    let resolved = 0; // attemptable files whose outcome is decided
+    const snapshot = () => ({
+      classes: Object.assign({}, aggregate.classes),
+      total: aggregate.total,
+      strongCounts: Object.assign({}, aggregate.strongCounts),
+      strongTotal: aggregate.strongTotal,
+      bytes: aggregate.bytes,
+      scannedBytes: aggregate.scannedBytes,
+      unscannedFiles: aggregate.unscannedFiles,
+      skipped: Object.assign({}, aggregate.skipped),
+      kinds: Object.assign({}, aggregate.kinds),
+      pendingFiles: attemptable - resolved,
+    });
+    if (onProgress) onProgress(snapshot());
+    for (const file of list) {
       const kind = kindOf(file); // name/type only — no I/O
       if (kind === null || (kind === 'image' && !ocrAvailable())) {
         // Archives, legacy binary office formats, unknown — and images
@@ -931,6 +965,8 @@
         // not skip them; the file cap applies to every kind. kinds stays
         // bounded by maxFiles.
         aggregate.unscannedFiles += 1;
+        resolved += 1;
+        if (onProgress) onProgress(snapshot());
         continue;
       }
       scanned++;
@@ -952,6 +988,8 @@
         aggregate.strongCounts[klass] = (aggregate.strongCounts[klass] || 0) + count;
       }
       aggregate.strongTotal += one.strongTotal || 0;
+      resolved += 1;
+      if (onProgress) onProgress(snapshot());
     }
     return aggregate;
   };

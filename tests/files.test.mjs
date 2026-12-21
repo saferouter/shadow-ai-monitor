@@ -748,3 +748,50 @@ test('SVG stays size-only even with an OCR client', async () => {
   assert.equal(scan.unscannedFiles, 0);
   assert.equal(scan.kinds['vector.svg'], 'unscanned');
 });
+
+// ---- progress snapshots (2026-12-21 recheck item 1) ----------------------
+//
+// A caller that cannot wait for the whole scan — the upload's overall time
+// budget, a page that is closing — reports from the latest snapshot and
+// must count the files the scan never reached as unscanned. These tests pin
+// the snapshot cadence and the pendingFiles arithmetic.
+
+test('progress snapshots expose pending files as the scan runs', async () => {
+  const snapshots = [];
+  const imgs = [pngFile('a.png', 16), pngFile('b.png', 16), pngFile('c.png', 16)];
+  const scan = await withOcr(
+    () => new Promise((resolve) => setTimeout(() => resolve({ text: '' }), 5)),
+    () => SR.scanFiles(imgs, { onProgress: (s) => snapshots.push(s) })
+  );
+  assert.equal(scan.unscannedFiles, 0);
+  assert.deepEqual(
+    snapshots.map((s) => s.pendingFiles),
+    [3, 2, 1, 0],
+    'one snapshot before the loop, one per resolved file'
+  );
+  assert.equal(snapshots[0].bytes, imgs.reduce((n, f) => n + f.size, 0), 'bytes are known from the start');
+  // Snapshots are copies: an earlier one is not mutated by later files.
+  assert.deepEqual(snapshots[0].classes, {});
+  const final = await withOcr(async () => ({ text: 'PAN ABCDE1234F' }), () => SR.scanFiles(imgs));
+  assert.equal(final.classes.pan, 3, 'the aggregate itself is unchanged by the progress feature');
+});
+
+test('cap-skipped files resolve as pending, too', async () => {
+  const snapshots = [];
+  const imgs = [pngFile('a.png', 16), pngFile('b.png', 16), pngFile('c.png', 16)];
+  const scan = await withOcr(
+    async () => ({ text: '' }),
+    () => SR.scanFiles(imgs, { maxFiles: 1, onProgress: (s) => snapshots.push(s) })
+  );
+  assert.equal(scan.unscannedFiles, 2);
+  assert.deepEqual(snapshots.map((s) => s.pendingFiles), [3, 2, 1, 0], 'cap-skips are resolutions');
+  assert.equal(snapshots[2].unscannedFiles, 1, 'the first cap-skip is visible in its snapshot');
+});
+
+test('images with no OCR client are never pending (the fallback is preserved)', async () => {
+  // No SR.ocrRecognizeImage: images are unscanned by design, not an
+  // unscanned count — a caller stopping early must not bill them as pending.
+  const snapshots = [];
+  await SR.scanFiles([pngFile('a.png', 16)], { onProgress: (s) => snapshots.push(s) });
+  assert.deepEqual(snapshots.map((s) => s.pendingFiles), [0]);
+});
