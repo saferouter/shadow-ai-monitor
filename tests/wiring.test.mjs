@@ -48,6 +48,8 @@ test('the OCR host is declared and the engine is packaged', () => {
     'vendor/ocr/lang/eng.traineddata.gz',
     'vendor/ocr/pdf/pdf.min.mjs',
     'vendor/ocr/pdf/pdf.worker.min.mjs',
+    'vendor/ocr/pdf/wasm/jbig2.wasm',
+    'vendor/ocr/pdf/wasm/openjpeg.wasm',
   ]) {
     assert.ok(exists(p), `${p} missing from the package`);
   }

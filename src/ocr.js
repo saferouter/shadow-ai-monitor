@@ -412,17 +412,92 @@
     return btoa(bin);
   }
 
+  // Streamed PDF pages: the offscreen host sends one message per finished
+  // page (type sam:ocr-pdf-page, carrying the job id) through the service
+  // worker, and the consumer registered here counts it. The listener is
+  // module-level and dispatches by job id — other frames (all_frames runs
+  // this script everywhere) have no consumer for the job and ignore it.
+  let pdfJobSeq = 0;
+  const pdfPageConsumers = new Map();
+  try {
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (!msg || msg.type !== 'sam:ocr-pdf-page') return false;
+      const consumer = pdfPageConsumers.get(msg.job);
+      if (consumer) {
+        try { consumer(msg); } catch (e) { /* one consumer's error never breaks the rest */ }
+      }
+      return false;
+    });
+  } catch (e) { /* no messaging here: pages stay with the host, the reply still settles */ }
+
   // A scanned (image-only) PDF crosses to the offscreen host ONCE and is
-  // read there page by page under the host's page policy (src/ocr-host.js):
-  // the content script has neither the renderer nor the engine. Resolves
-  // { ok, text, pagesScanned, totalPages }; a rejection — or a failed
-  // reply — is a counted, visible unscanned file, never a silent "clean"
-  // verdict.
-  SR.ocrRecognizeScannedPdf = function (file) {
+  // read there page by page under the host's stopping rule
+  // (src/ocr-host.js): the content script has neither the renderer nor
+  // the engine. Pages stream to opts.onPage(text, page, totalPages) as
+  // they are read, so the caller counts what exists even if the job never
+  // finishes — the reply, { ok, pagesScanned, totalPages }, only settles
+  // coverage bookkeeping. The timeout is a LIVENESS bound, reset by every
+  // page that arrives: a job still producing pages keeps running past it,
+  // and a rejection carries .pagesRead/.totalPages for whatever streamed
+  // in before the failure. A rejection — or a failed reply — is a counted,
+  // visible unscanned file, never a silent "clean" verdict.
+  SR.ocrRecognizeScannedPdf = function (file, opts) {
+    const onPage = opts && typeof opts.onPage === 'function' ? opts.onPage : null;
     return enqueue(async () => {
       const buf = await file.arrayBuffer();
       const pdf = bytesToBase64(new Uint8Array(buf));
-      return checkReply(await sendMessage({ type: 'sam:ocr-pdf', pdf }, SR.OCR_TIMEOUT_MS));
+      const job = 'pdf' + (++pdfJobSeq) + '-' + Date.now().toString(36);
+      const state = { done: false, timer: null, pagesRead: 0, totalPages: null, resolve: null, reject: null };
+      const timeoutErr = () => {
+        const err = new Error('ocr: timed out');
+        err.pagesRead = state.pagesRead;
+        err.totalPages = state.totalPages;
+        return err;
+      };
+      const arm = () => {
+        if (state.timer) clearTimeout(state.timer);
+        state.timer = setTimeout(() => {
+          state.timer = null;
+          finish(state.reject, timeoutErr());
+        }, SR.OCR_TIMEOUT_MS);
+      };
+      const finish = (fn, value) => {
+        if (state.done) return;
+        state.done = true;
+        if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+        pdfPageConsumers.delete(job);
+        if (fn) fn(value);
+      };
+      if (onPage) {
+        pdfPageConsumers.set(job, (m) => {
+          const page = Number(m && m.page) || 0;
+          if (page > state.pagesRead) state.pagesRead = page;
+          const total = Number(m && m.totalPages) || 0;
+          if (total > 0) state.totalPages = total;
+          arm(); // a page that arrived is proof of life
+          try { onPage(typeof m.text === 'string' ? m.text : '', page, total); } catch (e) { /* the caller's own bookkeeping */ }
+        });
+      }
+      arm();
+      await new Promise((resolve, reject) => {
+        state.resolve = resolve;
+        state.reject = reject;
+        try {
+          chrome.runtime.sendMessage({ type: 'sam:ocr-pdf', pdf, job }, (res) => {
+            if (chrome.runtime.lastError) {
+              finish(state.reject, new Error('ocr: ' + chrome.runtime.lastError.message));
+              return;
+            }
+            try {
+              finish(state.resolve, checkReply(res));
+            } catch (e) {
+              finish(state.reject, e);
+            }
+          });
+        } catch (e) {
+          finish(state.reject, new Error('ocr: ' + ((e && e.message) || e)));
+        }
+      });
     });
   };
 })();

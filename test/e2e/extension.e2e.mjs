@@ -220,6 +220,10 @@ const OCR_ASSETS = [
 const ocrPackaged = OCR_ASSETS.every((f) => fs.existsSync(path.join(EXT_ROOT, 'vendor/ocr', f)));
 const PDF_ASSETS = ['pdf/pdf.min.mjs', 'pdf/pdf.worker.min.mjs'];
 const pdfPackaged = PDF_ASSETS.every((f) => fs.existsSync(path.join(EXT_ROOT, 'vendor/ocr', f)));
+// The wasm image decoders (CCITT fax, JBIG2, JPEG-2000) are separate
+// vendored files; the host points getDocument at their directory.
+const WASM_ASSETS = ['pdf/wasm/jbig2.wasm', 'pdf/wasm/openjpeg.wasm'];
+const wasmPackaged = WASM_ASSETS.every((f) => fs.existsSync(path.join(EXT_ROOT, 'vendor/ocr', f)));
 
 test('a submitted image is OCR-scanned in the real browser', {
   skip: ocrPackaged ? false : 'vendored OCR engine not packaged',
@@ -313,6 +317,39 @@ test('a submitted scanned PDF is rendered and read page by page', {
   assert.ok(event.scannedBytes > 0, 'the read page counts as scanned bytes');
   assert.equal(event.unscannedFiles, 0, 'a one-page document is read whole');
 });
+
+// The two bilevel codecs office scanners actually emit. Both decoders live
+// in the vendored jbig2.wasm (CCITT fax routes through it too in pdf.js
+// v6) and fail BLANK without the wasm files — a failure mode that reads as
+// a clean scan, so each codec gets its own end-to-end proof. The fixtures
+// are committed binaries (test/fixtures/README.md): trusted libtiff G4
+// bytes, wrapped for CCITT by pdf.js's dictionary and for JBIG2 in a
+// hand-built segment stream.
+for (const [name, fixture] of [
+  ['CCITT-fax', 'scan-ccitt.pdf'],
+  ['JBIG2', 'scan-jbig2.pdf'],
+]) {
+  test(`a submitted ${name} scanned PDF is decoded through the vendored wasm and read`, {
+    skip: ocrPackaged && pdfPackaged && wasmPackaged ? false : 'vendored OCR engine, pdf.js renderer or wasm decoders not packaged',
+  }, async (t) => {
+    const { stub, worker, page } = await start(t, {});
+    await setInputFilesTrusted(page, '#attachment', {
+      name: 'scan.pdf',
+      mimeType: 'application/pdf',
+      buffer: fs.readFileSync(path.join(EXT_ROOT, 'test/fixtures', fixture)),
+    });
+
+    await new Promise((r) => setTimeout(r, 250));
+    await flush(worker);
+    const event = await pollFor(
+      () => allEvents(stub).find((e) => e.type === 'upload' && e.classes && e.classes.pan >= 1),
+      { tries: 300, ms: 100 }
+    );
+    assert.ok(event, `the ${name} image was wasm-decoded and OCR-read`);
+    assert.equal(event.action, 'warned');
+    assert.equal(event.unscannedFiles, 0, 'a one-page document is read whole');
+  });
+}
 
 test('a camera-sized image is downscaled at decode time and still scanned', {
   skip: ocrPackaged ? false : 'vendored OCR engine not packaged',

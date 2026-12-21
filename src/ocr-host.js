@@ -35,14 +35,13 @@
   // Scanned (image-only) PDFs are read here, where the renderer lives.
   // Pages are judged by identifier counts — the same recognizer the
   // content script uses, loaded with pii-classes.js into this document —
-  // under the policy the 2026-12-21 review discussion chose: page 1
-  // decides whether a page 2 exists to read; two consecutive pages with
-  // identifiers commit, reading the whole document when it is short and
-  // stopping at three pages when it is longer; a page that finds nothing
-  // stops the job there. A one-page scanned ID — the common case — is
-  // always read whole.
-  const PDF_COMMIT_MAX_PAGES = 5;  // at or below this, a committed scan reads every page
-  const PDF_PARTIAL_MAX_PAGES = 3; // above it, a committed scan stops here
+  // under the stopping rule (2026-12-22): pages are read in order and the
+  // job stops at the first two consecutive pages that hold no
+  // identifiers — a clean cover page never ends the scan — and never past
+  // five pages of one document, whatever those pages hold. A one-page
+  // scanned ID — the common case — is always read whole.
+  const PDF_MAX_PAGES = 5;   // hard ceiling: pages one job may read
+  const PDF_CLEAN_STOP = 2;  // stop after this many consecutive identifier-free pages
   // Rendered pages carry the same pixel guard images get in the content
   // script (SR.OCR_MAX_PIXELS there; the offscreen document has its own
   // copy, since ocr.js is a content script): the render scale never
@@ -168,6 +167,24 @@
     return bytes;
   }
 
+  // Pages stream to the client as they are read: each page's text is
+  // counted by the content script the moment it arrives, so a job that
+  // dies mid-document — the client's liveness timeout, the engine
+  // deadline — keeps the identifiers of every page actually read instead
+  // of losing them with the reply. Best effort: a missing relay must
+  // never fail a job (the final reply still carries the coverage counts).
+  function emitPage(msg, page, totalPages, text) {
+    try {
+      chrome.runtime.sendMessage({
+        type: 'sam:ocr-pdf-page',
+        job: msg && msg.job,
+        page,
+        totalPages,
+        text,
+      });
+    } catch (e) { /* no relay path: page text stays with the host */ }
+  }
+
   // One pdf.js step. A failure of the RENDERER — a corrupt file, an
   // encrypted one, a page that will not draw — is the file's failure, not
   // the engine's: it is marked and answered as a failed job while the
@@ -206,7 +223,19 @@
         throw err;
       }
       const doc = await pdfStep(
-        pdfjs.getDocument({ data: bytes, isEvalSupported: false, disableFontFace: true }).promise,
+        pdfjs.getDocument({
+          data: bytes,
+          isEvalSupported: false,
+          disableFontFace: true,
+          // The wasm image decoders — CCITT fax, JBIG2 and JPEG-2000, the
+          // codecs office scanners actually emit — are fetched from the
+          // package (see vendor/ocr/VENDOR.md); without this URL those
+          // pages render blank and a scanned ID would be reported as fully
+          // scanned and clean. pdf.js requires the trailing slash, and
+          // chrome.runtime.getURL gives the offscreen document an absolute
+          // extension URL it can fetch itself.
+          wasmUrl: chrome.runtime.getURL('vendor/ocr/pdf/wasm/'),
+        }).promise,
         deadline,
         'open'
       );
@@ -253,30 +282,24 @@
             return !!(SR && typeof SR.countMatches === 'function' && SR.countMatches(t).total > 0);
           } catch (e) { return false; }
         };
-        let text = await ocrPage(1);
-        let pagesScanned = 1;
-        if (hits(text) && total > 1) {
-          const second = await ocrPage(2);
-          text += '\n' + second;
-          pagesScanned = 2;
-          if (hits(second)) {
-            // Committed: the document showed identifiers on two consecutive
-            // pages. A short one is read whole; a long one stops at three
-            // pages — more would routinely blow the upload's overall scan
-            // budget anyway, and the unread remainder is reported, not
-            // silently covered.
-            if (total <= PDF_COMMIT_MAX_PAGES) {
-              for (let n = 3; n <= total; n++) {
-                text += '\n' + (await ocrPage(n));
-                pagesScanned = n;
-              }
-            } else if (total > PDF_PARTIAL_MAX_PAGES) {
-              text += '\n' + (await ocrPage(PDF_PARTIAL_MAX_PAGES));
-              pagesScanned = PDF_PARTIAL_MAX_PAGES;
-            }
-          }
+        // The stopping rule: read pages in order, stop at the first two
+        // consecutive pages with no identifiers, never past PDF_MAX_PAGES.
+        // Each page's text is streamed to the client the moment it is read
+        // — the final reply carries only coverage counts, so a job cut
+        // short by the deadline (or a client that gave up) leaves exactly
+        // the pages it actually read in the client's hands: nothing read
+        // is lost to a timeout.
+        let pagesScanned = 0;
+        let cleanRun = 0;
+        const maxPages = Math.min(total, PDF_MAX_PAGES);
+        for (let n = 1; n <= maxPages; n++) {
+          const page = await ocrPage(n);
+          pagesScanned = n;
+          emitPage(msg, n, total, page);
+          cleanRun = hits(page) ? 0 : cleanRun + 1;
+          if (cleanRun >= PDF_CLEAN_STOP) break;
         }
-        return { ok: true, text, pagesScanned, totalPages: total, ms: Date.now() - started };
+        return { ok: true, pagesScanned, totalPages: total, ms: Date.now() - started };
       } finally {
         try { doc.destroy(); } catch (e) { /* already gone */ }
       }

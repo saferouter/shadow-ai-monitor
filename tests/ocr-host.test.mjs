@@ -52,7 +52,7 @@ function makeEngine(autoText) {
 // same way the host reads it (globalThis inside its own document); the
 // 30 s default would turn every pinned failure into a minute-long wait.
 function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
-  const state = { engines: [], listeners: [] };
+  const state = { engines: [], listeners: [], messages: [] };
   const sandbox = {
     console,
     setTimeout,
@@ -66,6 +66,9 @@ function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
         onMessage: {
           addListener: (fn) => state.listeners.push(fn),
         },
+        // Streamed PDF pages cross on this channel; tests assert on what
+        // the host emitted.
+        sendMessage: (m) => { state.messages.push(m); },
       },
     },
     Tesseract: {
@@ -96,27 +99,31 @@ function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
       pages: [],
       rendered: 0,
       destroyed: false,
-      getDocument: () => ({
-        promise: pdf.openError
-          ? Promise.reject(new Error(pdf.openError))
-          : Promise.resolve({
-              numPages: pdf.numPages,
-              destroy: () => { state.pdf.destroyed = true; },
-              getPage: (n) => {
-                state.pdf.pages.push(n);
-                if (pdf.pageError) return Promise.reject(new Error(pdf.pageError));
-                return Promise.resolve({
-                  getViewport: ({ scale }) => ({ width: 612 * scale, height: 792 * scale }),
-                  render: () => {
-                    state.pdf.rendered += 1;
-                    if (pdf.renderHang) return { promise: new Promise(() => {}) };
-                    if (pdf.renderError) return { promise: Promise.reject(new Error(pdf.renderError)) };
-                    return { promise: Promise.resolve() };
-                  },
-                });
-              },
-            }),
-      }),
+      docArgs: null,
+      getDocument: (args) => {
+        state.pdf.docArgs = args;
+        return {
+          promise: pdf.openError
+            ? Promise.reject(new Error(pdf.openError))
+            : Promise.resolve({
+                numPages: pdf.numPages,
+                destroy: () => { state.pdf.destroyed = true; },
+                getPage: (n) => {
+                  state.pdf.pages.push(n);
+                  if (pdf.pageError) return Promise.reject(new Error(pdf.pageError));
+                  return Promise.resolve({
+                    getViewport: ({ scale }) => ({ width: 612 * scale, height: 792 * scale }),
+                    render: () => {
+                      state.pdf.rendered += 1;
+                      if (pdf.renderHang) return { promise: new Promise(() => {}) };
+                      if (pdf.renderError) return { promise: Promise.reject(new Error(pdf.renderError)) };
+                      return { promise: Promise.resolve() };
+                    },
+                  });
+                },
+              }),
+        };
+      },
     };
     sandbox.pdfjsLib = state.pdf;
   }
@@ -246,65 +253,81 @@ test('a queued job\'s deadline starts when its job starts, not when it was sent'
 // --- scanned (image-only) PDFs -------------------------------------------
 //
 // The file crosses once (base64), the renderer runs HERE, and pages are
-// read under the review's policy: page 1 decides whether a page 2 exists;
-// two consecutive hitting pages commit — whole document at ≤ 5 pages,
-// stop at three above — and a page that finds nothing stops the job.
+// read under the stopping rule (2026-12-22): pages in order, stop at the
+// first two consecutive pages with no identifiers, never past five pages
+// of one document. Each page's text streams to the client as it is read,
+// so a job cut short keeps what it read.
 
 const PDF_B64 = Buffer.from('%PDF-1.4 fake bytes').toString('base64');
 const PAN = 'PAN ABCDE1234F';
 const CLEAN = 'no identifiers on this page';
+const pages = (state) => state.messages.filter((m) => m.type === 'sam:ocr-pdf-page');
 
 test('a one-page scanned ID is read whole and the document is released', async () => {
   const { state, send } = makeHost({ pdf: { numPages: 1 }, autoText: (i) => (i === 0 ? PAN : '') });
-  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'j1' });
   assert.equal(resp.ok, true);
   assert.equal(resp.pagesScanned, 1);
   assert.equal(resp.totalPages, 1);
-  assert.match(resp.text, /ABCDE1234F/);
   assert.deepEqual(state.pdf.pages, [1], 'only page 1 was requested');
   assert.equal(state.pdf.rendered, 1);
   assert.equal(state.pdf.destroyed, true, 'the parsed document does not outlive the job');
   assert.equal(state.engines[0].terminated, false);
+  // The page's text streamed to the client the moment it was read. (The
+  // message crosses the vm realm, so copy it into plain objects first.)
+  assert.deepEqual(pages(state).map((m) => ({ ...m })), [
+    { type: 'sam:ocr-pdf-page', job: 'j1', page: 1, totalPages: 1, text: PAN },
+  ]);
+  // The wasm image decoders (CCITT/JBIG2/JPEG-2000) must be wired to the
+  // packaged files — without them a scanned page renders BLANK, which
+  // reads as a clean document rather than a failed one.
+  assert.equal(state.pdf.docArgs.wasmUrl, 'chrome-extension://test-extension/vendor/ocr/pdf/wasm/');
 });
 
-test('a long document whose first page is clean is not read past it', async () => {
+test('two consecutive clean pages stop a long document at two', async () => {
   const { state, send } = makeHost({ pdf: { numPages: 8 }, autoText: () => CLEAN });
   const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
   assert.equal(resp.ok, true);
-  assert.equal(resp.pagesScanned, 1);
+  assert.equal(resp.pagesScanned, 2, 'a clean first page alone never ends the scan');
   assert.equal(resp.totalPages, 8, 'the client learns the document was only partly read');
-  assert.deepEqual(state.pdf.pages, [1]);
+  assert.deepEqual(state.pdf.pages, [1, 2]);
+  assert.deepEqual(pages(state).map((m) => m.page), [1, 2]);
 });
 
-test('identifiers on page 1 buy exactly one more page', async () => {
+test('identifiers on page 1 hold the scan until two clean pages in a row', async () => {
   const { state, send } = makeHost({
     pdf: { numPages: 8 },
     autoText: (i) => (i === 0 ? PAN : CLEAN),
   });
   const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
   assert.equal(resp.ok, true);
-  assert.equal(resp.pagesScanned, 2, 'page 2 was read and found nothing');
-  assert.deepEqual(state.pdf.pages, [1, 2]);
+  assert.equal(resp.pagesScanned, 3, 'pages 2 and 3 were read clean before the job stopped');
+  assert.deepEqual(state.pdf.pages, [1, 2, 3]);
 });
 
-test('two hitting pages commit a short document wholly', async () => {
-  const { state, send } = makeHost({ pdf: { numPages: 4 }, autoText: () => PAN });
+test('a clean cover page does not hide the identifiers on page 2', async () => {
+  const { state, send } = makeHost({
+    pdf: { numPages: 8 },
+    autoText: (i) => (i === 1 ? PAN : CLEAN),
+  });
   const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
   assert.equal(resp.ok, true);
-  assert.equal(resp.pagesScanned, 4);
+  assert.equal(resp.pagesScanned, 4, 'page 2 held identifiers, so the job read on to page 4');
   assert.deepEqual(state.pdf.pages, [1, 2, 3, 4]);
+  assert.match(pages(state)[1].text, /ABCDE1234F/, 'the page-2 identifiers streamed to the client');
 });
 
-test('the commit boundary: five pages read whole, six stop at three', async () => {
+test('identifiers on every page stop only at the five-page cap', async () => {
   const atFive = makeHost({ pdf: { numPages: 5 }, autoText: () => PAN });
   const five = await atFive.send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
-  assert.equal(five.pagesScanned, 5, 'at the boundary the whole document is read');
+  assert.equal(five.pagesScanned, 5, 'a five-page document with identifiers throughout reads whole');
   assert.deepEqual(atFive.state.pdf.pages, [1, 2, 3, 4, 5]);
 
   const atSix = makeHost({ pdf: { numPages: 6 }, autoText: () => PAN });
   const six = await atSix.send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
-  assert.equal(six.pagesScanned, 3, 'a longer document stops at three pages');
-  assert.deepEqual(atSix.state.pdf.pages, [1, 2, 3]);
+  assert.equal(six.pagesScanned, 5, 'the cap holds whatever the pages hold');
+  assert.equal(six.totalPages, 6, 'and the document is reported partly read');
+  assert.deepEqual(atSix.state.pdf.pages, [1, 2, 3, 4, 5]);
 });
 
 test('a page that will not render answers the job without killing the engine', async () => {

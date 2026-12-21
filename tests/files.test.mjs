@@ -341,13 +341,20 @@ test('PDF: non-text streams (images) are skipped without breaking the scan', asy
 // When the OCR client is present (it is NOT in this file by default — the
 // tests below inject a stub and remove it again), a PDF with no
 // extractable text goes to the offscreen host, which renders and reads
-// pages under its policy and reports the pages actually read.
+// pages under its stopping rule (stop at two consecutive identifier-free
+// pages, never past five) and streams each page back as it is read: the
+// stubs below mirror that contract.
 
 test('PDF: a one-page scanned ID is read whole through the OCR client', async (t) => {
   t.after(() => { delete SR.ocrRecognizeScannedPdf; });
   const imageOp = Buffer.from('q 100 0 0 100 10 10 cm /Im1 Do Q');
   const f = pdf(imageOp, { noFilter: true });
-  SR.ocrRecognizeScannedPdf = async () => ({ ok: true, text: 'PAN ABCDE1234F', pagesScanned: 1, totalPages: 1 });
+  // The real client's contract: pages stream through onPage, the reply
+  // carries only the coverage counts.
+  SR.ocrRecognizeScannedPdf = async (file, opts) => {
+    opts.onPage('PAN ABCDE1234F', 1, 1);
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
   const scan = await SR.scanFiles([f]);
   assert.equal(scan.unscannedFiles, 0, 'every page was read: no unscanned count');
   assert.equal(scan.scannedBytes, f.size);
@@ -355,17 +362,46 @@ test('PDF: a one-page scanned ID is read whole through the OCR client', async (t
   assert.equal(scan.strongTotal, 1);
 });
 
-test('PDF: a partly-read document shrinks coverage visibly and says why', async (t) => {
+test('PDF: pages the stopping rule never reached shrink coverage visibly', async (t) => {
   t.after(() => { delete SR.ocrRecognizeScannedPdf; });
   const imageOp = Buffer.from('q 100 0 0 100 10 10 cm /Im1 Do Q');
   const f = pdf(imageOp, { noFilter: true });
-  // The policy stopped at two of eight pages (identifiers on 1, none on 2).
-  SR.ocrRecognizeScannedPdf = async () => ({ ok: true, text: 'PAN ABCDE1234F', pagesScanned: 2, totalPages: 8 });
+  // The rule stopped after three of eight pages (identifiers on 1, two
+  // clean pages in a row after).
+  SR.ocrRecognizeScannedPdf = async (file, opts) => {
+    opts.onPage('PAN ABCDE1234F', 1, 8);
+    opts.onPage('nothing on this page', 2, 8);
+    opts.onPage('nothing here either', 3, 8);
+    return { ok: true, pagesScanned: 3, totalPages: 8 };
+  };
   const scan = await SR.scanFiles([f]);
-  assert.equal(scan.unscannedFiles, 1, 'six unread pages keep the file visibly unscanned');
-  assert.equal(scan.scannedBytes, Math.round((f.size * 2) / 8), 'coverage is the fraction actually read');
-  assert.deepEqual(scan.skipped, { pdfPagesUnread: 6 });
-  assert.equal(scan.total, 1, 'what the two pages held was still counted');
+  assert.equal(scan.unscannedFiles, 1, 'five unread pages keep the file visibly unscanned');
+  assert.equal(scan.scannedBytes, Math.round((f.size * 3) / 8), 'coverage is the fraction actually read');
+  assert.deepEqual(scan.skipped, { pdfPagesUnread: 5 });
+  assert.equal(scan.total, 1, 'what the three pages held was still counted');
+});
+
+test('PDF: a job that dies mid-document keeps the pages it already read', async (t) => {
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const imageOp = Buffer.from('q 100 0 0 100 10 10 cm /Im1 Do Q');
+  const f = pdf(imageOp, { noFilter: true });
+  // Two pages streamed in, then the client gave up (its liveness timeout
+  // fires as a rejection carrying what arrived). The identifiers of the
+  // read pages must survive; the unread remainder stays honestly unscanned.
+  SR.ocrRecognizeScannedPdf = async (file, opts) => {
+    opts.onPage('PAN ABCDE1234F', 1, 8);
+    opts.onPage('PAN BCDEF2345G', 2, 8);
+    const err = new Error('ocr: timed out');
+    err.pagesRead = 2;
+    err.totalPages = 8;
+    throw err;
+  };
+  const scan = await SR.scanFiles([f]);
+  assert.equal(scan.total, 2, 'both streamed pages were counted (summed, not max-merged)');
+  assert.equal(scan.classes.pan, 2);
+  assert.equal(scan.unscannedFiles, 1);
+  assert.equal(scan.scannedBytes, Math.round((f.size * 2) / 8));
+  assert.deepEqual(scan.skipped, { ocrFailed: 1, pdfPagesUnread: 6 });
 });
 
 test('PDF: a failed scanned-PDF job is a counted ocr failure, never silent', async (t) => {

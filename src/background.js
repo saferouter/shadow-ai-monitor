@@ -654,7 +654,7 @@ function armOcrIdleAlarm() {
     .catch(() => { /* best-effort */ });
 }
 
-function handleOcr(msg, respond, hostMsg) {
+function handleOcr(msg, respond, hostMsg, done) {
   (async () => {
     try {
       ocrJobsRunning += 1;
@@ -669,6 +669,7 @@ function handleOcr(msg, respond, hostMsg) {
     } catch (e) {
       respond({ ok: false, error: String((e && e.message) || e) });
     } finally {
+      if (done) { try { done(); } catch (e) { /* bookkeeping never breaks the job path */ } }
       ocrJobsRunning -= 1;
       if (ocrJobsRunning <= 0) {
         ocrJobsRunning = 0;
@@ -711,6 +712,11 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
 // embedded chats can let two frames observe the same submission. Warn
 // toasts pass this gate; blocks always show.
 const toastGate = new Map();
+
+// Streamed PDF pages relay to the tab that asked for the job. The map
+// holds job id → tab id for in-flight jobs and is cleaned up when the
+// job's final reply crosses back (or the ferry fails).
+const pdfJobTabs = new Map();
 
 function handle(msg, sender, respond) {
   if (msg && msg.type === 'sam:policy-request') {
@@ -795,9 +801,29 @@ function handle(msg, sender, respond) {
   }
   if (msg && msg.type === 'sam:ocr-pdf' && typeof msg.pdf === 'string') {
     // A scanned PDF crosses to the offscreen document whole (base64) and
-    // is rendered and read there page by page under the host's page
-    // policy; the worker only ferries it and keeps the idle alarm honest.
-    handleOcr(msg, respond, { type: 'sam:ocr-pdf', pdf: msg.pdf });
+    // is rendered and read there page by page under the host's stopping
+    // rule; the worker only ferries it and keeps the idle alarm honest.
+    // Finished pages stream back through here to the tab that asked (the
+    // sam:ocr-pdf-page branch below), so the client counts each page the
+    // moment it is read instead of waiting for the whole job.
+    const tabId = sender && sender.tab && sender.tab.id;
+    if (tabId != null && msg.job != null) pdfJobTabs.set(msg.job, tabId);
+    handleOcr(msg, respond, { type: 'sam:ocr-pdf', pdf: msg.pdf, job: msg.job }, () => {
+      if (msg.job != null) pdfJobTabs.delete(msg.job);
+    });
+    return;
+  }
+  if (msg && msg.type === 'sam:ocr-pdf-page' && msg.job != null) {
+    // A streamed page from the offscreen host, on its way to the tab that
+    // requested the job. Fire-and-forget: the client settles on the job's
+    // real reply; the page only carries text early.
+    const tabId = pdfJobTabs.get(msg.job);
+    if (tabId != null && typeof chrome.tabs !== 'undefined' && chrome.tabs.sendMessage) {
+      chrome.tabs.sendMessage(
+        tabId,
+        { type: 'sam:ocr-pdf-page', job: msg.job, page: msg.page, totalPages: msg.totalPages, text: msg.text }
+      ).catch(() => { /* tab gone: nothing consumes the page */ });
+    }
     return;
   }
   respond({});
