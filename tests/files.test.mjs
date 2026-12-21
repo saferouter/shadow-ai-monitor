@@ -385,6 +385,29 @@ test('PDF: separately positioned table columns are also scanned separated, recov
   assert.equal(glyphScan.classes.pan, 1, 'glyph-by-glyph positioning still matches via the joined text');
 });
 
+test('PDF: neighbouring number columns never fuse into one number', async () => {
+  // The digit patterns allow separators between digits, so a space-joined
+  // "98765 43210" (and the glued "9876543210") both match a mobile. Under
+  // a block rule that false positive can clear a file input wrongly: each
+  // positioned piece is its own unit, and the joined variant does not glue
+  // digit-to-digit across a positioning boundary.
+  const cols = Buffer.from('BT 72 720 Td (98765) Tj 60 0 Td (43210) Tj ET');
+  const scan = await SR.scanFiles([pdf(cols)]);
+  assert.equal(scan.classes.mobile, undefined, 'two number columns are not one mobile');
+  assert.equal(scan.total, 0, 'no identifier is invented from adjacent columns');
+
+  // A number genuinely split across pieces by kerning inside one show run
+  // is still one number: the joined variant keeps those glued.
+  const kerned = Buffer.from('BT [(9876) -20 (543210)] TJ ET');
+  const kernedScan = await SR.scanFiles([pdf(kerned)]);
+  assert.equal(kernedScan.classes.mobile, 1, 'kerning-split digits still match');
+
+  // A single column holding one mobile still matches in both variants.
+  const one = Buffer.from('BT 72 720 Td (call 9876543210) Tj 60 0 Td (office) Tj ET');
+  const oneScan = await SR.scanFiles([pdf(one)]);
+  assert.equal(oneScan.classes.mobile, 1, 'a real mobile in one column is found');
+});
+
 test('PDF: opaque glyph-ID extraction is reported unscanned, not covered (P2-10)', async () => {
   // Glyph IDs with no usable text mapping: control bytes, not human text.
   const glyphs = Buffer.from('BT <00010002000300040005000600070008> Tj ET');

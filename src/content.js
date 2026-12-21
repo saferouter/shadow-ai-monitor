@@ -590,10 +590,25 @@
 
   // A shadow root attached to an element AFTER that element was inserted
   // produces no mutation record on the document, so MutationObserver alone
-  // misses it. Re-check element hosts (in the document and inside roots
-  // already hooked) less often and during idle time when available. Inputs
-  // never attached to the document cannot be discovered by any content
-  // script and remain a documented limit.
+  // misses it. Clicks are the fast path: composedPath() lists every element
+  // the event crossed, hosts included, so reaching for the upload control
+  // hooks its root before a file can be picked — no shorter sweep needed.
+  // The periodic re-check (in the document and inside roots already hooked)
+  // stays the backstop for roots never clicked. Inputs never attached to
+  // the document cannot be discovered by any content script and remain a
+  // documented limit.
+  function hookShadowRootsFromEvent(e) {
+    try {
+      if (!e || typeof e.composedPath !== 'function') return;
+      for (const n of e.composedPath()) {
+        if (n && n.nodeType === 1) {
+          const root = shadowRootOf(n);
+          if (root) hookShadowRoot(root, n);
+        }
+      }
+    } catch (err) { /* never break the page */ }
+  }
+
   const SHADOW_SWEEP_MS = 10000;
   function sweepShadowRoots() {
     try {
@@ -625,6 +640,10 @@
   window.addEventListener('paste', onPaste, true);
   window.addEventListener('drop', onDrop, true);
   window.addEventListener('change', onFileInputChange, true);
+  // Discovery only (no reporting/prevention), so no isTrusted gate: hooking
+  // a root a synthetic click crossed is harmless and keeps closed-root
+  // discovery working wherever the user actually clicks.
+  window.addEventListener('click', hookShadowRootsFromEvent, true);
 
   try {
     if (typeof MutationObserver === 'function' && document.documentElement) {

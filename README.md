@@ -70,8 +70,9 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
   picker in JavaScript (`showOpenFilePicker`) or uploads files without an
   `<input type="file">`, drop or paste event is not seen. File inputs in
   shadow DOM (open or closed) are covered on a best-effort basis via
-  `MutationObserver`, a periodic sweep for roots attached after their host,
-  and `chrome.dom.openOrClosedShadowRoot`; inputs never attached to the page
+  `MutationObserver`, click-time discovery through `composedPath()` and a
+  periodic sweep for roots attached after their host, and
+  `chrome.dom.openOrClosedShadowRoot`; inputs never attached to the page
   are not seen.
 - **PDF scanning is best-effort text extraction.** FlateDecode content-stream
   text is read; image-only/scanned, encrypted or glyph-ID-only PDFs cannot be

@@ -143,13 +143,17 @@
   // identifiers in text-based PDFs. Adjacent show operators on one line are
   // concatenated directly (kerned text split across TJ/Tj chunks must not
   // gain spaces), while pieces positioned separately on the same baseline
-  // are also collected with a separator between them: table columns must not
-  // glue a PAN to a city, and piecewise glyph positioning must not split an
-  // identifier. Both variants are scanned and the higher per-class count is
-  // taken. A text-positioning operator ends the line with an uncrossable
-  // sentinel. Extraction that produced only opaque glyph bytes is rejected
-  // as no text, so the scan is reported unscanned rather than claiming
-  // coverage (P2-10).
+  // are also collected as separate units: table columns must not glue a PAN
+  // to a city, and two neighbouring number columns must not fuse into a
+  // false number (the digit patterns allow separators between digits, so
+  // even a space would merge 98765 + 43210 into a mobile). The joined
+  // variant still glues pieces — except at a digit-to-digit boundary, where
+  // the uncrossable unit sentinel goes in instead — so piecewise glyph
+  // positioning of one identifier still matches. Both variants are scanned
+  // and the higher per-class count is taken. A text-positioning operator
+  // ends the line. Extraction that produced only opaque glyph bytes is
+  // rejected as no text, so the scan is reported unscanned rather than
+  // claiming coverage (P2-10).
   async function pdfText(buffer, caps) {
     const bytes = new Uint8Array(buffer);
     const raw = latin1(bytes);
@@ -182,7 +186,7 @@
       total += content.length;
       const { joined, separated } = pdfContentLines(content);
       for (const line of joined) if (line.trim()) joinedUnits.push(line);
-      for (const line of separated) if (line.trim()) separatedUnits.push(line);
+      for (const piece of separated) if (piece.trim()) separatedUnits.push(piece);
     }
     return {
       joined: cleanPdfUnits(joinedUnits),
@@ -267,29 +271,42 @@
     }
 
     const joinedLines = [];
-    const separatedLines = [];
+    const separatedPieces = [];
     let joined = '';
-    let separated = '';
+    let separatedRun = '';
     let pending = null;
     const nums = [];
     let lastTmY = null;
+    let afterBoundary = false; // a same-baseline positioning op precedes the next text
     const flushLine = () => {
       if (joined) joinedLines.push(joined);
-      if (separated) separatedLines.push(separated);
+      if (separatedRun) separatedPieces.push(separatedRun);
       joined = '';
-      separated = '';
+      separatedRun = '';
+      afterBoundary = false;
     };
     const appendText = () => {
       if (pending === null) return;
+      if (afterBoundary && joined && /\d$/.test(joined) && /^\d/.test(pending)) {
+        // Digit-to-digit across a positioning boundary: two number columns
+        // must never fuse into one number (the digit patterns allow
+        // separators between digits). End the joined line here so the
+        // uncrossable unit sentinel goes between them; a number genuinely
+        // split across pieces is still covered when the split is kerning
+        // inside one show run.
+        joinedLines.push(joined);
+        joined = '';
+      }
       joined += pending;
-      separated += pending;
+      separatedRun += pending;
+      afterBoundary = false;
     };
-    // Between separately positioned pieces on the same baseline the
-    // separated variant gets a space so columns do not fuse; the joined
-    // variant stays glued so glyph-by-glyph positioning still matches.
+    // A positioning operator on the same baseline ends the current
+    // separated piece: each piece is scanned as its own unit, so columns
+    // neither glue together nor merge through an allowed digit separator.
     const markBoundary = () => {
-      if (!separated || /\s$/.test(separated)) return;
-      separated += ' ';
+      if (separatedRun) { separatedPieces.push(separatedRun); separatedRun = ''; }
+      afterBoundary = true;
     };
     for (const tok of tokens) {
       if (tok.type === 'string') { pending = tok.value; continue; }
@@ -330,7 +347,7 @@
       pending = null;
     }
     flushLine();
-    return { joined: joinedLines, separated: separatedLines };
+    return { joined: joinedLines, separated: separatedPieces };
   }
 
   function readPdfLiteralString(s, start) {

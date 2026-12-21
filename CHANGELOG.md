@@ -73,6 +73,14 @@ the reference collector (renamed `saferouter/shadow-ai-collector`).
   disconnected roots; startup stops no longer offer the false-positive
   contest link (distinguishing them by reason needs a collector schema
   field).
+- **Recheck follow-up 2 (2026-12-21):** neighbouring number columns in PDFs
+  can no longer fuse into one number (each positioned piece is its own scan
+  unit and the joined variant does not glue digit-to-digit across a
+  positioning boundary, so `98765` + `43210` is not a mobile; kerning-split
+  digits inside one show run still match); late-attached shadow roots are
+  discovered when the user clicks through them (`composedPath()`), so the
+  upload control is hooked before a file can be picked without shortening
+  the sweep interval.
 
 ## 0.6.0 — 2026-12-20
 

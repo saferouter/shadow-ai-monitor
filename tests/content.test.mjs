@@ -534,6 +534,36 @@ test('a shadow root attached after insertion and content added to it later are o
   assert.ok(ev, 'file selection in the nested late-attached shadow root is reported');
 });
 
+test('a click through a late-attached shadow root hooks it before any sweep', async () => {
+  const page = makePage(SR.defaultPolicy());
+  await settle();
+  const host = makeElement('div');
+  const root = {
+    children: [],
+    handlers: {},
+    addEventListener(type, fn) { (root.handlers[type] = root.handlers[type] || []).push(fn); },
+    querySelectorAll: () => [],
+  };
+  host.shadowRoot = root;
+  const button = makeElement('button');
+  // No sweep interval runs: the click path alone must discover the root,
+  // so a file picked immediately after is still observed.
+  page.fire('click', { composedPath: () => [button, host] });
+  assert.ok(root.handlers.change && root.handlers.change.length === 1, 'the click path hooked the late root');
+  const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('click.txt', 21)], value: 'x' };
+  root.handlers.change[0]({
+    isTrusted: true, target: input,
+    preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {},
+  });
+  await settle();
+  const ev = page.sent.find((e) => e.type === 'upload');
+  assert.ok(ev, 'the file picked from the just-hooked root is reported');
+
+  // A second click on the same root must not duplicate the listener.
+  page.fire('click', { composedPath: () => [button, host] });
+  assert.equal(root.handlers.change.length, 1, 'the listener is attached once');
+});
+
 test('the shadow sweep drops disconnected roots and re-adopts them when reconnected', async () => {
   const page = makePage(SR.defaultPolicy());
   await settle();
