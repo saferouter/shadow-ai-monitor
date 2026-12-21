@@ -82,6 +82,7 @@
           <option value="audit">Record silently</option>
           <option value="allow">Allow</option>
         </select>
+        <div class="hint">Applied synchronously, before any content is read — this is the reliable stop for uploads. Per-identifier blocks (below) can only fire after the on-device scan finishes, so a site that uploads the moment a file is selected may have already sent it.</div>
       </div>
     </div>
     <label for="perSite">Per-site overrides (JSON)</label>
@@ -93,7 +94,7 @@
       <input id="uploadScan" type="checkbox" style="width:auto">
       Scan file uploads on-device
     </label>
-    <div class="hint">Reads text-like files and PDFs you drop or select (first 5 MB) to count identifiers, exactly like pastes. Contents are discarded; only counts are reported. Images, archives and other binaries stay size-only.</div>
+    <div class="hint">Reads text-like files and PDFs you drop or select (first 5 MB) to count identifiers, exactly like pastes. Images are OCR'd on-device — a packaged engine runs in an extension-owned page under a pixel budget of its own; nothing is fetched from the network, and contents are discarded after counting. A per-identifier block on an upload remains best-effort: the scan — and for images the OCR — takes time, so "Block the upload" above is the action that never races.</div>
   </fieldset>
 
   <div class="actions">

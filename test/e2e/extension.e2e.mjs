@@ -165,6 +165,18 @@ test('an office document is unpacked and scanned in the real browser', async (t)
 // The OCR engine must be packaged for this test to run (it is, in
 // vendor/ocr); without it the image would be reported unscanned and the
 // assertions below would fail for the wrong reason.
+// Minimal PNG header, used to claim dimensions no real file could back:
+// the pixel guard must fire on the header, before any decode.
+const pngHeader = (w, h) => {
+  const b = Buffer.alloc(24);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  b.writeUInt32BE(13, 8);
+  b.write('IHDR', 12, 'ascii');
+  b.writeUInt32BE(w, 16);
+  b.writeUInt32BE(h, 20);
+  return b;
+};
+
 const OCR_ASSETS = [
   'tesseract.min.js',
   'worker.min.js',
@@ -216,4 +228,70 @@ test('a submitted image is OCR-scanned in the real browser', {
     event.classes.pan >= 1 || event.classes.mobile >= 1,
     `OCR text produced identifiers (got ${JSON.stringify(event.classes)})`
   );
+});
+
+test('a camera-sized image is downscaled at decode time and still scanned', {
+  skip: ocrPackaged ? false : 'vendored OCR engine not packaged',
+}, async (t) => {
+  const { stub, worker, page } = await start(t, {});
+  // 12 megapixels: within the pixel budget, far over the OCR target size —
+  // this is the image that used to be decoded full-size (48 MB of RGBA)
+  // before any check. The header now decides, and the decode is asked for
+  // the planned size, so this both scans and never materializes the
+  // full-size bitmap.
+  const dataUrl = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 4000;
+    canvas.height = 3000;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 4000, 3000);
+    ctx.fillStyle = '#000000';
+    ctx.font = 'bold 300px sans-serif';
+    ctx.fillText('PAN ABCDE1234F', 200, 1500);
+    return canvas.toDataURL('image/png');
+  });
+  await setInputFilesTrusted(page, '#attachment', {
+    name: 'camera-shot.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(String(dataUrl).split(',')[1], 'base64'),
+  });
+
+  await new Promise((r) => setTimeout(r, 250));
+  await flush(worker);
+  const event = await pollFor(
+    () => allEvents(stub).find((e) => e.type === 'upload' && e.classes && e.classes.pan >= 1),
+    { tries: 300, ms: 100 }
+  );
+  assert.ok(event, 'the 12 MP image was OCR-read despite the downscale');
+  assert.ok(event.scannedBytes > 0, 'reported as scanned');
+  assert.equal(event.unscannedFiles, 0);
+});
+
+test('an image whose header reports over the pixel guard is refused without decoding', {
+  skip: ocrPackaged ? false : 'vendored OCR engine not packaged',
+}, async (t) => {
+  const { stub, worker, page } = await start(t, {});
+  // A PNG header claiming 20000 x 20000 (400 MP) — more than any camera
+  // produces — with no valid payload behind it. The refusal must happen on
+  // the header: if the implementation still decoded first, this test
+  // cannot distinguish it, but a decode attempt of this header would fail
+  // anyway; what the event must show is the VISIBLE refusal, not a clean
+  // submission.
+  await setInputFilesTrusted(page, '#attachment', {
+    name: 'huge.png',
+    mimeType: 'image/png',
+    buffer: pngHeader(20000, 20000),
+  });
+
+  await new Promise((r) => setTimeout(r, 250));
+  await flush(worker);
+  const event = await pollFor(
+    () => allEvents(stub).find((e) => e.type === 'upload'),
+    { tries: 300, ms: 100 }
+  );
+  assert.ok(event, 'the submission was reported');
+  assert.equal(event.scannedBytes, 0, 'nothing was scanned');
+  assert.equal(event.unscannedFiles, 1, 'the oversized image is visible as unscanned');
+  assert.equal(event.totalIdentifiers, 0, 'an unscanned image is never a clean one');
 });

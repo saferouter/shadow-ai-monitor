@@ -18,8 +18,11 @@ const registry = JSON.parse(fs.readFileSync(path.join(root, 'registry/registry.j
 const PATH_ROWS = `
 | Submission path | Reported | Enforcement available | Notes |
 |---|---|---|---|
+| Paste: text | yes | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | counts computed on-device; toast on warn/block; only browser-trusted events are inspected; text beyond 1 MiB is truncated for the scan |
 | Paste: file(s) (screenshot, PDF copied from the desktop) | yes (as \`upload\`) | **upload-wide block** (site/\`uploadAction\` decision) — synchronous, before content is known; the scan only enriches the report afterward | a clipboard can carry text alongside the file: both are reported as separate events; pasted images are OCR'd on-device |
 | Drag-and-drop: file(s) | yes (as \`drop\`) | **upload-wide block** (site/\`uploadAction\` decision) — a drop cannot be withdrawn once handled; scan only enriches the report | only browser-trusted drops are inspected; dropped images are OCR'd on-device |
+| Drag-and-drop: text | yes (as \`drop\`) | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | a file drag exposes its local path as text/plain — deliberately not scanned (a filename is not submitted text) |
+| File picker (\`<input type="file">\`) | yes (as \`upload\`) | upload-wide **stop** when the decision is block; the per-class scan can further escalate and clears the input, **best-effort** — sites that upload the moment a file is selected run their own handler first, and for images the scan is an OCR pass that runs for seconds, so the upload-wide stop is the reliable path | inputs in shadow DOM (open or closed, via \`chrome.dom.openOrClosedShadowRoot\`) are hooked best-effort, including late-attached roots and content added later (click-time discovery plus a throttled idle sweep; disconnected roots are dropped); the input is cleared after the scan, which stops submit-time upload flows |
 | Page visit | yes (once per load, when policy enables) | none — audit only | carries no identifier counts by contract |
 `;
 
@@ -152,6 +155,14 @@ lines.push('  formats Chromium cannot decode (HEIC) or images over the pixel');
 lines.push('  budget are reported as unscanned — visible, never silently');
 lines.push('  covered. Multilingual images need more language packs; see');
 lines.push('  `vendor/ocr/VENDOR.md`.');
+lines.push('- **Per-class upload blocking is best-effort; the upload-wide block');
+lines.push('  is the enforcement path.** A per-identifier decision on a file can');
+lines.push('  only fire after the on-device scan finishes — for images that is an');
+lines.push('  OCR pass running for seconds, and a site that uploads the moment a');
+lines.push('  file is selected may have already transmitted it. The upload-wide');
+lines.push('  block (site/`uploadAction`) is applied synchronously, before any');
+lines.push('  content is read, and never races. Documentation and the options UI');
+lines.push('  state this distinction explicitly.');
 lines.push('- The extension reports **counts only** — no content, no matched');
 lines.push('  values (see `docs/PRIVACY.md`). Coverage of a path means coverage');
 lines.push('  of its counts, never of its content.');

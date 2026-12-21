@@ -49,7 +49,9 @@ Apache-2.0.
   (the decision precedes content, because a drop cannot be withdrawn and a
   site may upload the moment a file is selected); file inputs can additionally
   be stopped after the per-class scan (best-effort against sites that act
-  before the agent can stop them).
+  before the agent can stop them — a window that widens to seconds for
+  images, whose OCR pass is slow; the upload-wide block is the enforcement
+  path that never races).
 - **Reports** a metadata event to any HTTPS endpoint you configure, with a
   bearer token. No governance endpoint configured = local-only mode, where
   `allow` and `audit` degrade to `warn`. A governed collector must return the
