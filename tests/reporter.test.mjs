@@ -138,6 +138,46 @@ test('Retry-After as an HTTP-date is honoured too', async () => {
   assert.equal(calls, 1);
 });
 
+test('429 never dead-letters: the batch is kept and paused at the retry budget', async () => {
+  // The collector's rate limit is fleet-wide (one shared ingest token):
+  // a post-outage backlog drain can 429 every device at once.
+  // Dead-lettering on 429 would destroy exactly the events the outage
+  // made valuable, so the batch is kept, retried after Retry-After, and
+  // paused with the queue intact at the attempt budget instead.
+  let mode = 'rate-limited';
+  let calls = 0;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    maxAttempts: 3,
+    baseDelayMs: 0,
+    fetchImpl: async () => {
+      calls += 1;
+      if (mode === 'rate-limited') {
+        return { ok: false, status: 429, headers: { get: (h) => (h === 'retry-after' ? '120' : null) } };
+      }
+      return ack(1);
+    },
+  });
+  r.enqueue(event(1));
+  await r.flush(); // attempt 1: Retry-After schedules the next try
+  await r.flush({ force: true }); // attempt 2
+  const third = await r.flush({ force: true }); // attempt 3: budget exhausted
+  assert.equal(third.paused, 'server', 'the rate limit pauses reporting; it does not judge events');
+  assert.equal(r.size(), 1, 'the batch is kept, not dead-lettered');
+  assert.equal(r.droppedTotal(), 0, '429 never destroys compliance telemetry');
+  assert.ok(calls >= 3);
+
+  // Scheduled flushes wait out the pause hour; a success clears it.
+  const waiting = await r.flush();
+  assert.equal(waiting.paused, 'server');
+  assert.equal(r.size(), 1);
+  mode = 'ok';
+  const delivered = await r.flush({ force: true });
+  assert.equal(delivered.sent, 1, 'the retained batch is delivered once the limit lifts');
+  assert.equal(r.paused(), null);
+  assert.equal(r.size(), 0);
+});
+
 test('a payload rejection still drops, but auth failures pause instead', async () => {
   let status = 400;
   const r = SR.createReporter({
@@ -213,7 +253,11 @@ test('a token reconfiguration resumes a paused reporter', async () => {
   assert.equal(r.paused(), null);
 });
 
-test('a batch that never succeeds is dead-lettered after maxAttempts', async () => {
+test('a batch that never succeeds is paused at maxAttempts, not dead-lettered', async () => {
+  // 5xx is a transient server failure (a full disk, a locked database):
+  // the events are fine, the endpoint is not. Dead-lettering on 5xx
+  // would destroy compliance telemetry during an outage, so the budget
+  // pauses with the queue intact instead.
   let calls = 0;
   const r = SR.createReporter({
     endpoint: 'https://gov.example/events',
@@ -225,10 +269,10 @@ test('a batch that never succeeds is dead-lettered after maxAttempts', async () 
   for (let i = 1; i <= 4; i++) r.enqueue(event(i));
   await r.flush(); // attempt 1
   await r.flush({ force: true }); // attempt 2
-  const third = await r.flush({ force: true }); // attempt 3: give up
-  assert.equal(third.dropped, 2, 'head batch dead-lettered');
-  assert.equal(r.size(), 2, 'the queue advances');
-  assert.equal(r.droppedTotal(), 2);
+  const third = await r.flush({ force: true }); // attempt 3: budget exhausted
+  assert.equal(third.paused, 'server', 'the server failure pauses reporting');
+  assert.equal(r.size(), 4, 'the whole queue is kept');
+  assert.equal(r.droppedTotal(), 0, 'nothing is dead-lettered on 5xx');
   assert.ok(calls >= 3);
 });
 

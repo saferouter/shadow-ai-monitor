@@ -20,6 +20,12 @@ the reference collector (renamed `saferouter/shadow-ai-collector`).
   `storageFailed` holds the batch for retry; `invalid` is a counted partial
   rejection. Collector `spec/` (README, OpenAPI, conformance suite) updated
   and pinned in CI alongside the E2E checkout.
+- **Rate limits and server errors never dead-letter:** the collector's
+  ingest token is fleet-wide, so a 429 (or a 5xx — a full disk surfacing
+  as 500) is a transient endpoint state, not a verdict on the events:
+  the batch is kept, retried after `Retry-After`, and reporting pauses
+  with the queue intact at the retry budget (`server`) instead of being
+  dropped. Only permanent payload rejections still dead-letter.
 - **Block semantics documented and unified:** text blocking is
   content-conditional (detected identifier required); file blocking is
   upload-wide (`uploadAction`/site decision before content), with per-class

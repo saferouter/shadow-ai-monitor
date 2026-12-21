@@ -18,9 +18,10 @@
  *     hourly so a transient auth hiccup recovers without a person.
  *   - Retryable failures (network errors, 408, 429, 5xx) keep the batch
  *     and back off exponentially, honouring Retry-After when present
- *     (seconds or an HTTP-date). After maxAttempts tries the batch is
- *     dead-lettered too, so one stuck batch can never block the queue
- *     forever.
+ *     (seconds or an HTTP-date). After maxAttempts tries reporting
+ *     pauses with the queue intact (hourly self-heal): a rate limit or
+ *     a transient server failure never dead-letters events — only
+ *     permanent payload rejections do.
  *   - While backing off, flush() defers — the alarm keeps firing every
  *     minute but no request is made. A forced flush (the popup's
  *     "Send now") cuts through the backoff.
@@ -110,7 +111,7 @@
     let configureTail = Promise.resolve();
     let headAttempts = 0; // consecutive failures of the current head batch
     let nextAttemptAt = 0; // epoch ms; flush defers until then
-    let paused = null; // 'auth' | 'config' | 'ack' | 'network' | 'quarantine'
+    let paused = null; // 'auth' | 'config' | 'ack' | 'network' | 'server' | 'quarantine'
     let dropped = 0; // events dead-lettered (never accepted, never resent)
     let droppedOverflow = 0; // events lost to the queue cap
     let rejected = 0; // events the collector refused per-event on a 200 (contract mismatch)
@@ -318,7 +319,7 @@
           // though the queue and endpoint agree again.
           paused = null;
         }
-        if (midLifeMoved && (paused === 'config' || paused === 'ack' || paused === 'network')) {
+        if (midLifeMoved && (paused === 'config' || paused === 'ack' || paused === 'network' || paused === 'server')) {
           // The endpoint itself changed, so a pause that judged the old
           // endpoint's response no longer applies.
           paused = null;
@@ -385,7 +386,7 @@
       if (meta) {
         if (Number.isFinite(meta.nextAttemptAt)) nextAttemptAt = meta.nextAttemptAt;
         if (Number.isFinite(meta.headAttempts)) headAttempts = Math.max(0, meta.headAttempts | 0);
-        if (meta.paused === 'auth' || meta.paused === 'config' || meta.paused === 'quarantine' || meta.paused === 'ack' || meta.paused === 'network') {
+        if (meta.paused === 'auth' || meta.paused === 'config' || meta.paused === 'quarantine' || meta.paused === 'ack' || meta.paused === 'network' || meta.paused === 'server') {
           paused = meta.paused;
         }
         if (typeof meta.tokenFingerprint === 'string' && meta.tokenFingerprint) {
@@ -458,6 +459,9 @@
       }
       if (paused === 'network') {
         return 'reporting paused: the governance endpoint is unreachable or redirecting (network or captive portal) — the queue is kept and retried hourly';
+      }
+      if (paused === 'server') {
+        return 'reporting paused: the governance endpoint is rate-limiting or erroring (429/5xx) — the queue is kept and retried hourly';
       }
       return paused === 'config'
         ? 'reporting paused: governance endpoint not found (404) — check the endpoint configuration'
@@ -642,7 +646,12 @@
               `governance endpoint ${status}: these events will never be accepted, dropped ${batch.length}`
             );
           }
-          return await retryOrDrop(batch, `governance endpoint ${status}`, retryAfterMs(res));
+          // 408/429/5xx: the endpoint is reachable and refuses for now —
+          // a rate limit or a transient failure (full disk, locked
+          // database). The events are fine; keep them, back off honouring
+          // Retry-After, and pause with the queue intact at the budget
+          // rather than dead-lettering an outage's worth of telemetry.
+          return await retryOrDrop(batch, `governance endpoint ${status}`, retryAfterMs(res), { pauseAtLimit: true, pause: 'server' });
         }
         // The contract requires the collector JSON acknowledgement: a 200
         // with an HTML login/captive-portal body (or no JSON content type)
