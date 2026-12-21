@@ -251,9 +251,10 @@ async function pollUntil(fn, ms, what) {
 }
 
 // A paste that content.js observes. The registry site is route-fulfilled,
-// so the pass needs no network. The paste is dispatched only after the
-// content script has attached (document_idle), then the toast host is
-// polled rather than assumed.
+// so the pass needs no network. The content script ignores synthetic
+// ClipboardEvents (isTrusted — P1-11), so this is a real clipboard paste:
+// write the clipboard, focus the composer, press Ctrl/Cmd+V. The clipboard
+// permission is granted on the context after launch.
 async function pasteOnFakeChatGPT(page, text) {
   await page.route('https://chatgpt.com/**', (route) =>
     route.fulfill({
@@ -261,12 +262,25 @@ async function pasteOnFakeChatGPT(page, text) {
       body: '<!doctype html><html><body><textarea id="prompt"></textarea></body></html>',
     }));
   await page.goto('https://chatgpt.com/');
-  await page.evaluate((payload) => {
-    const dt = new DataTransfer();
-    dt.setData('text/plain', payload);
-    const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
-    document.dispatchEvent(ev);
+  await page.bringToFront();
+  await page.evaluate(async (payload) => {
+    await navigator.clipboard.writeText(payload);
   }, text);
+  await page.click('#prompt');
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+V' : 'Control+V');
+}
+
+// In a headed run, saving the options page calls chrome.permissions.request
+// and opens the optional-site-access bubble. Decline it (Escape = Deny) so
+// Legs A/B stay in limited mode and the bubble does not sit in front of the
+// explicit grant in Leg C. Headless auto-declines on its own.
+async function saveOptions(page, xdo) {
+  await page.bringToFront();
+  await page.click('#save');
+  if (!xdo) return;
+  await page.waitForTimeout(1500);
+  xdo(['key', 'Escape']);
+  await page.waitForTimeout(300);
 }
 
 // --- the pass ----------------------------------------------------------------
@@ -300,8 +314,9 @@ try {
   console.log('https://localhost:8444 → no-CORS sink :8795; https://localhost:8445 → 401 sink :8796;');
   console.log('https://localhost:8446 → 500-fail sink :8797');
 
+  const executablePath = process.env.SAM_CHROMIUM_PATH || undefined;
   const ctx = await chromium.launchPersistentContext(`${WORK}/profile`, {
-    channel: 'chromium',
+    ...(executablePath ? { executablePath } : { channel: 'chromium' }),
     headless: HEADLESS,
     // Playwright injects --disable-extensions into its default args, which
     // silently defeats --load-extension.
@@ -323,6 +338,35 @@ try {
   });
   if (!worker) throw new Error('extension service worker never started');
   console.log('extension SW:', worker.url());
+  try {
+    await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], {
+      origin: 'https://chatgpt.com',
+    });
+  } catch (e) { /* clipboard permission is best-effort */ }
+  const xdotool = !HEADLESS && process.env.DISPLAY
+    ? (() => { try { return execFileSync('which', ['xdotool']).toString().trim(); } catch { return null; } })()
+    : null;
+  // Without a window manager (bare Xvfb) the browser window may not hold
+  // input focus; find and focus it before sending synthetic keystrokes.
+  const focusChrome = () => {
+    if (!xdotool) return;
+    for (const cls of ['chromium', 'Google-chrome', 'google-chrome', 'chrome']) {
+      try {
+        const ids = execFileSync(xdotool, ['search', '--onlyvisible', '--class', cls], { encoding: 'utf8' })
+          .split('\n').map((v) => v.trim()).filter(Boolean);
+        if (!ids.length) continue;
+        const id = ids[ids.length - 1];
+        try { execFileSync(xdotool, ['windowraise', id], { stdio: 'ignore' }); } catch { /* ignore */ }
+        try { execFileSync(xdotool, ['windowfocus', '--sync', id], { stdio: 'ignore' }); } catch { /* ignore */ }
+        return;
+      } catch { /* try next class name */ }
+    }
+  };
+  const xdo = (args) => {
+    if (!xdotool) return;
+    focusChrome();
+    try { execFileSync(xdotool, args, { stdio: 'ignore' }); } catch { /* best effort */ }
+  };
   // MV3 workers idle out; a restart between an event being queued and a
   // destination change matters for quarantine semantics.
   ctx.on('serviceworker', (w) => {
@@ -335,7 +379,7 @@ try {
   const options = await openExtensionPage(ctx, worker, 'src/options.html');
   await options.fill('#endpoint', 'https://localhost:8443/events');
   await options.fill('#token', 'pass-token-123456');
-  await options.click('#save');
+  await saveOptions(options, xdo);
   // chrome.permissions.request is part of the save flow; in headless the
   // prompt auto-declines but the whole sequence takes a couple of seconds.
   const modeRec = await waitForDeliveryMode(worker);
@@ -392,7 +436,7 @@ try {
   // never reach the new collector.
   section('Leg B — quarantine on destination change');
   await options.fill('#endpoint', 'https://localhost:8446/events'); // failing endpoint
-  await options.click('#save');
+  await saveOptions(options, xdo);
   await waitForDeliveryMode(worker);
 
   await pasteOnFakeChatGPT(aiPage, 'Aadhaar 2345 2345 2345 in a form');
@@ -407,7 +451,7 @@ try {
     stranded ? `queue=${stranded}, backoff holding it` : 'queue never held the event');
 
   await options.fill('#endpoint', 'https://localhost:8444/events'); // new origin
-  await options.click('#save');
+  await saveOptions(options, xdo);
   await waitForDeliveryMode(worker);
   // The popup renders once at load (no storage.onChanged re-render), so
   // the quarantine write must have landed before the popup opens.
@@ -436,6 +480,8 @@ try {
   record('B', 'popup shows the quarantine banner', !!(quarantine && quarantine.visible),
     quarantine ? `"${quarantine.text}"` : 'banner never shown');
 
+  // Discard now asks for confirmation (P3-12).
+  popupB.once('dialog', (d) => d.accept());
   await popupB.click('#discardBtn');
   const afterDiscard = await pollUntil(async () => {
     const s = await worker.evaluate(() =>
@@ -459,17 +505,13 @@ try {
   // and can be answered programmatically: Deny holds the initial focus, so
   // Tab+Return activates Allow; the coordinate click is the fallback. In
   // headless the request never resolves and the manual note stands.
-  const xdotool = !HEADLESS && process.env.DISPLAY
-    ? (() => { try { return execFileSync('which', ['xdotool']).toString().trim(); } catch { return null; } })()
-    : null;
-
   const optionsC = await openExtensionPage(ctx, worker, 'src/options.html');
+  await optionsC.bringToFront();
   await optionsC.click('#grant'); // real (trusted) click: the prompt needs a user gesture
 
   let granted = null;
   if (xdotool) {
-    const xdo = (args) => { try { execFileSync(xdotool, args, { stdio: 'ignore' }); } catch { /* best effort */ } };
-    await optionsC.waitForTimeout(1500); // the bubble renders
+    await optionsC.waitForTimeout(2000); // the bubble renders
     xdo(['key', 'Tab']); xdo(['key', 'Return']); // Deny has focus → Tab lands on Allow
     granted = await pollUntil(async () =>
       worker.evaluate(() => chrome.permissions.contains({ origins: ['https://localhost:8444/*'] })), 8000);
@@ -517,7 +559,7 @@ try {
   // ---- Leg D --------------------------------------------------------------
   section('Leg D — auth failure pauses instead of dropping');
   await optionsC.fill('#endpoint', 'https://localhost:8445/events');
-  await optionsC.click('#save');
+  await saveOptions(optionsC, xdo);
   await waitForDeliveryMode(worker);
   const pageD = await ctx.newPage();
   await pasteOnFakeChatGPT(pageD, 'PAN BBBBB1111B paused-queue');

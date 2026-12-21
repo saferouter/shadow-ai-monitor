@@ -51,3 +51,27 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: End-to-end suite (real extension in Chromium, real collector)
         run: npm run test:e2e
+
+  chrome-pass:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: saferouter/shadow-ai-collector
+          ref: e0c1d1f1505c97b21cb000f4fa069ae22e856b0d
+          path: collector
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm ci
+      - name: Install Playwright Chromium (with system deps)
+        run: npx playwright install --with-deps chromium
+      - name: Install Xvfb and xdotool for the real-browser acceptance pass
+        run: sudo apt-get update && sudo apt-get install -y xvfb xdotool
+      - name: Real-browser acceptance pass (headed under Xvfb, real collector)
+        env:
+          SAM_COLLECTOR_DIR: ${{ github.workspace }}/collector
+          SAM_EXT_DIR: ${{ github.workspace }}
+        run: xvfb-run -a node scripts/chrome-pass.mjs --headed
