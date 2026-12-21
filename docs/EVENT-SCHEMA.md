@@ -38,7 +38,7 @@ text, and a change adding one would be rejected.
 | `strongClasses` | Optional. Per-class split of `strongIdentifiers` (`strongClasses[k] ≤ classes[k]`, keys a subset of `classes`; the sum equals `strongIdentifiers`). Without it, a collector can only guess which class a strong match belonged to — and would double-count multi-class events in per-class aggregates. |
 | `bytes` | Length of the pasted text or total size of the files. |
 | `scannedBytes` | File submissions (upload and drop) only: how many bytes the on-device scan actually read. Absent for pastes and visits. Less than `bytes` when the scan cap (5 MB per submission), the file cap (`SR.MAX_SCAN_FILES`), or an unscannable type (archives, legacy binary Office formats, UTF-16 text) left part of the submission unscanned. An image the OCR processed reports its full size, whether or not any text was found; the OCR never consumes the 5 MB text budget — it runs under a pixel budget of its own (scaled to at most 1600 px on the long side; images whose header reports more than 16 megapixels are refused before any decoding happens). |
-| `unscannedFiles` | File submissions (upload and drop) only: how many files were expected to be scannable but were not scanned — binary noise on decode, a PDF with no extractable text that the OCR could not process either (encrypted, or a page that would not render), an image the on-device OCR could not process (an undecodable format such as HEIC, an image over the pixel budget, or the engine unavailable), an Office container with no readable text parts, a scannable file over the scan cap, a file over the per-submission file cap (`SR.MAX_SCAN_FILES`), a scannable file left when the byte budget ran out, a scannable file still unscanned when the upload's overall scan budget expired or the page closed mid-scan, or a scanned PDF whose page policy stopped before its last page (the file stays counted here with `scannedBytes` scaled to the pages actually read). Zero or absent when everything offered was scanned; pair it with `scannedBytes` to see under-coverage rather than infer it. |
+| `unscannedFiles` | File submissions (upload and drop) only: how many files were expected to be scannable but were not scanned — binary noise on decode, a PDF with no extractable text that the OCR could not process either (encrypted, or a page that would not render), an image the on-device OCR could not process (an undecodable format such as HEIC, an image over the pixel budget, or the engine unavailable), an Office container with no readable text parts, a scannable file over the scan cap, a file over the per-submission file cap (`SR.MAX_SCAN_FILES`), a scannable file left when the byte budget ran out, a scannable file still unscanned when the upload's overall scan budget expired or the page closed mid-scan, or a scanned PDF whose stopping rule (stop at two consecutive identifier-free pages, cap five) stopped before its last page (the file stays counted here with `scannedBytes` scaled to the pages actually read). Zero or absent when everything offered was scanned; pair it with `scannedBytes` to see under-coverage rather than infer it. |
 | `deviceId` | Random id generated once per browser profile. |
 | `subject` | Only when an administrator set an identity via managed policy or the remote document: `{ "user": "...", "email": "..." }`, truncated to 200/254 characters. Absent otherwise — a local override can never set it, and local-only mode never carries an identity. |
 
@@ -60,6 +60,15 @@ emitters already do:
   on-device content scan runs for `upload` and `drop` (the types that
   carry files); the fields are drift on `paste`, `visit`, and
   `exception-request`, and are rejected there.
+- **A submission reports at most two `upload` events** — the settled
+  report (budget, `pagehide`, or scan end), plus, only when a block-level
+  match was found after that report went out, one final addendum with
+  action `blocked`, the same `bytes`, and **delta per-class counts** (the
+  identifiers found after the first report). A collector summing
+  per-class counts across events of a site must not double-count: the
+  two events' class sums are disjoint by construction. There is no
+  submission id linking them; ordering and the `blocked` action are the
+  correlation.
 - Identity strings (`relatedEventId`, `deviceId`, `agentVersion`) must be
   non-empty when present — an empty link or id is no identity (empty `app`
   stays exempt: it falls back to the site).

@@ -5,38 +5,70 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 ## Unreleased
 
 Recheck (2026-12-21) of the OCR feature branch (`686118d`): the upload
-path and the OCR pipeline now report and enforce without unbounded waits,
-and every submission produces exactly one final event.
+path and the OCR pipeline now report and enforce without unbounded waits.
+A submission produces exactly one settled report — plus, only when a
+block-level match is found after that report went out, one final addendum
+carrying the delta counts (see below).
 
 ### Added
 
-- **Scanned (image-only) PDFs are read on-device.** A PDF from which no
-  text can be extracted is no longer given up as unscanned: the offscreen
-  document renders its pages with the vendored pdf.js and OCRs them with
-  the same engine images use, under an evidence-driven page policy — page
-  1 decides whether a page 2 exists to read; two consecutive pages with
-  identifiers commit, reading the whole document when it is five pages or
-  fewer and the first three pages of a longer one; a page that finds
-  nothing stops there. A one-page scanned ID — the common case — is always
-  read whole. Pages the policy never read are reported, never silently
-  covered: the file stays counted in `unscannedFiles` and `scannedBytes`
-  scales to the fraction actually read. Encrypted PDFs remain
-  unrenderable and unscanned. pdf.js 6.5.438 is vendored with checksums
-  (`vendor/ocr/VENDOR.md`); nothing is fetched at runtime.
+- **Scanned (image-only) PDFs are read on-device, page by page.** A PDF
+  from which no text can be extracted is no longer given up as unscanned:
+  the offscreen document renders its pages with the vendored pdf.js and
+  OCRs them with the same engine images use, under a stopping rule that
+  reads pages in order and stops at the first two consecutive pages with
+  no identifiers, never past five pages of one document. A one-page
+  scanned ID — the common case — is always read whole, and at least two
+  pages of a multi-page document are read, so identifiers hidden behind a
+  clean cover page are found. Each finished page is streamed to the
+  content script the moment it is read, so a job that dies mid-document
+  (its liveness timeout, a tab closing) keeps the identifiers of every
+  page actually read; the final reply only settles coverage bookkeeping,
+  and pages the rule never reached keep the file counted in
+  `unscannedFiles` with `scannedBytes` scaled to the fraction actually
+  read. Encrypted PDFs remain unrenderable and unscanned. pdf.js 6.5.438
+  is vendored with checksums (`vendor/ocr/VENDOR.md`), including its wasm
+  image decoders (`jbig2.wasm` — CCITT-fax and JBIG2 — and `openjpeg.wasm`
+  — JPEG-2000), the codecs office scanners emit; without them such pages
+  rendered blank, which read as a clean scan. Nothing is fetched at
+  runtime.
 
 ### Fixed
 
-- **Uploads are not held hostage by their scan (recheck item 1).** The scan
-  reads files one at a time and an image's OCR pass can run for tens of
-  seconds, which used to delay the whole event and its warning. The
-  site-level warn/block decision now shows immediately, each upload runs
-  under one overall scan budget of about ten seconds (`SR.UPLOAD_SCAN_BUDGET_MS`),
-  whatever the scan has counted by the deadline is reported with the files
-  it never reached counted `unscannedFiles`, and a page that closes earlier
-  (`pagehide`) settles the same way at once — so a blocked upload is recorded
-  even when the tab dies mid-scan. The toast is completed in place once the
-  event is reported: final counts and the false-positive contest link, never
-  a resurrected toast (an escalation to block still always shows).
+- **Uploads are not held hostage by their scan.** The scan reads files one
+  at a time and an image's OCR pass can run for tens of seconds, which
+  used to delay the whole event and its warning. The site-level
+  warn/block decision shows immediately, each upload runs under one
+  overall scan budget of about ten seconds (`SR.UPLOAD_SCAN_BUDGET_MS`),
+  whatever the scan has counted by the deadline is reported with the
+  files it never reached counted `unscannedFiles`, and a page that closes
+  earlier (`pagehide`) settles the same way at once — so a blocked upload
+  is recorded even when the tab dies mid-scan.
+- **Block rules apply to whatever the upload scan has found, as soon as
+  it is found (recheck item 4).** Per-class block rules used to be judged
+  only when the scan settled: a CSV beside a slow image escaped its block
+  rule whenever the overall budget fired first. The scan's progress
+  callback now applies the block to the counts found so far — the input
+  is cleared the moment a block-level class appears — and the escalation
+  gate no longer depends on how the report was settled (the budget and
+  `pagehide` settle with the same rule). The report itself still goes out
+  once, at the budget or earlier; the scan keeps running past it, and a
+  block-level match found after the report still clears the input and is
+  recorded as a **second and final event for that submission**, carrying
+  only the identifiers found after the first report (delta per-class
+  counts — a collector summing counts across events must not double-count
+  what the first event carried) with the same bytes and action
+  `blocked`. Collectors: expect at most two `upload` events per
+  submission, and treat the second one as an addendum to the first, not a
+  second submission.
+- **The false-positive link can no longer be lost to a slow scan.** The
+  decision toast is completed in place once the event exists (final
+  counts and the contest link), but a scan longer than the toast's
+  eight-second hide timer used to retire the toast before the update
+  arrived, leaving the submission without its escape hatch. A toast
+  retired by its own hide timer now comes back exactly once as this
+  submission's completion — never as a bare re-warning, and never over
+  another submission's toast (an escalation to block still always shows).
 - **OCR jobs queue in the offscreen document (recheck item 2).** All tabs
   share one engine, but the content-script queue covers a single frame, so
   two tabs' jobs raced into the engine at once, a job's wait behind another

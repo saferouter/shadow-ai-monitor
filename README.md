@@ -103,13 +103,18 @@ Apache-2.0.
 - **PDF scanning is best-effort text extraction plus on-device OCR for
   scans.** FlateDecode content-stream text is read. An image-only/scanned
   PDF is then rendered page by page with the vendored pdf.js in the
-  offscreen document and OCR'd under a page policy: page 1 decides whether
-  a page 2 exists to read; two consecutive pages with identifiers commit —
-  the whole document when it is five pages or fewer, the first three pages
-  when it is longer. Pages the policy never read keep the file counted in
+  offscreen document and OCR'd under a stopping rule: pages are read in
+  order and the scan stops at the first two consecutive pages with no
+  identifiers, never past five pages of one document — so a one-page
+  scanned ID is always read whole, and identifiers behind a clean cover
+  page are still found. Each finished page is streamed back as it is
+  read, so a job cut short keeps the identifiers of every page actually
+  read; pages the rule never reached keep the file counted in
   `unscannedFiles` with coverage scaled to the pages actually read.
   Encrypted or glyph-ID-only PDFs cannot be read and stay reported as
-  unscanned rather than claimed as scanned.
+  unscanned rather than claimed as scanned. The wasm image decoders
+  (CCITT fax, JBIG2, JPEG-2000) are vendored with pdf.js — without them
+  scanned pages render blank and read as clean.
 
 ## Install (development)
 
