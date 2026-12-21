@@ -12,6 +12,18 @@ is cached outside the package (`cacheMethod: 'none'`).
 | `tesseract-core-simd-lstm.wasm` | npm `tesseract.js-core` | 7.0.0 | Apache-2.0 (`CORE-LICENSE`) |
 | `lang/eng.traineddata.gz` | npm `@tesseract.js-data/eng` 1.0.0, `4.0.0_best_int` | — | Apache-2.0 (`eng-LICENSE.txt`) |
 
+SHA-256 of the packaged files as shipped (`sha256sum` from the package
+root, paths relative to `vendor/ocr/`) — so a refresh can be checked
+against what was actually reviewed:
+
+```
+000c27d9cd0def655f77b36c72a389c0ab13793aa31cb4d7aab56d09c0afbc7e  tesseract.min.js
+576b7df7e3393e137e51849357c9adb53fe7ac1bb69bfa06cf3d61520f182c6d  worker.min.js
+c58b46a4c796c0b8afccf77591d5b875b6896b45d402bbce8caa6f5362447b38  tesseract-core-simd-lstm.wasm.js
+34e8d50cac216427d86bf397d610fdd9f49492539bbcdfbfccc4eda20c810bea  tesseract-core-simd-lstm.wasm
+45b4cb346724ac1774f1c36f42f182b887bcdb28ebe63e6fff90ac41f3fcff91  lang/eng.traineddata.gz
+```
+
 The `4.0.0_best_int` pack is what tesseract.js itself downloads by default
 for LSTM-only recognition (its default `oem`), quantized for best accuracy
 at integer precision.

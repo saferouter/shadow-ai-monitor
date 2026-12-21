@@ -2,6 +2,45 @@
 
 Format roughly follows Keep a Changelog; dates are the commit dates.
 
+## Unreleased
+
+Recheck (2026-12-21) of the OCR feature branch (`686118d`): the upload
+path and the OCR pipeline now report and enforce without unbounded waits,
+and every submission produces exactly one final event.
+
+### Fixed
+
+- **Uploads are not held hostage by their scan (recheck item 1).** The scan
+  reads files one at a time and an image's OCR pass can run for tens of
+  seconds, which used to delay the whole event and its warning. The
+  site-level warn/block decision now shows immediately, each upload runs
+  under one overall scan budget of about ten seconds (`SR.UPLOAD_SCAN_BUDGET_MS`),
+  whatever the scan has counted by the deadline is reported with the files
+  it never reached counted `unscannedFiles`, and a page that closes earlier
+  (`pagehide`) settles the same way at once — so a blocked upload is recorded
+  even when the tab dies mid-scan. The toast is completed in place once the
+  event is reported: final counts and the false-positive contest link, never
+  a resurrected toast (an escalation to block still always shows).
+- **OCR jobs queue in the offscreen document (recheck item 2).** All tabs
+  share one engine, but the content-script queue covers a single frame, so
+  two tabs' jobs raced into the engine at once, a job's wait behind another
+  tab counted against both the client (20 s) and host (30 s) limits, and a
+  timed-out job's teardown disposed the shared engine under jobs that were
+  still running or queued — whose own later timeouts then killed the
+  replacement engine. The offscreen host now runs jobs one at a time in
+  arrival order, each job's deadline is armed when the job starts (not when
+  it was sent), and a failure disposes only the engine instance that job
+  used.
+- **The OCR idle alarm cannot fire mid-job (recheck item 3).** The
+  ten-minute idle alarm was re-armed by whichever job finished last, so an
+  alarm armed by an earlier job could close the offscreen document under a
+  running one. A job start now clears the pending alarm and it is re-armed
+  only when the last job finishes; the alarm handler also refuses to close
+  while a job is running.
+- **Vendored OCR assets document SHA-256 checksums** in
+  `vendor/ocr/VENDOR.md`, so a refresh can be checked against what was
+  reviewed.
+
 ## 0.6.1 — 2026-12-21
 
 Full review follow-up: 1 high/medium batch of correctness, privacy and
