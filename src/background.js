@@ -564,6 +564,10 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === FLUSH_ALARM) await flushNow(false);
   if (alarm.name === POLICY_ALARM) await refreshRemotePolicy({ force: true });
   if (alarm.name === OCR_IDLE_ALARM) {
+    // A job running right now disarmed this alarm (or tried to); if the
+    // clear failed, the document outliving its idle timer for ten more
+    // minutes is the cheaper mistake.
+    if (ocrJobsRunning > 0) return;
     try {
       if (await chrome.offscreen.hasDocument()) await chrome.offscreen.closeDocument();
     } catch (e) { /* the document is gone or already closing */ }
@@ -630,9 +634,31 @@ async function pingOffscreen() {
   throw lastErr || new Error('ocr host never became ready');
 }
 
+// Jobs currently in flight to the offscreen document. The idle alarm
+// tears the document down after ten quiet minutes — but the alarm is
+// armed by whichever job finished LAST, and an alarm armed by an earlier
+// job can fire MID-JOB, closing the document under a running one
+// (2026-12-21 recheck, item 3). So a job start clears the pending alarm,
+// and the alarm is re-armed only when the last job finishes.
+let ocrJobsRunning = 0;
+
+function clearOcrIdleAlarm() {
+  return Promise.resolve()
+    .then(() => chrome.alarms.clear(OCR_IDLE_ALARM))
+    .catch(() => { /* best-effort */ });
+}
+
+function armOcrIdleAlarm() {
+  return Promise.resolve()
+    .then(() => chrome.alarms.create(OCR_IDLE_ALARM, { delayInMinutes: 10 }))
+    .catch(() => { /* best-effort */ });
+}
+
 function handleOcr(msg, respond) {
   (async () => {
     try {
+      ocrJobsRunning += 1;
+      await clearOcrIdleAlarm();
       await ensureOffscreen();
       await pingOffscreen();
       // The client enforces its own timeout; this outer bound only stops
@@ -643,7 +669,11 @@ function handleOcr(msg, respond) {
     } catch (e) {
       respond({ ok: false, error: String((e && e.message) || e) });
     } finally {
-      try { await chrome.alarms.create(OCR_IDLE_ALARM, { delayInMinutes: 10 }); } catch (e) { /* best-effort */ }
+      ocrJobsRunning -= 1;
+      if (ocrJobsRunning <= 0) {
+        ocrJobsRunning = 0;
+        await armOcrIdleAlarm();
+      }
     }
   })();
 }

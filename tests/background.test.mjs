@@ -24,9 +24,15 @@ function makeWorker(opts = {}) {
     managed: { ...(opts.managed || {}) },
     alarms: { ...(opts.alarms || {}) },
     createdAlarms: [],
+    clearedAlarms: [],
     fetches: [],
     sets: [],
     grantedSet: new Set(opts.grantedOrigins || []),
+    offscreenDoc: false,
+    offscreenCreates: 0,
+    offscreenCloses: 0,
+    hostMessages: [],
+    pendingHostCbs: [],
   };
   const listeners = { message: [], alarm: [], installed: [], startup: [], changed: [], permissionsRemoved: [] };
   let uuids = 0;
@@ -81,12 +87,37 @@ function makeWorker(opts = {}) {
           state.createdAlarms.push({ name, ...schedule });
           state.alarms[name] = { name, ...schedule };
         },
+        clear: async (name) => {
+          state.clearedAlarms.push(name);
+          delete state.alarms[name];
+        },
         onAlarm: { addListener: (f) => listeners.alarm.push(f) },
+      },
+      offscreen: {
+        hasDocument: async () => state.offscreenDoc,
+        createDocument: async () => {
+          state.offscreenCreates += 1;
+          state.offscreenDoc = true;
+        },
+        closeDocument: async () => {
+          state.offscreenCloses += 1;
+          state.offscreenDoc = false;
+        },
       },
       runtime: {
         onInstalled: { addListener: (f) => listeners.installed.push(f) },
         onStartup: { addListener: (f) => listeners.startup.push(f) },
         onMessage: { addListener: (f) => listeners.message.push(f) },
+        // Outbound only: the worker talks to the offscreen OCR host. The
+        // test controls the host's replies (or withholds them).
+        sendMessage: (msg, cb) => {
+          state.hostMessages.push(msg);
+          if (opts.holdHostReply && msg.type !== 'sam:ocr-ping') {
+            state.pendingHostCbs.push(cb);
+            return;
+          }
+          if (cb) cb({ ok: true, text: 'ocr text', confidence: 9, ms: 1 });
+        },
       },
       permissions: {
         contains: async ({ origins }) => {
@@ -671,4 +702,83 @@ test('moving the destination back to the queue clears a persisted quarantine pau
   const resp = await w.send({ type: 'sam:flush' });
   await w.settle();
   assert.equal(resp.ok, true);
+});
+
+// ---- OCR idle alarm vs running jobs (2026-12-21 recheck item 3) ----------
+// The ten-minute idle alarm tears the offscreen document down, but it used
+// to be re-armed only by whichever job finished LAST — an alarm armed by
+// an earlier job could fire MID-JOB and close the document under it.
+
+test('an OCR job clears the idle alarm at start and re-arms it when it finishes', async () => {
+  const w = makeWorker({ managed: { governance: { endpoint: 'https://gov.example' } } });
+  await w.settle();
+  const resp = await w.send({ type: 'sam:ocr', dataUrl: 'data:image/png;base64,AA' });
+  await w.settle();
+  assert.equal(resp.ok, true, 'the job completed through the offscreen document');
+  assert.equal(w.state.offscreenCreates, 1, 'the document was created for the job');
+  assert.deepEqual(w.state.clearedAlarms, ['sam-ocr-idle'], 'the pending idle alarm was disarmed at job start');
+  const armed = w.state.createdAlarms.filter((a) => a.name === 'sam-ocr-idle');
+  assert.equal(armed.length, 1, 'the alarm was re-armed exactly once, after the job');
+  assert.equal(armed[0].delayInMinutes, 10);
+});
+
+test('an idle alarm firing mid-job does not close the document under it', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example' } },
+    holdHostReply: true, // the job runs until the test releases it
+  });
+  await w.settle();
+  const respP = w.send({ type: 'sam:ocr', dataUrl: 'data:image/png;base64,AA' });
+  await w.settle();
+  assert.equal(w.state.clearedAlarms.length, 1, 'the alarm was cleared when the job started');
+  // An alarm armed by an EARLIER job (before the fix: none here) fires now.
+  await w.listeners.alarm[0]({ name: 'sam-ocr-idle' });
+  await w.settle();
+  assert.equal(w.state.offscreenCloses, 0, 'a running job keeps its document');
+  assert.equal(w.state.offscreenDoc, true);
+  // The job finishes; the idle timer is re-armed only then.
+  w.state.pendingHostCbs.forEach((cb) => cb({ ok: true, text: 't', confidence: 9, ms: 1 }));
+  const resp = await respP;
+  assert.equal(resp.ok, true);
+  await w.settle();
+  assert.equal(w.state.offscreenCloses, 0, 'the alarm event must not close it later either');
+  const armed = w.state.createdAlarms.filter((a) => a.name === 'sam-ocr-idle');
+  assert.equal(armed.length, 1, 'the alarm is re-armed once the job is done');
+});
+
+test('the first of two jobs finishing does not re-arm the idle alarm over the second', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example' } },
+    holdHostReply: true,
+  });
+  await w.settle();
+  const a = w.send({ type: 'sam:ocr', dataUrl: 'data:image/png;base64,AA' });
+  const b = w.send({ type: 'sam:ocr', dataUrl: 'data:image/png;base64,BB' });
+  await w.settle();
+  assert.equal(w.state.pendingHostCbs.length, 2, 'both jobs reached the host');
+  assert.equal(w.state.clearedAlarms.length, 2, 'each job start disarms the alarm');
+  // Job A finishes while B is still running.
+  w.state.pendingHostCbs[0]({ ok: true, text: 'a', confidence: 9, ms: 1 });
+  await a;
+  await w.settle();
+  assert.equal(
+    w.state.createdAlarms.filter((x) => x.name === 'sam-ocr-idle').length, 0,
+    'no alarm while another job is still running'
+  );
+  w.state.pendingHostCbs[1]({ ok: true, text: 'b', confidence: 9, ms: 1 });
+  await b;
+  await w.settle();
+  const armed = w.state.createdAlarms.filter((x) => x.name === 'sam-ocr-idle');
+  assert.equal(armed.length, 1, 'the alarm is re-armed when the LAST job finishes');
+});
+
+test('an idle alarm when the document is idle still closes it', async () => {
+  const w = makeWorker({ managed: { governance: { endpoint: 'https://gov.example' } } });
+  await w.settle();
+  await w.send({ type: 'sam:ocr', dataUrl: 'data:image/png;base64,AA' });
+  await w.settle();
+  assert.equal(w.state.offscreenDoc, true);
+  await w.listeners.alarm[0]({ name: 'sam-ocr-idle' });
+  await w.settle();
+  assert.equal(w.state.offscreenCloses, 1, 'the idle teardown still works with no job running');
 });

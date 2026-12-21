@@ -34,6 +34,13 @@
 
   let workerPromise = null;
 
+  // Overridable so tests can exercise the deadline without waiting 30 s
+  // (the same pattern as the upload budget in content.js). Absent in
+  // production: the packaged default applies.
+  function jobDeadlineMs() {
+    return Math.max(1, Number(globalThis.SAM_OCR_JOB_DEADLINE_MS) || JOB_DEADLINE_MS);
+  }
+
   function engine() {
     if (!workerPromise) {
       const base = chrome.runtime.getURL(VENDOR);
@@ -54,26 +61,62 @@
     return workerPromise;
   }
 
-  // Tear the engine down — whether it is still initializing (terminate as
-  // soon as the promise resolves) or already running. The next job rebuilds
-  // it from scratch instead of queueing behind a dead worker.
-  function disposeEngine() {
-    const pending = workerPromise;
-    workerPromise = null;
-    if (pending) {
-      pending.then(
+  // Tear down ONE engine — the instance this job used. The singleton may
+  // have been rebuilt for a later job by the time the termination lands:
+  // the singleton is nulled only while it still holds this instance, and
+  // only this instance is terminated, so a wedged job cannot kill an
+  // engine another job is already using or queued to use (2026-12-21
+  // recheck, item 2).
+  function disposeEngine(instance) {
+    if (instance && workerPromise === instance) workerPromise = null;
+    if (instance) {
+      instance.then(
         (w) => { try { w.terminate(); } catch (e) { /* already gone */ } },
         () => {}
       );
     }
   }
 
+  // One job at a time, in arrival order: all tabs share this one engine,
+  // and parallel recognize() calls would only interleave on the same
+  // worker. The queue lives HERE (2026-12-21 recheck, item 2) — the
+  // content-script client's queue covers a single frame, so without a
+  // host-side queue two tabs' jobs raced into the engine together, and a
+  // job's wait behind another tab's job counted against its own time
+  // limit. Here each job's deadline starts when the job starts.
+  const queue = [];
+  let draining = false;
+
+  function pump() {
+    if (draining) return;
+    draining = true;
+    const next = () => {
+      const job = queue.shift();
+      if (!job) { draining = false; return; }
+      runJob(job.msg).then(job.resolve, job.reject).then(next, next);
+    };
+    next();
+  }
+
   async function runJob(msg) {
     const started = Date.now();
-    const deadline = new Promise((_, reject) =>
-      setTimeout(() => reject(new Error('ocr: engine deadline exceeded')), JOB_DEADLINE_MS));
+    // The deadline is armed when the job starts, not when it was sent:
+    // queued waiting is not the engine's fault and must not count against
+    // this bound. The timer is cleared once the job settles so a finished
+    // job leaves no stray timer behind, and the promise's rejection is
+    // marked handled for the case where the job outlives it.
+    let deadlineTimer = null;
+    const deadline = new Promise((_, reject) => {
+      deadlineTimer = setTimeout(
+        () => reject(new Error('ocr: engine deadline exceeded')),
+        jobDeadlineMs()
+      );
+    });
+    deadline.catch(() => {});
+    let enginePromise = null;
     try {
-      const worker = await Promise.race([engine(), deadline]);
+      enginePromise = engine(); // this job's engine, captured before any await
+      const worker = await Promise.race([enginePromise, deadline]);
       const { data } = await Promise.race([worker.recognize(msg.dataUrl), deadline]);
       return {
         ok: true,
@@ -82,11 +125,15 @@
         ms: Date.now() - started,
       };
     } catch (e) {
-      // Any failure — init abort, recognize error, deadline — ends the
-      // engine's life: recognize() on a wedged worker never settles, and
-      // the singleton would otherwise queue every later job behind it.
-      disposeEngine();
+      // Any failure — init abort, recognize error, deadline — ends THIS
+      // job's engine: recognize() on a wedged worker never settles, and
+      // reuse would queue every later job behind it. Only that instance
+      // dies; the next job rebuilds or reuses whatever the singleton
+      // holds then.
+      disposeEngine(enginePromise);
       throw e;
+    } finally {
+      clearTimeout(deadlineTimer);
     }
   }
 
@@ -98,7 +145,10 @@
       return; // answered synchronously
     }
     if (msg.type === 'sam:ocr-run' && typeof msg.dataUrl === 'string') {
-      runJob(msg).then(respond, (e) => respond({ ok: false, error: String((e && e.message) || e) }));
+      new Promise((resolve, reject) => {
+        queue.push({ msg, resolve, reject });
+        pump();
+      }).then(respond, (e) => respond({ ok: false, error: String((e && e.message) || e) }));
       return true; // response arrives asynchronously
     }
     return false;

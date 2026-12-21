@@ -1,0 +1,186 @@
+// The OCR host (offscreen document): the queue all tabs share and the
+// per-job engine lifecycle. The real engine (Tesseract) is browser-only;
+// here it is a fake whose ready/recognize promises the tests control, so
+// the decisions made in ocr-host.js — serialization, when a deadline
+// starts, what a failure tears down — are pinned headlessly.
+//
+// (2026-12-21 recheck item 2: without a host-side queue two tabs' jobs
+// raced into the shared engine, the wait counted against both sides' time
+// limits, and a timed-out job's teardown killed the engine a queued job
+// was already using — whose own later timeouts then killed the replacement.)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+const root = path.resolve(import.meta.dirname, '..');
+const hostSource = fs.readFileSync(path.join(root, 'src/ocr-host.js'), 'utf8');
+
+// A controllable fake engine: `ready` is resolved by the test (init can
+// take time or be slow), `recognize` hands each call's settle functions
+// back so the test decides success, failure, or a hang.
+function makeEngine() {
+  const engine = { terminated: false, recognizeCalls: [] };
+  engine.ready = new Promise((resolve) => { engine.resolveReady = resolve; });
+  // The real API resolves recognize() with { data: { text, confidence } };
+  // the fake adds that wrapper so tests hand it the plain payload.
+  engine.recognize = (dataUrl) => new Promise((resolve, reject) => {
+    engine.recognizeCalls.push({
+      dataUrl,
+      resolve: (payload) => resolve({ data: payload }),
+      reject,
+    });
+  });
+  engine.terminate = () => { engine.terminated = true; };
+  return engine;
+}
+
+// Load ocr-host.js in a sandbox with a fake Tesseract and chrome.runtime,
+// then drive it exactly as the service worker would: messages through the
+// registered onMessage listener, responses via the `respond` callback.
+// Init resolves immediately unless `firstInitSlow` — the late-teardown
+// test needs an engine whose ready promise is still pending when its job
+// times out. `deadlineMs` arms the sandbox-visible deadline override the
+// same way the host reads it (globalThis inside its own document); the
+// 30 s default would turn every pinned failure into a minute-long wait.
+function makeHost({ deadlineMs, firstInitSlow } = {}) {
+  const state = { engines: [], listeners: [] };
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    SAM_OCR_JOB_DEADLINE_MS: deadlineMs, // absent/undefined → the 30 s default
+    chrome: {
+      runtime: {
+        id: 'test-extension',
+        getURL: (p) => `chrome-extension://test-extension/${p}`,
+        onMessage: {
+          addListener: (fn) => state.listeners.push(fn),
+        },
+      },
+    },
+    Tesseract: {
+      createWorker: () => {
+        const engine = makeEngine();
+        state.engines.push(engine);
+        if (!(firstInitSlow && state.engines.length === 1)) engine.resolveReady(engine);
+        return engine.ready;
+      },
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(hostSource, sandbox, { filename: 'src/ocr-host.js' });
+  assert.equal(state.listeners.length, 1, 'the host registers exactly one listener');
+  const send = (msg) => new Promise((resolve, reject) => {
+    if (state.listeners[0](msg, { id: 'test-extension' }, resolve) === false) {
+      reject(new Error('host did not handle the message'));
+    }
+  });
+  return { state, send };
+}
+
+const settle = () => new Promise((r) => setImmediate(r));
+
+test('the host answers the readiness ping synchronously', async () => {
+  const { state, send } = makeHost();
+  const resp = await send({ type: 'sam:ocr-ping' });
+  // Field checks, not deepEqual: the response object was created inside
+  // the sandbox realm, so strict deep-equality against a host-realm
+  // literal fails on prototype identity.
+  assert.equal(resp && resp.ok, true);
+  assert.equal(state.engines.length, 0, 'the ping does not build an engine');
+});
+
+test('jobs run one at a time, in arrival order', async () => {
+  const { state, send } = makeHost();
+  const a = send({ type: 'sam:ocr-run', dataUrl: 'a' });
+  const b = send({ type: 'sam:ocr-run', dataUrl: 'b' });
+  await settle();
+  assert.equal(state.engines.length, 1, 'one engine for the first job');
+  assert.equal(state.engines[0].recognizeCalls.length, 1, 'only the first job reached the engine');
+  assert.equal(state.engines[0].recognizeCalls[0].dataUrl, 'a');
+  state.engines[0].recognizeCalls[0].resolve({ text: 'first', confidence: 9 });
+  const ra = await a;
+  assert.equal(ra.text, 'first');
+  await settle();
+  assert.equal(state.engines[0].recognizeCalls.length, 2, 'the queued job started only after the first finished');
+  assert.equal(state.engines[0].recognizeCalls[1].dataUrl, 'b');
+  state.engines[0].recognizeCalls[1].resolve({ text: 'second', confidence: 9 });
+  const rb = await b;
+  assert.equal(rb.text, 'second');
+  assert.equal(state.engines.length, 1, 'a healthy engine is reused, not rebuilt');
+  assert.equal(state.engines[0].terminated, false);
+});
+
+test('a failed job does not jam the queue, and its teardown spares the next engine', async () => {
+  const { state, send } = makeHost();
+  const a = send({ type: 'sam:ocr-run', dataUrl: 'bad' });
+  const b = send({ type: 'sam:ocr-run', dataUrl: 'good' });
+  await settle();
+  state.engines[0].recognizeCalls[0].reject(new Error('boom'));
+  const ra = await a;
+  assert.equal(ra.ok, false);
+  assert.equal(ra.error, 'boom');
+  assert.equal(state.engines[0].terminated, true, 'the failed job tore down ITS engine');
+  await settle();
+  assert.equal(state.engines.length, 2, 'the next job rebuilt the engine');
+  state.engines[1].recognizeCalls[0].resolve({ text: 'ok', confidence: null });
+  const rb = await b;
+  assert.equal(rb.text, 'ok');
+  assert.equal(state.engines[1].terminated, false, 'the replacement engine was not killed by the earlier failure');
+});
+
+test('a timed-out job disposes only the engine it used, even if init resolves late', async () => {
+  // The race the recheck called out: job A's deadline fires while its
+  // engine is still initializing; the disposal terminates that instance
+  // when it eventually resolves — and nothing else. Job B, already
+  // queued, rebuilds and must survive A's late teardown.
+  const { state, send } = makeHost({ deadlineMs: 40, firstInitSlow: true });
+  const a = send({ type: 'sam:ocr-run', dataUrl: 'a' });
+  const b = send({ type: 'sam:ocr-run', dataUrl: 'b' });
+  await settle();
+  assert.equal(state.engines.length, 1);
+  // Engine one's init is slow: the deadline fires before it resolves.
+  await new Promise((r) => setTimeout(r, 60));
+  const ra = await a;
+  assert.match(ra.error, /deadline exceeded/, 'the deadline covers engine init');
+  assert.equal(state.engines[0].terminated, false, 'termination is queued behind the init promise');
+  await settle();
+  assert.equal(state.engines.length, 2, 'job B rebuilt an engine of its own');
+  // B's init completes at once; A's resolves LATE, after the disposal.
+  state.engines[1].resolveReady(state.engines[1]);
+  state.engines[0].resolveReady(state.engines[0]);
+  await settle();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(state.engines[0].terminated, true, 'the late-resolved instance is torn down');
+  assert.equal(state.engines[1].terminated, false, 'job B\'s engine is untouched by it');
+  const call = state.engines[1].recognizeCalls[0];
+  assert.ok(call, 'job B reached the engine');
+  call.resolve({ text: 'ok', confidence: null });
+  const rb = await b;
+  assert.equal(rb.text, 'ok', 'job B completed on its own engine');
+});
+
+test('a queued job\'s deadline starts when its job starts, not when it was sent', async () => {
+  // Job A hangs past the deadline; job B was sent while A was running and
+  // starts only after A is torn down. B then gets a FULL deadline window
+  // on a fresh engine — the wait behind A must not have consumed it.
+  const { state, send } = makeHost({ deadlineMs: 40 });
+  const sentAt = Date.now();
+  const a = send({ type: 'sam:ocr-run', dataUrl: 'a' });
+  const b = send({ type: 'sam:ocr-run', dataUrl: 'b' });
+  // A's recognize hangs; nothing resolves it. Its deadline fires at ~40 ms.
+  const ra = await a;
+  assert.match(ra.error, /deadline exceeded/);
+  await settle();
+  const call = state.engines[1].recognizeCalls[0];
+  assert.ok(call, 'job B started on a rebuilt engine');
+  // Well past one deadline window since B was SENT — and still running,
+  // because its window opened when its job started.
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(Date.now() - sentAt > 40, 'the queue wait would have consumed the deadline');
+  call.resolve({ text: 'late but fine', confidence: null });
+  const rb = await b;
+  assert.equal(rb.text, 'late but fine');
+});
