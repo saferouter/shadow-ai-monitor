@@ -462,6 +462,11 @@
       ? 'block'
       : (opts.decided != null ? opts.decided : SR.uploadDecision(policy, host));
     const input = opts.input || null;
+    // Identifies the submission across every event it produces (at most
+    // two: the settled report and a late-block addendum). Minted once,
+    // here, where the submission begins; collectors correlate by
+    // (deviceId, submissionId), not by event ordering.
+    const submissionId = SR.newId();
     if (input && decided === 'block') {
       try { input.value = ''; } catch (err) { /* detached input */ }
     }
@@ -530,17 +535,20 @@
         }
       }
       reportedAction = action;
-      const event = report(type, outcome(action), classes, bytes, snap
-        ? {
-            scannedBytes: snap.scannedBytes || 0,
-            // Files the scan never reached (still pending at the deadline,
-            // or the page left) count as unscanned: leaving early shrinks
-            // coverage visibly, never silently.
-            unscannedFiles: (snap.unscannedFiles || 0) + (snap.pendingFiles || 0),
-            strongIdentifiers: snap.strongTotal || 0,
-            strongClasses: snap.strongCounts || {},
-          }
-        : {});
+      const event = report(type, outcome(action), classes, bytes, Object.assign(
+        snap
+          ? {
+              scannedBytes: snap.scannedBytes || 0,
+              // Files the scan never reached (still pending at the deadline,
+              // or the page left) count as unscanned: leaving early shrinks
+              // coverage visibly, never silently.
+              unscannedFiles: (snap.unscannedFiles || 0) + (snap.pendingFiles || 0),
+              strongIdentifiers: snap.strongTotal || 0,
+              strongClasses: snap.strongCounts || {},
+            }
+          : {},
+        { submissionId }
+      ));
       if (action !== 'allow' && action !== 'audit') {
         const message = forcedBlock ? startingMessage(total, names) : messageFor(action, total, names);
         const ctx = {
@@ -624,6 +632,7 @@
         unscannedFiles: 0,
         strongIdentifiers: deltaStrongTotal,
         strongClasses: deltaStrong,
+        submissionId,
       });
       if (event) {
         toast(

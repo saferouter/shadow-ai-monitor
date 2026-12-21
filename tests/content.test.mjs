@@ -221,6 +221,8 @@ test('the escape-hatch link exists when governed and links to the event', async 
   const link = page.created.find((el) => el.tagName === 'A');
   assert.ok(link, 'governed: the contest link is offered');
   const original = page.sent.find((ev) => ev.classes && ev.classes.mobile === 1);
+  assert.ok(original, 'the paste event was reported');
+  assert.equal(original.submissionId, undefined, 'a text paste is one event: no submission id');
   link.handlers.click[0]({ preventDefault() {} });
   await settle();
   const contest = page.sent.at(-1);
@@ -780,6 +782,8 @@ test('a block-level match found after the budget is enforced and recorded once',
   assert.equal(page.sent.length, 2, 'the late block is recorded, not swallowed');
   const late = page.sent[1];
   assert.equal(late.action, 'blocked');
+  assert.equal(late.submissionId, page.sent[0].submissionId, 'both events name the same submission');
+  assert.notEqual(late.eventId, page.sent[0].eventId, 'each event keeps its own eventId');
   assert.deepEqual({ ...late.classes }, { pan: 1 }, 'the delta counts only — the first event carried none');
   assert.equal(late.scannedBytes, 4096, 'the delta bytes: the first event had scanned none of this file');
   assert.equal(late.unscannedFiles, 0, 'no new unscanned files: the first event already claimed the pending one');

@@ -10,6 +10,15 @@
   const SR = (globalThis.SR = globalThis.SR || {});
   let seq = 0;
 
+  // UUIDs let collectors dedupe; the compact form is the fallback for
+  // contexts without crypto.randomUUID. Shared by eventId and the
+  // submissionId that links a file submission's events.
+  SR.newId = function () {
+    return globalThis.crypto && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${(seq++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  };
+
   SR.buildEvent = function (input) {
     const classes = input.classes || {};
     const total = Object.keys(classes).reduce((n, k) => n + Number(classes[k] || 0), 0);
@@ -23,10 +32,8 @@
       .filter((k) => Object.prototype.hasOwnProperty.call(classes, k) && Number(strongCounts[k]) > 0)
       .reduce((m, k) => Object.assign(m, { [k]: Number(strongCounts[k]) || 0 }), {});
     // UUIDs let collectors dedupe; the compact form is the fallback for
-    // contexts without crypto.randomUUID.
-    const eventId = globalThis.crypto && crypto.randomUUID
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${(seq++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    // contexts without crypto.randomUUID (see SR.newId).
+    const eventId = SR.newId();
     return {
       schemaVersion: 1,
       eventId,
@@ -60,6 +67,13 @@
       ...(input.unscannedFiles === undefined ? {} : { unscannedFiles: Number(input.unscannedFiles) || 0 }),
       // Exception requests only: the eventId of the event being contested.
       ...(input.relatedEventId === undefined ? {} : { relatedEventId: String(input.relatedEventId || '') }),
+      // File submissions only: identifies the submission, not the event.
+      // A submission reports at most two events (the settled report and,
+      // when a block-level match was found only after it, the delta
+      // addendum) and both carry the same submissionId — so collectors
+      // aggregate, dedupe and correlate by (deviceId, submissionId)
+      // instead of ordering. Every event keeps its own eventId.
+      ...(input.submissionId ? { submissionId: String(input.submissionId) } : {}),
       // Only when an administrator set an identity (managed policy or the
       // remote document): maps events to people or teams instead of just
       // device ids. Never accepted from local overrides — see composePolicy.

@@ -26,12 +26,44 @@ test('events carry counts only, never content', () => {
   }
 });
 
-test('event ids are unique and summaries are readable', () => {
-  const a = SR.buildEvent({ site: 'x.com', type: 'paste', action: 'warned', classes: { pan: 1 } });
+test('event ids are unique and summaries are readable', () => {  const a = SR.buildEvent({ site: 'x.com', type: 'paste', action: 'warned', classes: { pan: 1 } });
   const b = SR.buildEvent({ site: 'x.com', type: 'paste', action: 'warned', classes: { pan: 1 } });
   assert.notEqual(a.eventId, b.eventId);
   assert.match(a.eventId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'UUID event ids so collectors can dedupe');
   assert.match(SR.eventSummary(a), /warned · paste · x\.com · 1 identifier \(pan\)/);
+});
+
+test('submissionId rides file submissions and is absent otherwise', () => {
+  // The submission identifier links the (at most two) events one file
+  // submission produces; every event keeps its own eventId. Text pastes
+  // and visits are one-event submissions and carry none.
+  const upload = SR.buildEvent({
+    site: 'chatgpt.com', type: 'upload', action: 'warned',
+    classes: {}, bytes: 10, submissionId: 'sub-1',
+  });
+  assert.equal(upload.submissionId, 'sub-1');
+  assert.notEqual(upload.submissionId, upload.eventId);
+  const drop = SR.buildEvent({
+    site: 'chatgpt.com', type: 'drop', action: 'allowed',
+    classes: {}, bytes: 10, submissionId: 'sub-2',
+  });
+  assert.equal(drop.submissionId, 'sub-2');
+  const paste = SR.buildEvent({
+    site: 'chatgpt.com', type: 'paste', action: 'warned',
+    classes: { pan: 1 }, bytes: 20,
+  });
+  assert.equal(paste.submissionId, undefined, 'no submission id without one');
+  // Never an empty-string field: a missing id is absent, not blank.
+  const blank = SR.buildEvent({
+    site: 'chatgpt.com', type: 'upload', action: 'allowed',
+    classes: {}, bytes: 0, submissionId: '',
+  });
+  assert.equal(blank.submissionId, undefined);
+  // The id generator: the same scheme eventIds use — unique across calls.
+  const a = SR.newId();
+  const b = SR.newId();
+  assert.notEqual(a, b);
+  assert.match(a, /^[0-9a-f-]{36}$|^[0-9a-z-]+$/);
 });
 
 test('no governance tokens reach content scripts', () => {
