@@ -71,6 +71,19 @@
     } catch (e) { return url || ''; }
   }
 
+  // A stable opaque fingerprint lets a restarted worker detect a token
+  // rotation (which must clear an auth pause immediately) without copying
+  // the token itself into reporter metadata.
+  function fingerprintToken(token) {
+    const s = String(token || '');
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return `${h.toString(16)}:${s.length}`;
+  }
+
   SR.createReporter = function (opts) {
     const maxBatch = opts.maxBatch || 20;
     const maxQueue = opts.maxQueue || 500;
@@ -112,6 +125,10 @@
     //                                    is quarantined, never delivered
     // null = no restored queue pending a decision (in-life queue only).
     let restored = null;
+    // The token fingerprint persisted with the restored queue, if any:
+    // consumed by the first configure() to tell a token rotation that
+    // happened while the worker was asleep from a plain restart.
+    let restoredTokenFp = null;
 
     // Persistence never throws or rejects: the promise is settled into a
     // status so every caller can await durability without a try/catch and
@@ -142,6 +159,7 @@
           droppedOverflow,
           rejected,
           destination: endpoint,
+          tokenFingerprint: token ? fingerprintToken(token) : '',
         },
       };
       const run = () => {
@@ -252,6 +270,7 @@
           // Mid-life re-point: the queue was built under the old identity.
           adopt = false;
         }
+        const midLifeMoved = restored === null && Boolean(previousIdentity) && nextIdentity !== previousIdentity;
         if (!adopt && queue.length) {
           if (typeof next.quarantine === 'function') {
             // The events leave the queue only once their quarantine copy is
@@ -291,23 +310,45 @@
           // The quarantine blocker is resolved — only ever unblock our own
           // pause; an auth pause is resolved by a token rotation.
           if (paused === 'quarantine') paused = null;
+        } else if (paused === 'quarantine') {
+          // Nothing needs parking for this destination (the endpoint moved
+          // back to the queue's own destination, or the queue is empty):
+          // the failed-parking pause no longer applies. Without this a
+          // persisted quarantine pause could block reporting forever even
+          // though the queue and endpoint agree again.
+          paused = null;
+        }
+        if (midLifeMoved && (paused === 'config' || paused === 'ack')) {
+          // The endpoint itself changed, so a pause that judged the old
+          // endpoint's response no longer applies.
+          paused = null;
+          headAttempts = 0;
+          nextAttemptAt = 0;
         }
         // The handoff succeeded: commit the new destination and consume the
         // restored-queue decision atomically after the quarantine write.
         restored = null;
         endpoint = next.endpoint;
       }
-      if (typeof next.token === 'string' && next.token !== token) {
+      if (typeof next.token === 'string') {
         const hadConfiguredToken = token !== '';
+        const changed = next.token !== token;
+        const nextFp = fingerprintToken(next.token);
+        // A token change while the worker was asleep is still a rotation:
+        // the persisted fingerprint proves the configured token differs from
+        // the one the restored auth pause was recorded under.
+        const rotatedWhileAsleep = restoredTokenFp !== null && restoredTokenFp !== nextFp;
         token = next.token;
-        // A real rotation (from a previously configured token) resolves an
-        // auth pause and resets backoff. The first configure() of a worker
-        // life starts from '' and must not wipe restored retry state (P1-4).
-        if (hadConfiguredToken) {
+        // A real rotation (from a previously configured token, or any
+        // restored token change) resolves a pause and resets backoff. The
+        // first configure() of a worker life starts from '' and must not
+        // wipe restored retry state when the token did NOT change (P1-4).
+        if ((hadConfiguredToken && changed) || rotatedWhileAsleep) {
           paused = null;
           headAttempts = 0;
           nextAttemptAt = 0;
         }
+        restoredTokenFp = null;
       }
       // Persist the queue/destination/token state and settle the write: a
       // worker suspended right after a handoff must not resurrect a
@@ -344,8 +385,11 @@
       if (meta) {
         if (Number.isFinite(meta.nextAttemptAt)) nextAttemptAt = meta.nextAttemptAt;
         if (Number.isFinite(meta.headAttempts)) headAttempts = Math.max(0, meta.headAttempts | 0);
-        if (meta.paused === 'auth' || meta.paused === 'config' || meta.paused === 'quarantine') {
+        if (meta.paused === 'auth' || meta.paused === 'config' || meta.paused === 'quarantine' || meta.paused === 'ack') {
           paused = meta.paused;
+        }
+        if (typeof meta.tokenFingerprint === 'string' && meta.tokenFingerprint) {
+          restoredTokenFp = meta.tokenFingerprint;
         }
         if (Number.isFinite(meta.dropped)) dropped = Math.max(0, meta.dropped | 0);
         if (Number.isFinite(meta.droppedOverflow)) droppedOverflow = Math.max(0, meta.droppedOverflow | 0);
@@ -409,6 +453,9 @@
       if (paused === 'quarantine') {
         return 'reporting paused: events for the previous destination could not be parked in quarantine storage — the queue is kept and the parking retried on the next policy refresh';
       }
+      if (paused === 'ack') {
+        return 'reporting paused: the governance endpoint is not returning the collector JSON acknowledgement — check the endpoint configuration';
+      }
       return paused === 'config'
         ? 'reporting paused: governance endpoint not found (404) — check the endpoint configuration'
         : 'reporting paused: authentication rejected — check the bearer token';
@@ -464,8 +511,41 @@
       ]).finally(() => clearTimeout(timer));
     }
 
-    async function retryOrDrop(batch, why, extraMs) {
+    async function retryOrDrop(batch, why, extraMs, opts) {
+      // An endpoint that answers 200 with something that is not the collector
+      // acknowledgement (captive portal, SSO page, plain webhook) is a
+      // configuration/interception problem, not bad events: after the retry
+      // budget it pauses and keeps the batch rather than destroying
+      // compliance telemetry a few hours into a portal outage. A forced
+      // retry while already paused that fails again stays hourly-paused.
+      if (opts && opts.pauseAtLimit && paused === (opts.pause || 'ack')) {
+        headAttempts = 0;
+        nextAttemptAt = Date.now() + PAUSE_RETRY_MS;
+        const saved = await save();
+        return {
+          sent: 0,
+          deferred: true,
+          paused,
+          error: pausedMessage(),
+          durable: saved.durable,
+          persistError: saved.error,
+        };
+      }
       if (headAttempts + 1 >= maxAttempts) {
+        if (opts && opts.pauseAtLimit) {
+          paused = opts.pause || 'ack';
+          headAttempts = 0;
+          nextAttemptAt = Date.now() + PAUSE_RETRY_MS;
+          const saved = await save();
+          return {
+            sent: 0,
+            deferred: true,
+            paused,
+            error: pausedMessage(),
+            durable: saved.durable,
+            persistError: saved.error,
+          };
+        }
         return await dropBatch(
           batch,
           `${why}: ${maxAttempts} attempts failed, dropped ${batch.length}`
@@ -475,6 +555,8 @@
       const saved = await retry.saved;
       return {
         sent: 0,
+        ...(paused ? { paused } : {}),
+        deferred: Boolean(paused) || undefined,
         error: `${why} (retry ${headAttempts} in ~${retry.minutes}m)`,
         durable: saved.durable,
         persistError: saved.error,
@@ -549,16 +631,41 @@
           }
           return await retryOrDrop(batch, `governance endpoint ${status}`, retryAfterMs(res));
         }
+        // The contract requires the collector JSON acknowledgement: a 200
+        // with an HTML login/captive-portal body (or no JSON content type)
+        // is not delivery. Hold the batch and retry; after maxAttempts pause
+        // instead of dropping so an outage cannot destroy the queue.
+        const contentType = res.headers && typeof res.headers.get === 'function'
+          ? String(res.headers.get('content-type') || '')
+          : '';
+        if (!/^\s*application\/json(?:\s*;|$)/i.test(contentType)) {
+          return await retryOrDrop(
+            batch,
+            `governance endpoint 200: content-type is not JSON (${contentType || 'missing'})`,
+            0,
+            { pauseAtLimit: true, pause: 'ack' }
+          );
+        }
         let body;
         try {
           body = await res.json();
         } catch (e) {
-          // HTML login/captive-portal pages are not delivery. Hold the
-          // batch and treat it like a retryable failure (P1-6).
-          return await retryOrDrop(batch, 'governance endpoint 200: response is not JSON');
+          return await retryOrDrop(
+            batch,
+            'governance endpoint 200: response is not JSON',
+            0,
+            { pauseAtLimit: true, pause: 'ack' }
+          );
         }
         const problem = ackProblem(body);
-        if (problem) return await retryOrDrop(batch, `governance endpoint 200: ${problem}`);
+        if (problem) {
+          return await retryOrDrop(
+            batch,
+            `governance endpoint 200: ${problem}`,
+            0,
+            { pauseAtLimit: true, pause: 'ack' }
+          );
+        }
         headAttempts = 0;
         nextAttemptAt = 0;
         paused = null; // the destination accepts us again

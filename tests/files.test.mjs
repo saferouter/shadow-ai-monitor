@@ -198,6 +198,26 @@ test('XLSX shared strings resolve indices to actual text, and inline strings are
   assert.equal(scan.classes.email, 1);
 });
 
+test('XLSX: a self-closing empty cell before a text cell does not swallow it', async () => {
+  // Empty styled cells (<c r="A1" s="1"/>) are common in Excel exports. The
+  // open-cell regex used to match that self-closing tag as an open cell and
+  // run on to the next </c>, taking the following text cell's attributes and
+  // never scanning its shared string.
+  const scan = await SR.scanFiles([xlsx(
+    '<sst><si><t>PAN ABCDE1234F</t></si><si><t>mail x@y.com</t></si></sst>',
+    '<worksheet><row><c r="A1" s="1"/><c r="B1" t="s"><v>0</v></c>' +
+    '<c r="C1" s="2"/><c r="D1" t="s"><v>1</v></c></row></worksheet>'
+  )]);
+  assert.equal(scan.classes.pan, 1, 'shared text after an empty styled cell is scanned');
+  assert.equal(scan.classes.email, 1, 'and so is the next one');
+  // Self-closing with no space before the slash, and with a space.
+  const inline = await SR.scanFiles([xlsx(
+    '<sst/>',
+    '<worksheet><row><c r="A1" s="1" /><c t="inlineStr"><is><t>mail z@y.com</t></is></c></row></worksheet>'
+  )]);
+  assert.equal(inline.classes.email, 1, 'inline string after an empty cell is scanned too');
+});
+
 test('Word: named entities decode and out-of-range references do not abort the scan (P3-11)', async () => {
   const scan = await SR.scanFiles([docx('<w:p><w:t>PAN ABCDE1234F &amp; &#x110000; &#xD800;</w:t></w:p>')]);
   assert.equal(scan.classes.pan, 1, 'valid part still scanned');
@@ -324,6 +344,26 @@ test('PDF: kerned text split across TJ/Tj chunks is joined without spaces (P2-10
   const separate = Buffer.from('BT (mail x@) Tj (y.com) Tj ET');
   const mail = await SR.scanFiles([pdf(separate)]);
   assert.equal(mail.classes.email, 1, 'adjacent Tj on one line concatenates');
+});
+
+test('PDF: text positioned piece by piece on one baseline is joined', async () => {
+  // Many generators emit one Td/Tm per glyph or word with zero vertical
+  // movement; flushing on every positioning operator split identifiers.
+  const td = Buffer.from('BT 72 720 Td (PAN ABCDE) Tj 30 0 Td (1234F) Tj ET');
+  const tdScan = await SR.scanFiles([pdf(td)]);
+  assert.equal(tdScan.classes.pan, 1, 'Td with ty=0 continues the line');
+
+  const tm = Buffer.from(
+    'BT 1 0 0 1 72 720 Tm (mail x@) Tj 1 0 0 1 100 720 Tm (y.com) Tj ET'
+  );
+  const tmScan = await SR.scanFiles([pdf(tm)]);
+  assert.equal(tmScan.classes.email, 1, 'Tm on the same baseline continues the line');
+
+  // A vertical move is still a line boundary: identifiers must not fuse
+  // across lines.
+  const lines = Buffer.from('BT 72 720 Td (ABCDE) Tj 0 -14 Td (1234F) Tj ET');
+  const lineScan = await SR.scanFiles([pdf(lines)]);
+  assert.equal(lineScan.classes.pan, undefined, 'lines are still separated');
 });
 
 test('PDF: opaque glyph-ID extraction is reported unscanned, not covered (P2-10)', async () => {

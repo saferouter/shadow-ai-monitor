@@ -14,6 +14,8 @@ the reference collector (renamed `saferouter/shadow-ai-collector`).
   delivery only with `content-type: application/json` and the ack object
   (`accepted`, `duplicates`, `invalid`, `storageFailed`, `errors`); redirects
   are rejected and HTML/empty/captive-portal 200s hold the batch and back off.
+  After the retry budget a non-acknowledging endpoint pauses reporting (`ack`)
+  and keeps the queue instead of dead-lettering events during an outage.
   `storageFailed` holds the batch for retry; `invalid` is a counted partial
   rejection. Collector `spec/` (README, OpenAPI, conformance suite) updated
   and pinned in CI alongside the E2E checkout.
@@ -32,13 +34,18 @@ the reference collector (renamed `saferouter/shadow-ai-collector`).
   index resolution and cell separation, scan-budget charging for files that
   yield no text.
 - **Content script:** ignores synthetic (`isTrusted: false`) events; window
-  capture listeners with immediate propagation stop; policy cold-start queue;
-  1 MiB paste scan cap; toast host recreated when removed; shadow-DOM file
-  inputs hooked best-effort.
+  capture listeners with immediate propagation stop; last composed policy
+  cached for content scripts and hydrated at page load, with the rare
+  still-earlier submission stopped, reported `blocked`, and answered with a
+  visible retry message (never silently lost or mislabeled `warned`); 1 MiB
+  paste scan cap; toast host recreated when removed; shadow-DOM file inputs
+  hooked best-effort, including roots attached after their host and content
+  added to a hooked root later (periodic sweep plus per-root observer).
 - **Reporter/background:** endpoint-change handoff is atomic (no old queue to
   a new endpoint, no lost enqueues), identity-based batch removal,
   persisted auth/config pause, durability failures surfaced in health,
-  single `mergeStored` on cold start, remote-policy URL+TTL freshness,
+  single `mergeStored` on cold start, remote-policy URL+TTL freshness with
+  attempts throttled per URL (a changed URL fetches immediately),
   incremental response caps, fetch timeouts, superseded-refresh discard,
   `refreshMinutes` honoured, serialized quarantine mutations with idempotent
   parking, stale remote errors cleared, options URL validation and stale
@@ -46,6 +53,16 @@ the reference collector (renamed `saferouter/shadow-ai-collector`).
 - **Docs** updated for the collector rename, delivery ack, block semantics,
   managed provenance, and coverage gaps (shadow DOM, `showOpenFilePicker`,
   PDF/Office extraction limits, synthetic events).
+
+### Fixed
+
+- **Recheck fixes (2026-12-21):** self-closing empty XLSX cells no longer
+  swallow the following text cell; PDF text positioned piecewise on one
+  baseline is joined instead of split; a failed quarantine pause clears once
+  the destination matches the queue again; a token rotation while the worker
+  was asleep clears the persisted auth pause via a stored token
+  fingerprint; the reporter now actually enforces the JSON `content-type`
+  acknowledgement.
 
 ## 0.6.0 — 2026-12-20
 

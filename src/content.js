@@ -18,10 +18,13 @@
   if (!app) return;
 
   let policy = SR.defaultPolicy();
-  // Until the first policy answer arrives the composed policy is unknown.
-  // Submissions in that brief window are stopped and processed once the
-  // real policy lands, instead of being judged by the built-in default
-  // (a managed `block` must not miss a very early paste — P3-4).
+  // Until a policy is known the composed policy is unknown. The background
+  // caches its last composed policy in storage so a page load normally has
+  // it before any user action; that read is async, so the rare submission
+  // that still beats both the cache read and the policy reply is stopped
+  // (fail closed for managed `block` — P3-4), reported as BLOCKED (not
+  // warned/allowed, since the site never received it), and the user is
+  // told to try again. It is never silently lost with no explanation.
   let policyReady = false;
   const pendingSubmissions = [];
   let visitReported = false;
@@ -32,20 +35,53 @@
   // characters; the encoded size is bounded by ~4x this.
   const MAX_PASTE_CHARS = 1024 * 1024;
 
+  function applyPolicy(next) {
+    policy = SR.mergePolicy(SR.defaultPolicy(), next);
+  }
+
+  function startingMessage(total, names) {
+    const what = total
+      ? `${total} identifier${total === 1 ? '' : 's'} (${names.join(', ')}) detected`
+      : 'this submission';
+    return `Shadow AI Monitor was still starting and stopped ${what} before policy could be checked. Please try again in a moment.`;
+  }
+
   function drainPending() {
     const queued = pendingSubmissions.splice(0);
     for (const item of queued) {
       try {
+        // Every queued item was already cancelled at capture time. Report it
+        // as blocked (the truth) with a visible retry explanation; never
+        // claim warned/allowed for something the page did not receive.
         if (item.kind === 'paste') {
-          handlePasteData(item.files, item.text, () => {});
+          handlePasteData(item.files, item.text, () => {}, { forcedBlock: true });
         } else if (item.kind === 'drop') {
-          handleDropData(item.files, item.text, () => {});
+          handleDropData(item.files, item.text, () => {}, { forcedBlock: true });
         } else if (item.kind === 'change') {
-          const decided = SR.uploadDecision(policy, host);
-          handleUpload('upload', item.files, item.bytes, { decided, input: item.input });
+          handleUpload('upload', item.files, item.bytes, {
+            decided: 'block', input: item.input, forcedBlock: true,
+          });
         }
       } catch (e) { /* never break the page */ }
     }
+  }
+
+  // Hydrate from the worker's cached policy so the first user action after a
+  // page load does not have to wait for the runtime round-trip. The fresh
+  // policy reply still supersedes it.
+  function hydratePolicy() {
+    try {
+      if (!chrome.storage || !chrome.storage.local || typeof chrome.storage.local.get !== 'function') return;
+      chrome.storage.local.get('policyCache', (stored) => {
+        if (chrome.runtime.lastError) return;
+        if (policyReady) return;
+        const cached = stored && stored.policyCache && stored.policyCache.policy;
+        if (!cached || typeof cached !== 'object') return;
+        applyPolicy(cached);
+        policyReady = true;
+        drainPending();
+      });
+    } catch (e) { /* storage unavailable: the policy reply still arrives */ }
   }
 
   function refreshPolicy() {
@@ -59,7 +95,7 @@
           if (!policyReady) { policyReady = true; drainPending(); }
           return;
         }
-        policy = SR.mergePolicy(SR.defaultPolicy(), resp.policy);
+        applyPolicy(resp.policy);
         if (!policyReady) {
           policyReady = true;
           drainPending();
@@ -256,20 +292,28 @@
   // built from it, and an array of class names would serialize as a JSON
   // array with a NaN total (rejected by the collector; 2026-12-20 review
   // §1-ter-1). The display/action helpers still take the names array.
-  function handleText(type, text, prevent) {
+  function handleText(type, text, prevent, opts) {
     if (!text) return;
+    const forcedBlock = Boolean(opts && opts.forcedBlock);
     const scanned = text.length > MAX_PASTE_CHARS ? text.slice(0, MAX_PASTE_CHARS) : text;
     const { counts, total, strongCounts, strongTotal } = SR.countMatches(scanned);
-    if (!total) return;
+    if (!total && !forcedBlock) return;
     const names = Object.keys(counts);
     const bytes = new TextEncoder().encode(scanned).length;
-    const action = SR.effectiveAction(policy, host, names);
+    const action = forcedBlock ? 'block' : SR.effectiveAction(policy, host, names);
     if (action === 'block') prevent();
     const event = report(type, outcome(action), counts, bytes, {
       strongIdentifiers: strongTotal,
       strongClasses: strongCounts,
     });
-    if (action !== 'allow' && action !== 'audit') {
+    if (forcedBlock) {
+      toast(startingMessage(total, names), 'block', {
+        action: 'blocked',
+        classes: counts,
+        bytes,
+        eventId: event && event.eventId,
+      });
+    } else if (action !== 'allow' && action !== 'audit') {
       toast(messageFor(action, total, names), action, {
         action: outcome(action),
         classes: counts,
@@ -279,7 +323,7 @@
     }
   }
 
-  function handlePasteData(clipFiles, text, prevent) {
+  function handlePasteData(clipFiles, text, prevent, opts) {
     // A pasted file (a screenshot or PDF copied from the desktop) is an
     // upload, not text: same rules as a drop — the synchronous decision can
     // prevent it, the scan then enriches the report. It is REPORTED as an
@@ -287,11 +331,12 @@
     // which by contract ride upload and drop only (2026-12-20 review,
     // §1-ter-2) — a paste-typed event carrying them was rejected wholesale.
     if (clipFiles.length) {
+      const forcedBlock = Boolean(opts && opts.forcedBlock);
       let bytes = 0;
       for (const f of clipFiles) bytes += f.size || 0;
-      const action = SR.uploadDecision(policy, host);
+      const action = forcedBlock ? 'block' : SR.uploadDecision(policy, host);
       if (action === 'block') prevent();
-      handleUpload('upload', clipFiles, bytes, { decided: action });
+      handleUpload('upload', clipFiles, bytes, { decided: action, forcedBlock });
       // A clipboard can carry text alongside the file — a cells-and-image
       // copy from a spreadsheet is the classic case. The text is a
       // submission too and must be scanned, so fall through instead of
@@ -299,7 +344,7 @@
       // upload and the text; `bytes` distinguishes them.)
     }
     if (!text) return;
-    handleText('paste', text, prevent);
+    handleText('paste', text, prevent, opts);
   }
 
   // ---- paste of text and/or files ---------------------------------------
@@ -336,7 +381,10 @@
   // and event id: the escape hatch needs the stored event's id, and every
   // upload path (input, drop, pasted file) must offer it (P2-1).
   function handleUpload(type, files, bytes, opts) {
-    const decided = opts.decided != null ? opts.decided : SR.uploadDecision(policy, host);
+    const forcedBlock = Boolean(opts.forcedBlock);
+    const decided = forcedBlock
+      ? 'block'
+      : (opts.decided != null ? opts.decided : SR.uploadDecision(policy, host));
     const input = opts.input || null;
     if (input && decided === 'block') {
       try { input.value = ''; } catch (err) { /* detached input */ }
@@ -345,7 +393,7 @@
       const event = report(type, outcome(action), classes, bytes, extra);
       if (action !== 'allow' && action !== 'audit') {
         const names = Object.keys(classes || {});
-        toast(messageFor(action, total, names), action, {
+        toast(forcedBlock ? startingMessage(total, names) : messageFor(action, total, names), action, {
           action: outcome(action),
           classes: classes || {},
           bytes,
@@ -364,7 +412,7 @@
         const names = Object.keys(scan.classes || {});
         let action = decided;
         if (scan.total && input) {
-          action = SR.uploadScanDecision(policy, host, names);
+          action = forcedBlock ? 'block' : SR.uploadScanDecision(policy, host, names);
           if (action === 'block') {
             try { input.value = ''; } catch (err) { /* detached input */ }
           }
@@ -381,20 +429,21 @@
   }
 
   // ---- drops: files or dragged text -------------------------------------
-  function handleDropData(files, text, prevent) {
+  function handleDropData(files, text, prevent, opts) {
     if (files.length) {
+      const forcedBlock = Boolean(opts && opts.forcedBlock);
       let bytes = 0;
       for (const f of files) bytes += f.size || 0;
       // The drop cannot be withdrawn once handled, so blocking stays
       // synchronous and size-based; the content scan only enriches the
       // report.
-      const action = SR.uploadDecision(policy, host);
+      const action = forcedBlock ? 'block' : SR.uploadDecision(policy, host);
       if (action === 'block') prevent();
-      handleUpload('drop', files, bytes, { decided: action });
+      handleUpload('drop', files, bytes, { decided: action, forcedBlock });
       return;
     }
     if (!text) return;
-    handleText('drop', text, prevent);
+    handleText('drop', text, prevent, opts);
   }
 
   function onDrop(e) {
@@ -444,13 +493,44 @@
 
   // Inputs inside a shadow root do not bubble their `change` event out to
   // the document (change is not composed). Discover shadow hosts as they
-  // appear (open or closed via chrome.dom, where available) and listen on
-  // each root directly (P2-9).
+  // appear (open or closed via chrome.dom, where available), observe each
+  // root for content added later, and listen on each root directly (P2-9).
   const shadowHooked = new WeakSet();
+  const shadowRoots = [];
+
+  function shadowRootOf(el) {
+    let root = null;
+    try {
+      if (chrome.dom && typeof chrome.dom.openOrClosedShadowRoot === 'function') {
+        root = chrome.dom.openOrClosedShadowRoot(el);
+      }
+    } catch (e) { root = null; }
+    if (!root) {
+      try { root = el.shadowRoot || null; } catch (e) { root = null; }
+    }
+    return root;
+  }
+
+  function handleMutations(records) {
+    for (const r of records) {
+      for (const n of Array.from(r.addedNodes || [])) inspectNode(n);
+    }
+  }
+
   function hookShadowRoot(root) {
     if (!root || shadowHooked.has(root)) return;
     shadowHooked.add(root);
+    shadowRoots.push(root);
     try { root.addEventListener('change', onFileInputChange, true); } catch (e) { /* ignore */ }
+    try {
+      if (typeof MutationObserver === 'function') {
+        const observer = new MutationObserver(handleMutations);
+        observer.observe(root, { childList: true, subtree: true });
+      }
+    } catch (e) { /* observer unavailable */ }
+    try {
+      for (const child of Array.from(root.children || [])) inspectNode(child);
+    } catch (e) { /* ignore */ }
   }
 
   function inspectNode(node) {
@@ -458,25 +538,34 @@
     const stack = [node];
     while (stack.length) {
       const el = stack.pop();
-      let root = null;
-      try {
-        if (chrome.dom && typeof chrome.dom.openOrClosedShadowRoot === 'function') {
-          root = chrome.dom.openOrClosedShadowRoot(el);
-        }
-      } catch (e) { root = null; }
-      if (!root) {
-        try { root = el.shadowRoot || null; } catch (e) { root = null; }
-      }
-      if (root) {
-        hookShadowRoot(root);
-        try {
-          for (const child of Array.from(root.children || [])) stack.push(child);
-        } catch (e) { /* ignore */ }
-      }
+      const root = shadowRootOf(el);
+      if (root) hookShadowRoot(root);
       try {
         for (const child of Array.from(el.children || [])) stack.push(child);
       } catch (e) { /* ignore */ }
     }
+  }
+
+  // A shadow root attached to an element AFTER that element was inserted
+  // produces no mutation record on the document, so MutationObserver alone
+  // misses it. Periodically re-check element hosts (in the document and
+  // inside roots already hooked) to discover late-attached roots. Inputs
+  // never attached to the document cannot be discovered by any content
+  // script and remain a documented limit.
+  function sweepShadowRoots() {
+    try {
+      const scopes = [document];
+      for (const root of shadowRoots) scopes.push(root);
+      for (const scope of scopes) {
+        if (!scope || typeof scope.querySelectorAll !== 'function') continue;
+        let els;
+        try { els = Array.from(scope.querySelectorAll('*')); } catch (e) { continue; }
+        for (const el of els) {
+          const root = shadowRootOf(el);
+          if (root && !shadowHooked.has(root)) hookShadowRoot(root);
+        }
+      }
+    } catch (e) { /* never break the page */ }
   }
 
   window.addEventListener('paste', onPaste, true);
@@ -485,16 +574,14 @@
 
   try {
     if (typeof MutationObserver === 'function' && document.documentElement) {
-      const observer = new MutationObserver((records) => {
-        for (const r of records) {
-          for (const n of Array.from(r.addedNodes || [])) inspectNode(n);
-        }
-      });
+      const observer = new MutationObserver(handleMutations);
       observer.observe(document.documentElement, { childList: true, subtree: true });
       inspectNode(document.documentElement);
     }
   } catch (e) { /* observer unavailable in some embedded frames */ }
 
+  hydratePolicy();
   refreshPolicy();
   setInterval(refreshPolicy, 5 * 60 * 1000);
+  setInterval(sweepShadowRoots, 2000);
 })();

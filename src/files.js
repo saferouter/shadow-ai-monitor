@@ -260,23 +260,44 @@
     const lines = [];
     let current = '';
     let pending = null;
+    const nums = [];
+    let lastTmY = null;
     const flushLine = () => { if (current) { lines.push(current); current = ''; } };
     for (const tok of tokens) {
       if (tok.type === 'string') { pending = tok.value; continue; }
       if (tok.type === 'array') { pending = tok.strings.join(''); continue; }
-      if (tok.type === 'number' || tok.type === 'other') continue;
+      if (tok.type === 'number') { nums.push(tok.value); continue; }
+      if (tok.type === 'other') continue;
       const op = tok.value;
-      if (op === 'Tj') {
-        if (pending !== null) current += pending;
-      } else if (op === 'TJ') {
+      if (op === 'Tj' || op === 'TJ') {
         if (pending !== null) current += pending;
       } else if (op === "'" || op === '"') {
         // Move to the next line, then show the string.
         flushLine();
+        lastTmY = null;
         if (pending !== null) current += pending;
-      } else if (op === 'Td' || op === 'TD' || op === 'T*' || op === 'Tm' || op === 'BT' || op === 'ET') {
+      } else if (op === 'Td' || op === 'TD') {
+        // Vertical movement starts a new line; horizontal movement on the
+        // same baseline is how many generators position each word or glyph
+        // separately, so it continues the current line.
+        const ty = nums.length >= 2 ? nums[nums.length - 1] : 0;
+        if (ty !== 0) { flushLine(); lastTmY = null; }
+      } else if (op === 'Tm') {
+        // The last operand is the text-matrix y position: same y means the
+        // same baseline (piecewise positioning), a new y means a new line.
+        const y = nums.length >= 6 ? nums[nums.length - 1] : null;
+        if (y !== null) {
+          if (lastTmY === null || Math.abs(y - lastTmY) > 0.5) flushLine();
+          lastTmY = y;
+        } else {
+          flushLine();
+          lastTmY = null;
+        }
+      } else if (op === 'T*' || op === 'BT' || op === 'ET') {
         flushLine();
+        lastTmY = null;
       }
+      nums.length = 0;
       pending = null;
     }
     flushLine();
@@ -479,8 +500,12 @@
   // patterns (P1-7).
   function worksheetText(xml, shared) {
     const cells = [];
+    // Try the self-closing form FIRST: a pattern that allows any
+    // non-'>' in the open-tag attributes also matches `<c r="A1" s="1"/>`
+    // and then runs on to the next cell's `</c>`, reading that cell's
+    // type with this (empty) cell's attributes.
     const cellRe = new RegExp(
-      `<${TAG_PREFIX}c\\b([^>]*)>([\\s\\S]*?)<\\/${TAG_PREFIX}c>|<${TAG_PREFIX}c\\b([^>]*)\\/>`,
+      `<${TAG_PREFIX}c\\b([^>]*?)\\/>|<${TAG_PREFIX}c\\b([^>]*)>([\\s\\S]*?)<\\/${TAG_PREFIX}c>`,
       'g'
     );
     let m;
@@ -488,8 +513,8 @@
     const vRe = new RegExp(`<${TAG_PREFIX}v(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${TAG_PREFIX}v>`);
     while ((m = cellRe.exec(xml)) !== null) {
       found = true;
-      const attrs = m[1] !== undefined ? m[1] : (m[3] || '');
-      const inner = m[2] || '';
+      const attrs = m[1] !== undefined ? m[1] : (m[2] || '');
+      const inner = m[3] || '';
       const tm = /\bt\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(attrs);
       const type = tm ? (tm[1] !== undefined ? tm[1] : tm[2]) : '';
       let value = '';

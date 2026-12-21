@@ -9,9 +9,11 @@ const SR = globalThis.SR;
 const event = (n) => ({ eventId: `e${n}` });
 // v1 acknowledgement: a 200 must carry a JSON object with at least a
 // non-negative integer accepted count (see spec/README.md).
+const jsonHeaders = { get: (h) => (String(h).toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null) };
 const ack = (n = 1) => ({
   ok: true,
   status: 200,
+  headers: jsonHeaders,
   json: async () => ({ accepted: n, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }),
 });
 
@@ -312,6 +314,7 @@ test('a 200 with per-event refusals is counted and named, not silent (§1-ter-3)
     // no trace outside the dashboard footer.
     fetchImpl: async () => ({
       ok: true,
+      headers: jsonHeaders,
       json: async () => ({
         accepted: 2,
         invalid: 1,
@@ -343,6 +346,7 @@ test('a 200 without a JSON acknowledgement is held, not counted as delivered (P1
       return {
         ok: true,
         status: 200,
+        headers: jsonHeaders,
         json: async () => { throw new SyntaxError('Unexpected token <'); },
       };
     },
@@ -362,7 +366,7 @@ test('a JSON 200 without the collector acknowledgement shape is held (P1-6)', as
   const r = SR.createReporter({
     endpoint: 'https://gov.example/events',
     baseDelayMs: 0,
-    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
+    fetchImpl: async () => ({ ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) }),
   });
   r.enqueue(event(1));
   const result = await r.flush();
@@ -407,6 +411,7 @@ test('the rejected counter survives a restart', async () => {
     persist: (q, meta) => saved.push({ q, meta }),
     fetchImpl: async () => ({
       ok: true,
+      headers: jsonHeaders,
       json: async () => ({ accepted: 0, invalid: 2, errors: [] }),
     }),
   });
@@ -426,6 +431,7 @@ test('a storage failure holds the batch for retry instead of dropping it (follow
     // Retryable by contract — the response separates it from `invalid`.
     {
       ok: true,
+      headers: jsonHeaders,
       json: async () => ({
         accepted: 2, duplicates: 0, invalid: 0, storageFailed: 1,
         errors: [{ eventId: 'e-2', error: 'storage: database is locked', kind: 'storage' }],
@@ -435,6 +441,7 @@ test('a storage failure holds the batch for retry instead of dropping it (follow
     // duplicates the collector dedupes by eventId.
     {
       ok: true,
+      headers: jsonHeaders,
       json: async () => ({ accepted: 1, duplicates: 2, invalid: 0, storageFailed: 0, errors: [] }),
     },
   ];
@@ -1072,4 +1079,131 @@ test('401 pause and deadline are persisted and survive a reporter restart (P1-5)
   assert.equal(deferred.deferred, true);
   assert.equal(deferred.paused, 'auth');
   assert.equal(calls, 0, 'restart does not retry before the persisted pause deadline');
+});
+
+
+// 2026-12-21 recheck: quarantine pause / ack content-type / rotation while asleep.
+test('a quarantine pause clears when the endpoint matches the queue again', async () => {
+  const calls = [];
+  const r = SR.createReporter({
+    endpoint: 'https://org-a.example/events',
+    token: 'ta',
+    persist: () => {},
+    fetchImpl: async (url, opts) => {
+      calls.push({ url, auth: opts.headers.authorization });
+      return ack(1);
+    },
+  });
+  await r.enqueue(event(1));
+  let fail = true;
+  const first = await r.configure({
+    endpoint: 'https://org-b.example/events',
+    token: 'tb',
+    quarantine: async () => { if (fail) throw new Error('storage full'); },
+  });
+  assert.match(first.quarantineError, /storage full/);
+  assert.equal(r.paused(), 'quarantine');
+  assert.equal(r.size(), 1);
+
+  // The destination is moved back to the queue's own endpoint: nothing
+  // needs quarantining, so the blocker must not persist forever.
+  const back = await r.configure({
+    endpoint: 'https://org-a.example/events',
+    token: 'ta',
+    quarantine: async () => { fail = false; },
+  });
+  assert.equal(back.quarantined, null);
+  assert.equal(back.quarantineError, null);
+  assert.equal(r.paused(), null, 'the quarantine pause is cleared');
+  const sent = await r.flush({ force: true });
+  assert.equal(sent.sent, 1, 'the queue flows again');
+  assert.equal(calls[0].url, 'https://org-a.example/events');
+});
+
+test('a 200 must declare application/json, not just return JSON bytes', async () => {
+  let calls = 0;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    baseDelayMs: 0,
+    fetchImpl: async () => {
+      calls += 1;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (h) => (String(h).toLowerCase() === 'content-type' ? 'text/html' : null) },
+        json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }),
+      };
+    },
+  });
+  r.enqueue(event(1));
+  const result = await r.flush();
+  assert.equal(result.sent, 0, 'an HTML content-type is not the collector acknowledgement');
+  assert.match(result.error, /content-type/i);
+  assert.equal(r.size(), 1, 'the batch stays queued');
+  await r.flush({ force: true });
+  assert.equal(calls, 2);
+});
+
+test('a captive-portal 200 pauses after maxAttempts instead of dropping the queue', async () => {
+  let calls = 0;
+  let portalOpen = false;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    maxAttempts: 2,
+    baseDelayMs: 0,
+    persist: () => {},
+    fetchImpl: async () => {
+      calls += 1;
+      if (portalOpen) return ack(1);
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (h) => (String(h).toLowerCase() === 'content-type' ? 'text/html' : null) },
+        json: async () => { throw new SyntaxError('not json'); },
+      };
+    },
+  });
+  r.enqueue(event(1));
+  await r.flush();
+  const second = await r.flush({ force: true });
+  assert.equal(second.deferred, true);
+  assert.equal(second.paused, 'ack');
+  assert.equal(r.size(), 1, 'the event is kept through the portal outage');
+  assert.equal(r.droppedTotal(), 0, 'nothing dead-lettered');
+  assert.equal(r.paused(), 'ack');
+  // A forced flush still tries immediately; recovery clears the pause.
+  const forced = await r.flush({ force: true });
+  assert.equal(calls, 3);
+  assert.equal(forced.paused, 'ack');
+  portalOpen = true;
+  const recovered = await r.flush({ force: true });
+  assert.equal(calls, 4);
+  assert.equal(recovered.sent, 1, 'recovery delivers the retained batch');
+  assert.equal(r.paused(), null, 'recovery clears the ack pause');
+});
+
+test('a token rotation that happened while the worker was asleep clears an auth pause', async () => {
+  const saved = [];
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    token: 'old-token',
+    persist: (q, meta) => saved.push({ q, meta }),
+    fetchImpl: async () => ({ ok: false, status: 401 }),
+  });
+  await r.enqueue(event(1));
+  const res = await r.flush();
+  assert.equal(res.paused, 'auth');
+  const meta = saved.at(-1).meta;
+  assert.ok(meta.tokenFingerprint, 'the token fingerprint is persisted, not the token');
+  assert.equal(JSON.stringify(meta).includes('old-token'), false);
+
+  const r2 = SR.createReporter({
+    persist: () => {},
+    fetchImpl: async () => ({ ok: false, status: 401 }),
+  });
+  r2.mergeStored({ eventQueue: saved.at(-1).q, reporterMeta: meta });
+  await r2.configure({ endpoint: 'https://gov.example/events', token: 'new-token' });
+  assert.equal(r2.paused(), null, 'a changed token resumes immediately');
+  const next = await r2.flush();
+  assert.equal(next.paused, 'auth', 'it can actually retry now (and pauses again if still rejected)');
 });

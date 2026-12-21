@@ -13,6 +13,7 @@ import vm from 'node:vm';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const jsonHeaders = { get: (h) => (String(h).toLowerCase() === 'content-type' ? 'application/json' : null) };
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const read = (f) => fs.readFileSync(path.join(root, 'src', f), 'utf8');
 const tick = () => new Promise((r) => setImmediate(r));
@@ -205,7 +206,7 @@ test('the flush alarm drains the queue once the worker is ready', async () => {
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://gov.example' } },
     stored: { eventQueue: [pasteEvent('e0')], reporterMeta: { destination: 'https://gov.example' } }, // restored from a previous worker life
-    fetch: async () => ({ ok: true, status: 200, json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }),
+    fetch: async () => ({ ok: true, status: 200, headers: jsonHeaders, json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }),
   });
   await w.settle();
   assert.equal(w.state.local.eventQueue.length, 1, 'restored events wait for the alarm');
@@ -366,7 +367,7 @@ test('a destination change whose quarantine write fails keeps the events and say
     managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
     stored: { eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')], reporterMeta: { destination: 'https://org-a.example' } },
     failSetFor: (k) => k === 'eventQueue:quarantined', // the parking write fails
-    fetch: async () => ({ ok: true, status: 200, json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }),
+    fetch: async () => ({ ok: true, status: 200, headers: jsonHeaders, json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }),
   });
   await w.settle();
 
@@ -439,7 +440,7 @@ test('quarantined events are never delivered to the new destination', async () =
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
     stored: { eventQueue: [pasteEvent('held-1')], reporterMeta: { destination: 'https://org-a.example' } },
-    fetch: async () => ({ ok: true, status: 200, json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }),
+    fetch: async () => ({ ok: true, status: 200, headers: jsonHeaders, json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }),
   });
   await w.settle();
   w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
@@ -522,7 +523,7 @@ test('a worker restart adopts the current queue without re-quarantining', async 
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://gov.example', token: 't' } },
     stored: { eventQueue: [pasteEvent('e0')], reporterMeta: { destination: 'https://gov.example' } },
-    fetch: async () => ({ ok: true, status: 200, json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }),
+    fetch: async () => ({ ok: true, status: 200, headers: jsonHeaders, json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }),
   });
   await w.settle();
   assert.equal(w.state.local['eventQueue:quarantined'], undefined, 'no quarantine on restart');
@@ -615,4 +616,59 @@ test('re-parking the same events after a failed post-quarantine save does not du
   const q = w2.state.local['eventQueue:quarantined'];
   assert.equal(q.events.length, 2, 'the same eventIds were not duplicated');
   assert.deepEqual([...q.events.map((e) => e.eventId)], ['held-1', 'held-2']);
+});
+
+
+// --- 2026-12-21 recheck: per-URL throttle, policy cache, stale pause ---------
+
+test('a changed policy URL fetches immediately even after a recent attempt against the old URL', async () => {
+  const w = makeWorker({
+    stored: {
+      policyOverrides: { governance: { policyUrl: 'https://gov.example/new-policy.json' } },
+      // The previous worker life attempted a *different* URL seconds ago.
+      lastPolicyAttempt: { url: 'https://gov.example/old-policy.json', at: Date.now() - 1000 },
+    },
+    fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ defaultAction: 'block' }) }),
+  });
+  await w.settle();
+  assert.equal(w.state.fetches.length, 1, 'the new URL is not throttled by the old URL');
+  assert.equal(new URL(w.state.fetches[0].url).pathname, '/new-policy.json');
+  assert.equal(w.state.local.lastPolicyAttempt.url, 'https://gov.example/new-policy.json');
+});
+
+test('the composed policy is cached for content scripts without tokens', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events', token: 'admin-secret' }, defaultAction: 'block' },
+  });
+  await w.settle();
+  const cached = w.state.local.policyCache;
+  assert.ok(cached && cached.policy, 'a policy cache is written');
+  assert.equal(cached.policy.defaultAction, 'block');
+  assert.equal(cached.policy.governance.token, '', 'tokens never enter the content cache');
+  assert.equal(cached.policy.governance.endpoint, 'https://gov.example/events');
+});
+
+test('moving the destination back to the queue clears a persisted quarantine pause', async () => {
+  const orgA = { governance: { endpoint: 'https://org-a.example', token: 'ta' } };
+  const orgB = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
+  const w = makeWorker({
+    stored: {
+      policyOverrides: orgA,
+      eventQueue: [pasteEvent('held-1')],
+      reporterMeta: { destination: 'https://org-a.example', paused: 'quarantine' },
+      reporterHealth: { paused: 'quarantine', lastError: 'quarantine write failed: disk full' },
+    },
+  });
+  await w.settle();
+  assert.equal(w.state.local.eventQueue.length, 1, 'queue adopted, not quarantined');
+  assert.equal(w.state.local.reporterHealth.paused, '', 'the stale quarantine health is cleared');
+  w.state.local.policyOverrides = orgB;
+  await w.listeners.changed[0]({ policyOverrides: { newValue: orgB } }, 'local');
+  await w.settle();
+  w.state.local.policyOverrides = orgA;
+  await w.listeners.changed[0]({ policyOverrides: { newValue: orgA } }, 'local');
+  await w.settle();
+  const resp = await w.send({ type: 'sam:flush' });
+  await w.settle();
+  assert.equal(resp.ok, true);
 });

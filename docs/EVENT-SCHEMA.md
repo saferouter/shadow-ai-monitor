@@ -89,10 +89,12 @@ export them at informational severity; the event itself is never dropped.
 - **A `200` is delivery only if it is the collector's JSON acknowledgement**
   (`content-type: application/json`, an object with a non-negative integer
   `accepted` and optional `duplicates`/`invalid`/`storageFailed`/`errors`).
-  Redirects are rejected (`redirect: 'error'`). A non-JSON body (HTML captive
-  portal, SSO login page, empty body) or a JSON object lacking the ack shape is
-  a retryable failure: the batch stays queued and backs off. Plain webhooks
-  that merely return `200` are not valid governed collectors.
+  Redirects are rejected (`redirect: 'error'`). A wrong/missing
+  `content-type`, a non-JSON body (HTML captive portal, SSO login page, empty
+  body) or a JSON object lacking the ack shape is a retryable failure: the
+  batch stays queued and backs off, and after the retry budget reporting
+  pauses (`ack`) with the queue intact rather than dropping events. Plain
+  webhooks that merely return `200` are not valid governed collectors.
 - A `storageFailed` count in an acknowledged response holds the batch for
   retry (accepted members come back as duplicates and are deduped by
   `eventId` on redelivery); `invalid` events are permanent per-event refusals,

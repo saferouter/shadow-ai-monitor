@@ -47,7 +47,11 @@ let remotePolicy = null;
 // itself; the popup already renders the composed policy.
 let remotePolicyState = { state: 'none' };
 let remotePolicyError = ''; // last refresh error, cleared on success/URL change
-let lastPolicyAttemptAt = 0; // throttles startup refreshes to refreshMinutes
+// Last fetch attempt per policy URL: { url, at }. A change to a different
+// policy URL must not be throttled by an attempt against the previous URL
+// (the old document is already dropped, so waiting refreshMinutes would
+// leave policy looser in the meantime).
+let lastPolicyAttempt = { url: '', at: 0 };
 let policyRefreshSeq = 0; // discards stale overlapping refresh responses
 let policyAbort = null;
 const POLICY_FETCH_TIMEOUT_MS = 30000;
@@ -77,6 +81,17 @@ const reporter = SR.createReporter({
   persist: (queue, meta) =>
     chrome.storage.local.set({ eventQueue: queue, reporterMeta: meta }),
 });
+
+// The policy handed to content scripts and cached for the next page load:
+// tokens never leave the worker. The cache lets a content script act on
+// the last known policy during its policy-request round-trip instead of
+// having to stop the user's first submission (the previous cold-start
+// queue replayed inputs without replaying them to the page).
+function publicPolicy() {
+  return Object.assign({}, policy, {
+    governance: Object.assign({}, policy.governance, { token: '', policyToken: '' }),
+  });
+}
 
 // Alarms persist across worker restarts. Creating them unconditionally
 // would reset the schedule on every wake — and the worker wakes on every
@@ -192,10 +207,11 @@ async function rebuild() {
       paused: 'quarantine',
       error: `quarantine write failed: ${quarantineError}`,
     });
-  } else if (quarantined && quarantined.events.length) {
-    // A parked quarantine resolves a previous failure's pause: rewrite only
-    // the pause/error fields — no synthetic "flush ok" timestamp is claimed
-    // for a flush that did not happen.
+  } else if (reporter.paused() !== 'quarantine') {
+    // A parked quarantine — or a destination that matches the queue again
+    // so nothing needs parking — resolves a previous failure's pause.
+    // Rewrite only the pause/error fields: no synthetic "flush ok" timestamp
+    // is claimed for a flush that did not happen.
     try {
       const stored = await chrome.storage.local.get(['reporterHealth']);
       const health = stored.reporterHealth;
@@ -206,6 +222,11 @@ async function rebuild() {
       }
     } catch (e) { /* diagnostics are best-effort */ }
   }
+  // Cache the composed policy for content scripts (no tokens). Best-effort:
+  // a storage failure leaves the previous cache in place, not a broken worker.
+  chrome.storage.local.set({
+    policyCache: { policy: publicPolicy(), savedAt: Date.now() },
+  }).catch(() => {});
   // The remote-policy state describes the policy just composed; it is
   // only meaningful once policy (incl. its policyUrl) is up to date.
   remotePolicyState = describeRemoteState(remotePolicyError);
@@ -282,6 +303,7 @@ async function rebuildBase() {
     'eventQueue',
     'reporterMeta',
     'remotePolicyCache',
+    'lastPolicyAttempt',
     'lastPolicyAttemptAt',
   ]);
   if (!deviceId) {
@@ -290,7 +312,13 @@ async function rebuildBase() {
   } else if (stored.deviceId && stored.deviceId !== deviceId) {
     deviceId = stored.deviceId;
   }
-  if (Number.isFinite(stored.lastPolicyAttemptAt)) lastPolicyAttemptAt = stored.lastPolicyAttemptAt;
+  const attempt = stored.lastPolicyAttempt;
+  if (attempt && typeof attempt === 'object' && typeof attempt.url === 'string' && Number.isFinite(attempt.at)) {
+    lastPolicyAttempt = { url: attempt.url, at: attempt.at };
+  } else if (Number.isFinite(stored.lastPolicyAttemptAt)) {
+    // Pre-per-URL builds persisted only the timestamp; it cannot name a URL.
+    lastPolicyAttempt = { url: '', at: stored.lastPolicyAttemptAt };
+  }
   // Re-merging storage into a live reporter on every policy change can
   // roll back fresher in-memory retry state or resurrect a just-sent batch
   // from a stale storage snapshot (P2-5). Merge once, before the first
@@ -384,6 +412,7 @@ async function refreshRemotePolicy(opts) {
     if (policyAbort) { try { policyAbort.abort(); } catch (e) { /* ignore */ } policyAbort = null; }
     remotePolicyError = '';
     remotePolicyState = { state: 'none' };
+    lastPolicyAttempt = { url: '', at: 0 };
     return;
   }
   const minutes = Math.max(1, Number(policy.governance.refreshMinutes) || 15);
@@ -395,14 +424,17 @@ async function refreshRemotePolicy(opts) {
     const fresh = remotePolicy && remotePolicy.url === url &&
       Date.now() - remotePolicy.at < periodMs;
     if (fresh) return;
-    if (Date.now() - lastPolicyAttemptAt < periodMs) return;
+    // Throttle only a recent attempt against THIS URL: a newly configured
+    // URL gets its first fetch immediately even when the previous URL was
+    // just attempted (the old document was already dropped).
+    if (lastPolicyAttempt.url === url && Date.now() - lastPolicyAttempt.at < periodMs) return;
   }
   const seq = ++policyRefreshSeq;
   if (policyAbort) { try { policyAbort.abort(); } catch (e) { /* ignore */ } }
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   policyAbort = controller;
-  lastPolicyAttemptAt = Date.now();
-  chrome.storage.local.set({ lastPolicyAttemptAt }).catch(() => {});
+  lastPolicyAttempt = { url, at: Date.now() };
+  chrome.storage.local.set({ lastPolicyAttempt }).catch(() => {});
   let timer;
   try {
     // The policy document gets its own token when one is configured; the
@@ -541,6 +573,7 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
       remotePolicyError = '';
       if (!afterUrl) {
         remotePolicy = null;
+        lastPolicyAttempt = { url: '', at: 0 };
         await chrome.storage.local.remove('remotePolicyCache').catch(() => {});
         await rebuild();
       } else {
@@ -561,13 +594,10 @@ function handle(msg, sender, respond) {
   if (msg && msg.type === 'sam:policy-request') {
     // Least privilege: content scripts see whether the deployment is
     // governed (for messaging) but never the tokens.
-    const safe = Object.assign({}, policy, {
-      governance: Object.assign({}, policy.governance, { token: '', policyToken: '' }),
-    });
     // How the remote half of that policy is doing (1c-8): 'stale' means
     // the deployment expects an administrator document but none is in
     // effect — the posture fell back to local + managed.
-    respond({ policy: safe, remotePolicy: remotePolicyState, managed: managedPresent() });
+    respond({ policy: publicPolicy(), remotePolicy: remotePolicyState, managed: managedPresent() });
     return;
   }
   if (msg && msg.type === 'sam:flush') {

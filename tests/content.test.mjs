@@ -51,23 +51,30 @@ function makeElement(tag) {
   return el;
 }
 
-function makePage(policy) {
+function makePage(policy, opts = {}) {
   const created = [];
+  const elements = [];
   const listeners = {};
   const sent = [];
   const observers = [];
+  const intervals = [];
   const state = { failSends: false }; // simulates an invalidated context
   let uuids = 0;
   const documentStub = {
     body: makeElement('body'),
     documentElement: makeElement('html'),
-    createElement: (tag) => { const el = makeElement(tag); created.push(el); return el; },
+    createElement: (tag) => { const el = makeElement(tag); created.push(el); elements.push(el); return el; },
+    querySelectorAll: () => elements.slice(),
     addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
   };
+  elements.push(documentStub.documentElement, documentStub.body);
   class MutationObserverStub {
     constructor(cb) { this.cb = cb; observers.push(this); }
     observe() {}
   }
+  // The page's worker storage: content.js hydrates the last composed policy
+  // from it at startup.
+  const storage = opts.storage || {};
   const sandbox = {
     console,
     Date,
@@ -75,7 +82,7 @@ function makePage(policy) {
     TextDecoder,
     setTimeout,
     clearTimeout,
-    setInterval: () => 0, // the real one would hold the test process open
+    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return 0; },
     MutationObserver: MutationObserverStub,
     crypto: { randomUUID: () => `uuid-${++uuids}` },
     location: { hostname: 'chat.example' },
@@ -87,14 +94,24 @@ function makePage(policy) {
         // itself throws (report() catches and returns null).
         sendMessage: (msg, cb) => {
           if (state.failSends && msg.type === 'sam:event') throw new Error('Extension context invalidated.');
-          setImmediate(() => {
+          const deliver = () => {
             let reply;
             if (msg.type === 'sam:policy-request') reply = { policy };
             else if (msg.type === 'sam:event') { sent.push(msg.event); reply = { ok: true }; }
             else if (msg.type === 'sam:toast-gate') reply = { gated: false };
             else reply = {};
             if (typeof cb === 'function') cb(reply); // fire-and-forget sends pass none
-          });
+          };
+          if (msg.type === 'sam:policy-request' && opts.policyReplyDelayMs) {
+            setTimeout(deliver, opts.policyReplyDelayMs);
+          } else {
+            setImmediate(deliver);
+          }
+        },
+      },
+      storage: {
+        local: {
+          get: (key, cb) => setImmediate(() => cb(storage)),
         },
       },
     },
@@ -114,7 +131,7 @@ function makePage(policy) {
     assert.ok(listeners[type] && listeners[type].length, `a ${type} listener is registered`);
     for (const fn of listeners[type]) fn(event);
   };
-  return { created, listeners, sent, fire, state, observers };
+  return { created, elements, listeners, sent, fire, state, observers, intervals };
 }
 
 const fakeFile = (name, size) => ({ name, size, type: '' });
@@ -369,10 +386,10 @@ test('blocking listeners live on window and stop immediate propagation (P2-8)', 
   assert.ok(page.listeners.change && page.listeners.change.length === 1);
 });
 
-test('early submissions are held until the first policy response (P3-4)', async () => {
-  const policy = SR.mergePolicy(SR.defaultPolicy(), { perClass: { mobile: 'block' } });
+test('early submissions fail closed and are reported blocked with a retry message (P3-4)', async () => {
+  const policy = SR.mergePolicy(SR.defaultPolicy(), { perClass: { mobile: 'warn' } });
   const page = makePage(policy);
-  // Fire before the async policy callback has run.
+  // Fire before either the cache read or the policy reply has run.
   const e = pasteEvent({ getData: () => 'reach me at 9876543210' });
   page.fire('paste', e);
   assert.ok(e.stopped >= 1, 'fail closed while the policy is unknown');
@@ -380,7 +397,46 @@ test('early submissions are held until the first policy response (P3-4)', async 
   await settle();
   const event = page.sent.find((ev) => ev.type === 'paste');
   assert.ok(event, 'queued submission is processed once policy arrives');
-  assert.equal(event.action, 'blocked', 'managed block is enforced, not default warn');
+  assert.equal(event.action, 'blocked', 'the cancelled submission is recorded as blocked, not warned as if delivered');
+  const toast = page.created.filter((el) => el.textContent).at(-1);
+  assert.match(toast.textContent, /try again/i, 'the user is told the input was stopped and to retry');
+});
+
+test('an early file selection is blocked, cleared, and reported as blocked, not warned', async () => {
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), { uploadAction: 'warn' }));
+  const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('a.csv', 10)], value: 'x' };
+  const e = { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} };
+  page.fire('change', e);
+  assert.equal(input.value, '', 'the selection is cleared while policy is unknown');
+  await settle();
+  const upload = page.sent.find((ev) => ev.type === 'upload');
+  assert.ok(upload);
+  assert.equal(upload.action, 'blocked', 'recorded as blocked because the site never received the file');
+  const toast = page.created.filter((el) => el.textContent).at(-1);
+  assert.match(toast.textContent, /try again/i);
+});
+
+test('the cached policy is applied before the worker policy reply arrives', async () => {
+  const cached = SR.mergePolicy(SR.defaultPolicy(), { perClass: { mobile: 'block' } });
+  const fresh = SR.mergePolicy(SR.defaultPolicy(), { perClass: { mobile: 'warn' } });
+  const page = makePage(fresh, {
+    storage: { policyCache: { policy: cached, savedAt: Date.now() } },
+    policyReplyDelayMs: 25,
+  });
+  await tick(); // the storage read resolves; the policy reply is still pending
+  const e = pasteEvent({ getData: () => 'reach me at 9876543210' });
+  page.fire('paste', e);
+  assert.ok(e.prevented >= 1, 'the cached managed block is enforced without waiting for the round-trip');
+  await new Promise((r) => setTimeout(r, 40));
+  await settle();
+  const event = page.sent.find((ev) => ev.type === 'paste');
+  assert.ok(event);
+  assert.equal(event.action, 'blocked');
+  assert.ok(!page.created.some((el) => /try again/i.test(el.textContent || '')), 'no cold-start retry toast');
+  // A later paste uses the fresh reply, which supersedes the cache.
+  const e2 = pasteEvent({ getData: () => 'reach me at 9876543210' });
+  page.fire('paste', e2);
+  assert.equal(e2.prevented, 0, 'the fresh warn policy replaced the cached block');
 });
 
 test('a plain upload warning (drop) reports first and offers the contest link (P2-1)', async () => {
@@ -432,6 +488,50 @@ test('a file input inside a shadow root is still observed (P2-9)', async () => {
   await settle();
   const ev = page.sent.find((e) => e.type === 'upload');
   assert.ok(ev, 'the shadow-DOM file selection was reported');
+});
+
+test('a shadow root attached after insertion and content added to it later are observed', async () => {
+  const page = makePage(SR.defaultPolicy());
+  await settle();
+  const host = makeElement('div');
+  // Inserted with no root: no shadow hook yet.
+  page.observers[0].cb([{ addedNodes: [host] }]);
+  assert.equal(page.observers.length, 1, 'only the document observer is installed');
+  // Later the page attaches a shadow root and puts the host in the document.
+  const root = {
+    children: [],
+    handlers: {},
+    addEventListener(type, fn) { (root.handlers[type] = root.handlers[type] || []).push(fn); },
+    querySelectorAll: () => [],
+  };
+  host.shadowRoot = root;
+  page.elements.push(host);
+  const sweep = page.intervals.find((i) => i.ms === 2000);
+  assert.ok(sweep, 'the periodic shadow-root sweep is installed');
+  sweep.fn();
+  assert.ok(root.handlers.change && root.handlers.change.length === 1, 'late root change listener attached');
+  assert.equal(page.observers.length, 2, 'the late root also gets a mutation observer');
+
+  // Content added inside the hooked root later: a nested host with a root
+  // must be discovered from the ROOT observer, not just the document one.
+  const nestedHost = makeElement('div');
+  const nestedRoot = {
+    children: [],
+    handlers: {},
+    addEventListener(type, fn) { (nestedRoot.handlers[type] = nestedRoot.handlers[type] || []).push(fn); },
+    querySelectorAll: () => [],
+  };
+  nestedHost.shadowRoot = nestedRoot;
+  page.observers[1].cb([{ addedNodes: [nestedHost] }]);
+  assert.ok(nestedRoot.handlers.change && nestedRoot.handlers.change.length === 1, 'nested late root hooked');
+  const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('late.txt', 12)], value: 'x' };
+  nestedRoot.handlers.change[0]({
+    isTrusted: true, target: input,
+    preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {},
+  });
+  await settle();
+  const ev = page.sent.find((e) => e.type === 'upload');
+  assert.ok(ev, 'file selection in the nested late-attached shadow root is reported');
 });
 
 test('oversized pastes are bounded before scanning and encoding (P3-5)', async () => {
