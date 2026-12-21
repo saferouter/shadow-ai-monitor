@@ -58,8 +58,38 @@ app actually has maps onto the paths above.
 | Writesonic (`writesonic.com`) | 3 | productivity-ai | yes | — | text: covered — paste and dragged text are inspected per class<br>file-upload: covered — drops, file-picker selections, and files pasted from the desktop |
 | Grammarly (`app.grammarly.com`) | 3 | productivity-ai | yes | extension, desktop | text: covered — paste and dragged text are inspected per class<br>connectors: **not covered** — server-side integrations never transit the browser |
 
+## Surfaces beyond the browser
+
+The per-app table marks every vendor surface the extension does not
+cover. That is inherent to a browser agent: it can only see what
+transits a page it runs in. Where people use AI outside that page, a
+different control layer is required — the agent is one part of a
+posture, never all of it (docs/THREAT-MODEL.md: "a control that
+raises cost and creates visibility, not a sandbox"). The one
+in-browser gap is hand-typed text, listed in the gaps below.
+
+| Where AI is used instead | Why the extension cannot see it | What covers it instead |
+|---|---|---|
+| Vendor mobile app | nothing done there opens a page the content script can run in | MDM: allowlist or remove the app; the vendor's enterprise data controls |
+| Vendor desktop app | a native process outside the browser — no DOM events to hook | endpoint DLP or an egress proxy, or block the binary outright |
+| IDE integration (Cursor, Replit, ...) | runs inside the editor process, not in a Chromium page | approved-tooling policy plus endpoint/egress controls |
+| Direct API use (keys, scripts, SDKs) | server-to-server or CLI — no page load, no events | API-key governance and SSO; enterprise terms with the vendor |
+| The vendor's own browser extension | a different extension context — content scripts do not inject into it | an extension allowlist in the admin console |
+| Embedded surfaces (Office add-ins, WhatsApp) | run inside host apps outside the instrumented page | the same layer as desktop apps: MDM and endpoint policy |
+| Connectors and server-side flows | the vendor backend fetches data on the user's behalf; nothing transits the employee's browser | vendor admin: inventory connectors, set retention terms |
+| Other browsers (Firefox, Safari, ...) | the agent runs only on managed Chromium | standardize the fleet on Chrome/Edge via policy |
+
 ## Known gaps (verified in code, stated plainly)
 
+- **Typed text is not captured — by design.** The content script
+  observes paste, drop and file-input change — the submission moments
+  — and registers no keystroke or input-field listeners: watching a
+  person type is keylogging everything they enter on the page, a line
+  this agent does not cross (docs/PRIVACY.md — only pasted, dropped or
+  selected text is read, at the moment of submission; docs/THREAT-MODEL.md
+  lists hand-typing as a deliberate out-of-scope path). A hand-typed
+  prompt therefore never reaches the classifier — and even captured
+  text leaves the device as per-class counts, never content.
 - **Clipboard-read APIs are not intercepted.** The listeners see
   `paste` events; a page that calls `navigator.clipboard.readText()`
   or `read()` reads the clipboard without a paste event. Sites in the

@@ -53,6 +53,10 @@ A determined or careless user with a managed device can:
   `isTrusted: false` events, so page scripts cannot inject events or trigger
   blocks.
 
+`docs/COVERAGE.md` spells out the same list from the coverage side, and its
+*Surfaces beyond the browser* table maps each non-browser path to the
+control that covers it instead.
+
 Blocking is also **best-effort at the page layer**: a page's own event
 listener can still read the clipboard event before or after ours. Treat the
 agent as a control that raises cost and creates visibility, not a sandbox.
