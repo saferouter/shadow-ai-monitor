@@ -18,48 +18,111 @@
   if (!app) return;
 
   let policy = SR.defaultPolicy();
+  // Until the first policy answer arrives the composed policy is unknown.
+  // Submissions in that brief window are stopped and processed once the
+  // real policy lands, instead of being judged by the built-in default
+  // (a managed `block` must not miss a very early paste — P3-4).
+  let policyReady = false;
+  const pendingSubmissions = [];
   let visitReported = false;
+
+  // Long pastes are scanned up to this many characters so a hostile page
+  // or an accidental multi-megabyte copy cannot pin the renderer in
+  // regex normalization and UTF-8 encoding (P3-5). The cap is in
+  // characters; the encoded size is bounded by ~4x this.
+  const MAX_PASTE_CHARS = 1024 * 1024;
+
+  function drainPending() {
+    const queued = pendingSubmissions.splice(0);
+    for (const item of queued) {
+      try {
+        if (item.kind === 'paste') {
+          handlePasteData(item.files, item.text, () => {});
+        } else if (item.kind === 'drop') {
+          handleDropData(item.files, item.text, () => {});
+        } else if (item.kind === 'change') {
+          const decided = SR.uploadDecision(policy, host);
+          handleUpload('upload', item.files, item.bytes, { decided, input: item.input });
+        }
+      } catch (e) { /* never break the page */ }
+    }
+  }
 
   function refreshPolicy() {
     try {
       chrome.runtime.sendMessage({ type: 'sam:policy-request' }, (resp) => {
-        if (!resp || !resp.policy) return;
+        if (chrome.runtime.lastError) {
+          if (!policyReady) { policyReady = true; drainPending(); }
+          return;
+        }
+        if (!resp || !resp.policy) {
+          if (!policyReady) { policyReady = true; drainPending(); }
+          return;
+        }
         policy = SR.mergePolicy(SR.defaultPolicy(), resp.policy);
+        if (!policyReady) {
+          policyReady = true;
+          drainPending();
+        }
         if (!visitReported && policy.reportVisits) {
           visitReported = true;
           report('visit', 'allowed', {}, 0);
         }
       });
-    } catch (e) { /* extension context invalidated (e.g. after an update) */ }
+    } catch (e) {
+      /* extension context invalidated (e.g. after an update) */
+      if (!policyReady) { policyReady = true; drainPending(); }
+    }
   }
-  refreshPolicy();
-  setInterval(refreshPolicy, 5 * 60 * 1000);
 
   // The toast lives in a closed shadow root: the page cannot restyle,
   // read or remove the message node (only the empty host element).
   let toastHost = null;
   let toastBox = null;
   let toastTimer = null;
+  let lastToastAt = 0;
+
+  function createToastHost() {
+    toastHost = document.createElement('div');
+    toastHost.id = 'sam-toast';
+    // Defensive inline properties: the page does not own the host's
+    // visibility either. Inline !important outranks page stylesheets.
+    try {
+      const st = toastHost.style;
+      if (st && typeof st.setProperty === 'function') {
+        st.setProperty('display', 'block', 'important');
+        st.setProperty('visibility', 'visible', 'important');
+        st.setProperty('opacity', '1', 'important');
+        st.setProperty('position', 'fixed', 'important');
+        st.setProperty('z-index', '2147483647', 'important');
+      }
+    } catch (e) { /* style API unavailable */ }
+    (document.body || document.documentElement).appendChild(toastHost);
+    toastBox = document.createElement('div');
+    toastBox.setAttribute('role', 'alert');
+    toastBox.style.cssText =
+      'display:block;position:fixed;left:16px;bottom:16px;z-index:2147483647;max-width:360px;' +
+      'background:#111827;color:#e5e7eb;border:1px solid #f59e0b;' +
+      'border-radius:10px;padding:12px 14px;font:13px/1.45 system-ui,sans-serif;' +
+      'box-shadow:0 8px 24px rgba(0,0,0,.35);';
+    toastHost.attachShadow({ mode: 'closed' }).appendChild(toastBox);
+  }
 
   function showToast(message, kind, ctx) {
     try {
+      // A page removing the host node leaves our cached reference detached;
+      // check connectivity and rebuild instead of mutating an invisible
+      // node (P3-3). Keep the throttle timestamp in a closure so page
+      // scripts cannot reset it through dataset.
+      if (toastHost && toastHost.isConnected === false) {
+        toastHost = null;
+        toastBox = null;
+      }
       const now = Date.now();
       // Throttle repeats, but a block must always be shown.
-      if (kind !== 'block' && toastHost && now - Number(toastHost.dataset.at || 0) < 8000) return;
-      if (!toastHost) {
-        toastHost = document.createElement('div');
-        toastHost.id = 'sam-toast';
-        (document.body || document.documentElement).appendChild(toastHost);
-        toastBox = document.createElement('div');
-        toastBox.setAttribute('role', 'alert');
-        toastBox.style.cssText =
-          'display:block;position:fixed;left:16px;bottom:16px;z-index:2147483647;max-width:360px;' +
-          'background:#111827;color:#e5e7eb;border:1px solid #f59e0b;' +
-          'border-radius:10px;padding:12px 14px;font:13px/1.45 system-ui,sans-serif;' +
-          'box-shadow:0 8px 24px rgba(0,0,0,.35);';
-        toastHost.attachShadow({ mode: 'closed' }).appendChild(toastBox);
-      }
-      toastHost.dataset.at = String(now);
+      if (kind !== 'block' && toastHost && now - lastToastAt < 8000) return;
+      if (!toastHost) createToastHost();
+      lastToastAt = now;
       const msg = document.createElement('div');
       msg.textContent = message;
       toastBox.replaceChildren(msg);
@@ -176,18 +239,30 @@
     return `Shadow AI Monitor: ${what}. You are sending personal information to an AI service — remove it, or use an approved tool.`;
   }
 
+  function stopEvent(e) {
+    try { if (e && typeof e.preventDefault === 'function') e.preventDefault(); } catch (err) { /* ignore */ }
+    try {
+      if (e && typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      else if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    } catch (err) { /* ignore */ }
+  }
+
   // ---- text submissions (paste, dragged text) ---------------------------
   // One path for both: scan, act, report, and offer the escape hatch.
-  // `prevent` stops the submission when policy blocks.
+  // Blocking is content-conditional: text without a recognized identifier
+  // never triggers an action (P3-1). `prevent` stops the submission when
+  // policy blocks.
   // The toast context carries the COUNTS OBJECT — the contest event is
   // built from it, and an array of class names would serialize as a JSON
   // array with a NaN total (rejected by the collector; 2026-12-20 review
   // §1-ter-1). The display/action helpers still take the names array.
   function handleText(type, text, prevent) {
-    const { counts, total, strongCounts, strongTotal } = SR.countMatches(text);
+    if (!text) return;
+    const scanned = text.length > MAX_PASTE_CHARS ? text.slice(0, MAX_PASTE_CHARS) : text;
+    const { counts, total, strongCounts, strongTotal } = SR.countMatches(scanned);
     if (!total) return;
     const names = Object.keys(counts);
-    const bytes = new TextEncoder().encode(text).length;
+    const bytes = new TextEncoder().encode(scanned).length;
     const action = SR.effectiveAction(policy, host, names);
     if (action === 'block') prevent();
     const event = report(type, outcome(action), counts, bytes, {
@@ -204,12 +279,7 @@
     }
   }
 
-  // ---- paste of text and/or files ---------------------------------------
-  document.addEventListener('paste', (e) => {
-    let clipFiles = [];
-    let text = '';
-    try { clipFiles = Array.from((e.clipboardData && e.clipboardData.files) || []); } catch (err) { clipFiles = []; }
-    try { text = (e.clipboardData && e.clipboardData.getData('text/plain')) || ''; } catch (err) { text = ''; }
+  function handlePasteData(clipFiles, text, prevent) {
     // A pasted file (a screenshot or PDF copied from the desktop) is an
     // upload, not text: same rules as a drop — the synchronous decision can
     // prevent it, the scan then enriches the report. It is REPORTED as an
@@ -220,10 +290,7 @@
       let bytes = 0;
       for (const f of clipFiles) bytes += f.size || 0;
       const action = SR.uploadDecision(policy, host);
-      if (action === 'block') {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+      if (action === 'block') prevent();
       handleUpload('upload', clipFiles, bytes, { decided: action });
       // A clipboard can carry text alongside the file — a cells-and-image
       // copy from a spreadsheet is the classic case. The text is a
@@ -232,37 +299,69 @@
       // upload and the text; `bytes` distinguishes them.)
     }
     if (!text) return;
-    handleText('paste', text, () => {
-      e.preventDefault();
-      e.stopPropagation();
-    });
-  }, true);
+    handleText('paste', text, prevent);
+  }
+
+  // ---- paste of text and/or files ---------------------------------------
+  // Capture listeners live on `window` at document_start so the page's own
+  // document/window listeners do not run first, and blocking stops the
+  // remaining listeners on the node as well (P2-8). Synthetic events from
+  // page scripts are ignored: telemetry reflects real user actions (P1-11).
+  function onPaste(e) {
+    if (!e || e.isTrusted !== true) return;
+    let clipFiles = [];
+    let text = '';
+    try { clipFiles = Array.from((e.clipboardData && e.clipboardData.files) || []); } catch (err) { clipFiles = []; }
+    try { text = (e.clipboardData && e.clipboardData.getData('text/plain')) || ''; } catch (err) { text = ''; }
+    if (!clipFiles.length && !text) return;
+    if (!policyReady) {
+      stopEvent(e);
+      pendingSubmissions.push({ kind: 'paste', files: clipFiles, text });
+      return;
+    }
+    handlePasteData(clipFiles, text, () => stopEvent(e));
+  }
 
   // ---- uploads (file drop, file input) ----------------------------------
   //
-  // A drop cannot be withdrawn once handled, so its block decision stays
-  // synchronous and size-based; the on-device content scan (SR.scanFiles,
-  // capped at SR.SCAN_LIMIT bytes) then enriches the report. A file input
-  // can be stopped after the scan only when the site uploads on form
-  // submit: clearing the input reliably stops that flow. Sites that upload
-  // the moment a file is selected run their own change handler first — a
-  // capture-phase listener cannot guarantee to preempt them — so for those
-  // a per-class block is best-effort. The synchronous size-based block
-  // (stopPropagation above) holds for every site.
+  // `uploadAction: block` is upload-wide: the decision is made before the
+  // content is known, because a drop cannot be withdrawn once handled and a
+  // site may upload the moment a file is selected. The on-device content
+  // scan (SR.scanFiles, capped at SR.SCAN_LIMIT bytes) then enriches the
+  // report and can escalate per-class rules for file inputs. Pasted text is
+  // different: it is classified synchronously, so `block` applies when an
+  // identifier is detected (P3-1, documented in docs/POLICY.md).
+  //
+  // Report BEFORE toasting, and toast once with the final action, classes
+  // and event id: the escape hatch needs the stored event's id, and every
+  // upload path (input, drop, pasted file) must offer it (P2-1).
   function handleUpload(type, files, bytes, opts) {
     const decided = opts.decided != null ? opts.decided : SR.uploadDecision(policy, host);
     const input = opts.input || null;
     if (input && decided === 'block') {
       try { input.value = ''; } catch (err) { /* detached input */ }
     }
-    if (decided !== 'allow' && decided !== 'audit') toast(messageFor(decided, 0, []), decided);
+    const finish = (action, classes, total, extra) => {
+      const event = report(type, outcome(action), classes, bytes, extra);
+      if (action !== 'allow' && action !== 'audit') {
+        const names = Object.keys(classes || {});
+        toast(messageFor(action, total, names), action, {
+          action: outcome(action),
+          classes: classes || {},
+          bytes,
+          eventId: event && event.eventId,
+        });
+      }
+      return event;
+    };
     if (!policy.uploadScan || typeof SR.scanFiles !== 'function') {
-      report(type, outcome(decided), {}, bytes);
+      // Scanning disabled or deferred: size-only report and toast.
+      finish(decided, {}, 0, {});
       return;
     }
     SR.scanFiles(files).then(
       (scan) => {
-        const names = Object.keys(scan.classes);
+        const names = Object.keys(scan.classes || {});
         let action = decided;
         if (scan.total && input) {
           action = SR.uploadScanDecision(policy, host, names);
@@ -270,31 +369,36 @@
             try { input.value = ''; } catch (err) { /* detached input */ }
           }
         }
-        // Report BEFORE toasting: the escape hatch needs the stored
-        // event's id — a contest whose relatedEventId is absent is
-        // rejected by the collector (2026-12-20 review, §1-ter-1). The
-        // context carries the COUNTS OBJECT, never the names array.
-        const event = report(type, outcome(action), scan.classes, bytes, {
+        finish(action, scan.classes || {}, scan.total || 0, {
           scannedBytes: scan.scannedBytes,
           unscannedFiles: scan.unscannedFiles || 0,
           strongIdentifiers: scan.strongTotal || 0,
           strongClasses: scan.strongCounts || {},
         });
-        if (scan.total && input && action !== decided && action !== 'allow' && action !== 'audit') {
-          toast(messageFor(action, scan.total, names), action, {
-            action: outcome(action),
-            classes: scan.classes,
-            bytes,
-            eventId: event && event.eventId,
-          });
-        }
       },
-      () => report(type, outcome(decided), {}, bytes) // scan failed: size-only report
+      () => finish(decided, {}, 0, {}) // scan failed: size-only report
     );
   }
 
   // ---- drops: files or dragged text -------------------------------------
-  document.addEventListener('drop', (e) => {
+  function handleDropData(files, text, prevent) {
+    if (files.length) {
+      let bytes = 0;
+      for (const f of files) bytes += f.size || 0;
+      // The drop cannot be withdrawn once handled, so blocking stays
+      // synchronous and size-based; the content scan only enriches the
+      // report.
+      const action = SR.uploadDecision(policy, host);
+      if (action === 'block') prevent();
+      handleUpload('drop', files, bytes, { decided: action });
+      return;
+    }
+    if (!text) return;
+    handleText('drop', text, prevent);
+  }
+
+  function onDrop(e) {
+    if (!e || e.isTrusted !== true) return;
     let files = [];
     let text = '';
     try {
@@ -309,37 +413,88 @@
         try { text = dt.getData('text/plain') || ''; } catch (err) { /* protected */ }
       }
     } catch (err) { return; }
-    if (files.length) {
-      let bytes = 0;
-      for (const f of files) bytes += f.size || 0;
-      // The drop cannot be withdrawn once handled, so blocking stays
-      // synchronous and size-based; the content scan only enriches the
-      // report.
-      const action = SR.uploadDecision(policy, host);
-      if (action === 'block') {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-      handleUpload('drop', files, bytes, { decided: action });
+    if (!files.length && !text) return;
+    if (!policyReady) {
+      stopEvent(e);
+      pendingSubmissions.push({ kind: 'drop', files, text });
       return;
     }
-    if (!text) return;
-    handleText('drop', text, () => {
-      e.preventDefault();
-      e.stopPropagation();
-    });
-  }, true);
+    handleDropData(files, text, () => stopEvent(e));
+  }
 
   // ---- file input -------------------------------------------------------
-  document.addEventListener('change', (e) => {
+  function onFileInputChange(e) {
+    if (!e || e.isTrusted !== true) return;
     const input = e.target;
     if (!input || input.tagName !== 'INPUT' || input.type !== 'file') return;
     const files = Array.from(input.files || []);
     if (!files.length) return;
     let bytes = 0;
     for (const f of files) bytes += f.size || 0;
+    if (!policyReady) {
+      stopEvent(e);
+      try { input.value = ''; } catch (err) { /* detached input */ }
+      pendingSubmissions.push({ kind: 'change', files, bytes, input });
+      return;
+    }
     const action = SR.uploadDecision(policy, host);
-    if (action === 'block') e.stopPropagation();
+    if (action === 'block') stopEvent(e);
     handleUpload('upload', files, bytes, { decided: action, input });
-  }, true);
+  }
+
+  // Inputs inside a shadow root do not bubble their `change` event out to
+  // the document (change is not composed). Discover shadow hosts as they
+  // appear (open or closed via chrome.dom, where available) and listen on
+  // each root directly (P2-9).
+  const shadowHooked = new WeakSet();
+  function hookShadowRoot(root) {
+    if (!root || shadowHooked.has(root)) return;
+    shadowHooked.add(root);
+    try { root.addEventListener('change', onFileInputChange, true); } catch (e) { /* ignore */ }
+  }
+
+  function inspectNode(node) {
+    if (!node || node.nodeType !== 1) return;
+    const stack = [node];
+    while (stack.length) {
+      const el = stack.pop();
+      let root = null;
+      try {
+        if (chrome.dom && typeof chrome.dom.openOrClosedShadowRoot === 'function') {
+          root = chrome.dom.openOrClosedShadowRoot(el);
+        }
+      } catch (e) { root = null; }
+      if (!root) {
+        try { root = el.shadowRoot || null; } catch (e) { root = null; }
+      }
+      if (root) {
+        hookShadowRoot(root);
+        try {
+          for (const child of Array.from(root.children || [])) stack.push(child);
+        } catch (e) { /* ignore */ }
+      }
+      try {
+        for (const child of Array.from(el.children || [])) stack.push(child);
+      } catch (e) { /* ignore */ }
+    }
+  }
+
+  window.addEventListener('paste', onPaste, true);
+  window.addEventListener('drop', onDrop, true);
+  window.addEventListener('change', onFileInputChange, true);
+
+  try {
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      const observer = new MutationObserver((records) => {
+        for (const r of records) {
+          for (const n of Array.from(r.addedNodes || [])) inspectNode(n);
+        }
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      inspectNode(document.documentElement);
+    }
+  } catch (e) { /* observer unavailable in some embedded frames */ }
+
+  refreshPolicy();
+  setInterval(refreshPolicy, 5 * 60 * 1000);
 })();

@@ -15,12 +15,16 @@ metadata so you can see the pattern.
 ## What it stops
 
 - **Paste submissions** on the 28 registry AI services: synchronously
-  prevented when policy says block.
-- **Drag-dropped files**, same synchronous decision.
+  prevented when policy says block *and* a governed identifier is detected
+  (text blocking is content-conditional).
+- **Drag-dropped files and pasted files**: an upload-wide block (`uploadAction`
+  or the site action) prevents the submission synchronously, before content is
+  known.
 - **File-input uploads**: the selection is cleared and the site's change
   handler is stopped when policy blocks — reliably for sites that upload on
   form submit, best-effort for sites that upload the instant a file is
-  selected (their handler may run before a capture-phase listener).
+  selected (their handler may run before a capture-phase listener). A
+  per-class scan can escalate a file input to block.
 - **Nothing at the network level.** It is deliberately not a proxy: no traffic
   is rewritten, intercepted or held.
 
@@ -40,7 +44,14 @@ A determined or careless user with a managed device can:
 - disable the extension if they have admin rights on the device — managed
   installs resist removal (`ExtensionInstallForcelist`), a user-installed
   one does not;
-- upload inside a container/VM or from a different profile.
+- upload inside a container/VM or from a different profile;
+- use a JavaScript file picker (`showOpenFilePicker`) or a programmatic upload
+  that never fires a browser-trusted paste/drop/change event, or use an input
+  in a closed shadow root where `chrome.dom.openOrClosedShadowRoot` is
+  unavailable (best-effort hooks);
+- spoof telemetry with synthetic DOM events: the content script ignores
+  `isTrusted: false` events, so page scripts cannot inject events or trigger
+  blocks.
 
 Blocking is also **best-effort at the page layer**: a page's own event
 listener can still read the clipboard event before or after ours. Treat the
@@ -56,8 +67,16 @@ covers what those miss — the content of a submission to an allowed site.
   tamper resistance starts at `chrome.storage.managed` (docs/POLICY.md).
 - **The registry is trusted.** It decides where the agent activates. It is
   built into releases; changes ship through the same review.
-- **The governance endpoint is trusted.** It receives metadata about
-  employees' submissions, including device id and (if configured) identity.
+- **The governance endpoint is trusted and must speak the v1 acknowledgement.**
+  It receives metadata about employees' submissions, including device id and
+  (if configured) identity. A non-JSON `200` (proxy login page, plain webhook)
+  is treated as undelivered and retried, not accepted.
+- **Administrative sources are authenticated by the browser.** Managed
+  storage is the only source the monitored user cannot edit; under managed
+  policy local `policyUrl`/`policyToken` are discarded, and an unreadable
+  managed store fails closed with a `warn` floor. Without managed policy the
+  local user can edit overrides, endpoint and cached remote policy (see
+  `docs/POLICY.md`).
   Deploy it inside the perimeter, use TLS in front, rotate the token.
 
 ## Data handling

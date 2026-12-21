@@ -20,7 +20,7 @@
     // with strongIdentifiers when that rides along too.
     const strongCounts = input.strongClasses || {};
     const strongClasses = Object.keys(strongCounts)
-      .filter((k) => k in classes && Number(strongCounts[k]) > 0)
+      .filter((k) => Object.prototype.hasOwnProperty.call(classes, k) && Number(strongCounts[k]) > 0)
       .reduce((m, k) => Object.assign(m, { [k]: Number(strongCounts[k]) || 0 }), {});
     // UUIDs let collectors dedupe; the compact form is the fallback for
     // contexts without crypto.randomUUID.

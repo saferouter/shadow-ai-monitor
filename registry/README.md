@@ -13,23 +13,21 @@ source of truth; `npm run build` turns it into the extension's site matches.
   "tier": 1,
   "type": "general-chat",
   "capabilities": ["text", "file-upload", "image-upload"],
-  "surfaces": ["web", "mobile"],
-  "policy": "monitor"
+  "surfaces": ["web", "mobile"]
 }
 ```
 
 | Field | Meaning |
 |---|---|
-| `domain` | Exact hostname. Subdomains are matched by the extension. |
+| `domain` | Exact hostname. The generated manifest matches the domain and its subdomains. |
 | `name` | Display name. |
 | `tier` | 1 mainstream chat · 2 other chat/research · 3 AI-enabled workplace apps. |
 | `type` | general-chat · document-ai · research-ai · coding-ai · developer-ai · productivity-ai. |
 | `capabilities` | text · file-upload · image-upload · voice · connectors. |
 | `surfaces` | web · desktop · mobile · extension · ide · api · office-embedded · whatsapp-embedded. |
 | `paths` | Optional path scope (e.g. `/chat*`). Omitted = whole host. |
-| `policy` | `monitor` (warn and record) or `block` (deny submissions by default). |
 
-The full JSON Schema is in [`schema.json`](schema.json).
+The registry is a catalogue of sites only — it carries no enforcement policy. Whether a site warns or blocks is administrator-configured (see [`docs/POLICY.md`](../docs/POLICY.md)). The full JSON Schema is in [`schema.json`](schema.json).
 
 ## Adding an app
 

@@ -6,18 +6,19 @@
 > as it is, not as it should be.
 
 The extension instruments the **web surface only**: capture-phase
-document listeners for paste, drop, and file-input change, plus a
-one-shot visit report. Everything below is limited by that.
+window listeners for paste, drop, and file-input change (plus shadow-root
+input hooks), and a one-shot visit report. Only browser-trusted events
+(`isTrusted`) are acted on. Everything below is limited by that.
 
 ## Submission paths (identical on every registered site)
 
 | Submission path | Reported | Enforcement available | Notes |
 |---|---|---|---|
-| Paste: text | yes | per-class **block** (preventDefault) — the text is inspectable before the site sees it | counts computed on-device; toast on warn/block |
-| Paste: file(s) (screenshot, PDF copied from the desktop) | yes (as `upload`) | **size-based block only** — the decision is synchronous, the on-device scan only enriches the report afterward | a clipboard can carry text alongside the file: both are reported as separate events |
-| Drag-and-drop: file(s) | yes (as `drop`) | **size-based block only** — a drop cannot be withdrawn once handled | scan enriches the report; it cannot undo |
-| Drag-and-drop: text | yes (as `drop`) | per-class **block** (preventDefault) | a file drag exposes its local path as text/plain — deliberately not scanned (a filename is not submitted text) |
-| File picker (`<input type="file">`) | yes (as `upload`) | reliable **size-based** stop; per-class block is **best-effort** — sites that upload the moment a file is selected run their own handler first | the input is cleared after the scan, which stops submit-time upload flows |
+| Paste: text | yes | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | counts computed on-device; toast on warn/block; only browser-trusted events are inspected; text beyond 1 MiB is truncated for the scan |
+| Paste: file(s) (screenshot, PDF copied from the desktop) | yes (as `upload`) | **upload-wide block** (site/`uploadAction` decision) — synchronous, before content is known; the scan only enriches the report afterward | a clipboard can carry text alongside the file: both are reported as separate events |
+| Drag-and-drop: file(s) | yes (as `drop`) | **upload-wide block** (site/`uploadAction` decision) — a drop cannot be withdrawn once handled; scan only enriches the report | only browser-trusted drops are inspected |
+| Drag-and-drop: text | yes (as `drop`) | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | a file drag exposes its local path as text/plain — deliberately not scanned (a filename is not submitted text) |
+| File picker (`<input type="file">`) | yes (as `upload`) | upload-wide **stop** when the decision is block; the per-class scan can further escalate and clears the input, **best-effort** — sites that upload the moment a file is selected run their own handler first | inputs in shadow DOM (open or closed, via `chrome.dom.openOrClosedShadowRoot`) are hooked best-effort; the input is cleared after the scan, which stops submit-time upload flows |
 | Page visit | yes (once per load, when policy enables) | none — audit only | carries no identifier counts by contract |
 
 ## Per-application coverage
@@ -71,9 +72,30 @@ app actually has maps onto the paths above.
 - **Connectors and server-side flows never transit the browser** —
   the extension cannot see data an app fetches on the user's behalf
   from its own backend.
+- **Synthetic browser events are ignored.** Only browser-trusted
+  (`isTrusted`) paste, drop and change events are inspected, so page
+  scripts dispatching synthetic events cannot spoof telemetry or trigger
+  blocks. A real user action is still required for coverage.
+- **Custom JavaScript pickers and programmatic uploads are not seen.**
+  A site that calls `showOpenFilePicker()` or uploads a file it built
+  in script without an `<input type="file">`, drop or paste event is
+  not intercepted. Shadow-DOM inputs are hooked best-effort via
+  `MutationObserver` plus `chrome.dom.openOrClosedShadowRoot` (closed
+  roots where that API is unavailable are missed).
+- **PDF scanning is best-effort text extraction.** FlateDecode
+  content-stream text operators are read; image-only/scanned,
+  encrypted, non-Flate and glyph-ID-only PDFs (no usable ToUnicode
+  mapping) yield no text and are counted in `unscannedFiles` rather
+  than claimed as scanned. Large PDFs over the 5 MB scan cap stay
+  size-only and are reported unscanned.
+- **Office scanning reads text nodes only.** DOCX/XLSX/PPTX parts are
+  inflated under a cap and text nodes extracted; macros, charts,
+  comments and embedded objects are not scanned, and legacy binary
+  formats (.doc/.xls/.ppt) stay size-only.
 - **Unregistered sites are not instrumented at all** — the manifest
-  matches only the registry domains. This is the registry's job, and
-  `scripts/build.mjs` regenerates the matches from it.
+  matches only the registry domains and their subdomains. This is the
+  registry's job, and `scripts/build.mjs` regenerates the matches from
+  it.
 - **Sub-frames are covered**: the content script runs with
   `all_frames: true`, so embedded editors inside a registered page
   are in scope.

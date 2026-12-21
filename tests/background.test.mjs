@@ -33,6 +33,11 @@ function makeWorker(opts = {}) {
     console,
     Date,
     URL,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    TextEncoder,
+    TextDecoder,
     crypto: { randomUUID: () => `uuid-${++uuids}` },
     fetch: async (url, o) => {
       state.fetches.push({ url, opts: o });
@@ -63,6 +68,7 @@ function makeWorker(opts = {}) {
         managed: {
           get: async () => {
             await tick();
+            if (opts.managedGetError) throw new Error('managed storage unavailable');
             return state.managed;
           },
         },
@@ -199,7 +205,7 @@ test('the flush alarm drains the queue once the worker is ready', async () => {
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://gov.example' } },
     stored: { eventQueue: [pasteEvent('e0')], reporterMeta: { destination: 'https://gov.example' } }, // restored from a previous worker life
-    fetch: async () => ({ ok: true, status: 200 }),
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }),
   });
   await w.settle();
   assert.equal(w.state.local.eventQueue.length, 1, 'restored events wait for the alarm');
@@ -216,7 +222,7 @@ test('a fresh cached remote policy survives a restart; an expired one does not',
   // A previous worker life fetched and cached a remote document recently.
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://gov.example', policyUrl: 'https://gov.example/policy' } },
-    stored: { remotePolicyCache: { doc: { defaultAction: 'block', perSite: { 'x.com': 'block' } }, at: Date.now() - 60_000 } },
+    stored: { remotePolicyCache: { doc: { defaultAction: 'block', perSite: { 'x.com': 'block' } }, at: Date.now() - 60_000, url: 'https://gov.example/policy' } },
     fetch: async () => ({ ok: false, status: 599 }), // the refresh fails this life
   });
   await w.settle();
@@ -224,7 +230,7 @@ test('a fresh cached remote policy survives a restart; an expired one does not',
   assert.equal(resp.policy.defaultAction, 'block', 'the fresh cached document governs');
   assert.equal(resp.policy.perSite['x.com'], 'block');
   assert.equal(resp.remotePolicy.state, 'current', 'and the popup is told so');
-  assert.match(resp.remotePolicy.error, /599/, 'a failing refresh is named even while the fresh document holds');
+  assert.equal(w.state.fetches.length, 0, 'a fresh cache within refreshMinutes suppresses the startup fetch (P2-12)');
 
   // Past the TTL the same document no longer speaks for the
   // administrator: the posture falls back to local + managed, and the
@@ -232,7 +238,7 @@ test('a fresh cached remote policy survives a restart; an expired one does not',
   // over as soon as the fetch succeeds — it trails startup.)
   const w3 = makeWorker({
     managed: { governance: { endpoint: 'https://gov.example', policyUrl: 'https://gov.example/policy' } },
-    stored: { remotePolicyCache: { doc: { defaultAction: 'block', perSite: { 'x.com': 'block' } }, at: Date.now() - 25 * 60 * 60 * 1000 } },
+    stored: { remotePolicyCache: { doc: { defaultAction: 'block', perSite: { 'x.com': 'block' } }, at: Date.now() - 25 * 60 * 60 * 1000, url: 'https://gov.example/policy' } },
     fetch: async () => ({ ok: false, status: 599 }),
   });
   await w3.settle();
@@ -360,7 +366,7 @@ test('a destination change whose quarantine write fails keeps the events and say
     managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
     stored: { eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')], reporterMeta: { destination: 'https://org-a.example' } },
     failSetFor: (k) => k === 'eventQueue:quarantined', // the parking write fails
-    fetch: async () => ({ ok: true, status: 200 }),
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }),
   });
   await w.settle();
 
@@ -433,7 +439,7 @@ test('quarantined events are never delivered to the new destination', async () =
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
     stored: { eventQueue: [pasteEvent('held-1')], reporterMeta: { destination: 'https://org-a.example' } },
-    fetch: async () => ({ ok: true, status: 200 }),
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }),
   });
   await w.settle();
   w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
@@ -452,15 +458,21 @@ test('quarantined events are never delivered to the new destination', async () =
   }
 });
 
-test('the discard action records the count and clears the quarantine', async () => {
+test('the discard action records the count and clears the quarantine (local deployment)', async () => {
+  const orgA = { governance: { endpoint: 'https://org-a.example', token: 'ta' } };
+  const orgB = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
   const w = makeWorker({
-    managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
-    stored: { eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')], reporterMeta: { destination: 'https://org-a.example' } },
+    stored: {
+      policyOverrides: orgA,
+      eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')],
+      reporterMeta: { destination: 'https://org-a.example' },
+    },
   });
   await w.settle();
-  w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
-  await w.listeners.changed[0]({}, 'managed');
+  w.state.local.policyOverrides = orgB;
+  await w.listeners.changed[0]({ policyOverrides: { newValue: orgB } }, 'local');
   await w.settle();
+  assert.ok(w.state.local['eventQueue:quarantined'], 're-pointing parked the old queue');
 
   const resp = await w.send({ type: 'sam:discard-quarantine' });
   await w.settle();
@@ -470,6 +482,39 @@ test('the discard action records the count and clears the quarantine', async () 
   assert.equal(w.state.local.quarantineStats.discardedTotal, 2, 'the loss is recorded, not silent');
 });
 
+test('a managed deployment refuses to discard quarantined events (P2-13)', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://org-a.example', token: 'ta' } },
+    stored: { eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')], reporterMeta: { destination: 'https://org-a.example' } },
+  });
+  await w.settle();
+  w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
+  await w.listeners.changed[0]({}, 'managed');
+  await w.settle();
+  const policyResp = await w.send({ type: 'sam:policy-request' });
+  assert.equal(policyResp.managed, true, 'the popup can hide the discard control');
+
+  const resp = await w.send({ type: 'sam:discard-quarantine' });
+  await w.settle();
+  assert.equal(resp.ok, false);
+  assert.equal(resp.error, 'managed');
+  assert.equal(w.state.local['eventQueue:quarantined'].events.length, 2, 'held events are retained');
+  assert.equal(w.state.local.quarantineStats, undefined, 'nothing counted as discarded');
+});
+
+test('managed-storage read failure fails closed instead of letting local overrides take over (P3-6)', async () => {
+  const w = makeWorker({
+    managedGetError: true,
+    stored: { policyOverrides: { defaultAction: 'allow', uploadAction: 'allow', perSite: { 'x.com': 'allow' } } },
+  });
+  await w.settle();
+  const resp = await w.send({ type: 'sam:policy-request' });
+  assert.equal(resp.policy.defaultAction, 'warn', 'the warn floor holds');
+  assert.equal(resp.policy.uploadAction, 'warn');
+  assert.notEqual(resp.policy.perSite['x.com'], 'allow', 'local per-site allow cannot loosen the floor');
+  assert.equal(w.SR.effectiveAction(resp.policy, 'x.com', ['pan']), 'warn');
+});
+
 test('a worker restart adopts the current queue without re-quarantining', async () => {
   // Events in storage belong to the destination they were last queued for
   // (recorded with the queue, 1c-1); a cold wake that re-resolves the same
@@ -477,7 +522,7 @@ test('a worker restart adopts the current queue without re-quarantining', async 
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://gov.example', token: 't' } },
     stored: { eventQueue: [pasteEvent('e0')], reporterMeta: { destination: 'https://gov.example' } },
-    fetch: async () => ({ ok: true, status: 200 }),
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }),
   });
   await w.settle();
   assert.equal(w.state.local['eventQueue:quarantined'], undefined, 'no quarantine on restart');
@@ -518,4 +563,56 @@ test('revoking the permission downgrades the visible delivery mode', async () =>
   await w.listeners.permissionsRemoved[0]();
   await w.settle();
   assert.equal(w.state.local.deliveryMode.mode, 'limited', 'the downgrade is recorded');
+});
+
+test('a discard concurrent with quarantine parking neither loses nor double-counts events (P2-6)', async () => {
+  const orgA = { governance: { endpoint: 'https://org-a.example', token: 'ta' } };
+  const orgB = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
+  const w = makeWorker({
+    stored: {
+      policyOverrides: orgA,
+      eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')],
+      reporterMeta: { destination: 'https://org-a.example' },
+    },
+  });
+  await w.settle();
+  w.state.local.policyOverrides = orgB;
+  // Start the re-point (which parks both events) and immediately request
+  // a discard; both go through the quarantine critical section.
+  const changed = w.listeners.changed[0]({ policyOverrides: { newValue: orgB } }, 'local');
+  const discarded = w.send({ type: 'sam:discard-quarantine' });
+  await changed;
+  const resp = await discarded;
+  await w.settle();
+  const left = w.state.local['eventQueue:quarantined'];
+  const heldCount = left && Array.isArray(left.events) ? left.events.length : 0;
+  const discardedCount = (w.state.local.quarantineStats && w.state.local.quarantineStats.discardedTotal) || 0;
+  assert.equal(heldCount + discardedCount, 2, 'every event is either still held or counted as discarded');
+  assert.ok(resp.ok);
+});
+
+test('re-parking the same events after a failed post-quarantine save does not duplicate them (P3-14)', async () => {
+  let failSave = false;
+  const orgA = { governance: { endpoint: 'https://org-a.example', token: 'ta' } };
+  const orgB = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
+  const w = makeWorker({
+    managed: orgA,
+    stored: { eventQueue: [pasteEvent('held-1'), pasteEvent('held-2')], reporterMeta: { destination: 'https://org-a.example' } },
+    failSetFor: (k) => failSave && k === 'eventQueue',
+  });
+  await w.settle();
+  failSave = true;
+  w.state.managed = orgB;
+  await w.listeners.changed[0]({}, 'managed');
+  await w.settle();
+  assert.equal(w.state.local['eventQueue:quarantined'].events.length, 2, 'parked once');
+  assert.equal(w.state.local.eventQueue.length, 2, 'the queue write failed, leaving the old copy on disk');
+
+  // Simulated restart: the surviving old queue belongs to org A while the
+  // current destination is org B, so it would be parked again.
+  const w2 = makeWorker({ managed: orgB, stored: { ...w.state.local } });
+  await w2.settle();
+  const q = w2.state.local['eventQueue:quarantined'];
+  assert.equal(q.events.length, 2, 'the same eventIds were not duplicated');
+  assert.deepEqual([...q.events.map((e) => e.eventId)], ['held-1', 'held-2']);
 });

@@ -72,14 +72,21 @@ Notes:
 - `subject` is per-OU: set the OU's value so events map to people, not just
   device ids. It cannot be set by the user (see docs/POLICY.md).
 - Policy changes take effect without a restart; the agent re-reads them and
-  re-fetches a remote document (if `governance.policyUrl` is set) on a timer.
+  re-fetches a remote document (if `governance.policyUrl` is set) on its
+  `refreshMinutes` cadence. Under managed policy the local `policyUrl` and
+  `policyToken` fields are ignored (the managed policy is the administrative
+  provenance); put `policyUrl` in managed policy if you need a remote policy
+  document.
+- Events queued for a previous destination are quarantined, never sent. In a
+  managed deployment the popup does not offer discard and the background
+  refuses it, so a monitored user cannot erase held telemetry.
 - The full key reference is `managed-schema.json` and docs/POLICY.md.
 
 ## 4. Run a collector
 
 The events are metadata only (no content), but they are useless in a pile.
 The reference collector — a zero-dependency Node service with SQLite and a
-dashboard — is the `saferouter/collector` repository; the same repo carries
+dashboard — is the `saferouter/shadow-ai-collector` repository; the same repo carries
 the v1 ingest contract (`spec/`) and a black-box conformance suite any
 collector implementation can be certified with. If you run nothing yet, any
 endpoint that stores the batches will do:
@@ -92,9 +99,15 @@ Point `governance.endpoint` at `https://<collector-host>/events` (put real
 TLS in front — a reverse proxy is enough). The extension only ever speaks
 HTTPS to the collector; it will refuse an `http://` endpoint.
 
-Any endpoint that accepts `POST { schemaVersion, events: [...] }` with a
-bearer token works — the format is documented in docs/EVENT-SCHEMA.md, and
-OCSF-shaped export is available from the collector.
+The endpoint must speak the v1 ingest contract: accept
+`POST { schemaVersion, events: [...] }` with a bearer token and answer `200`
+with `content-type: application/json` and the acknowledgement object
+(`accepted`, `duplicates`, `invalid`, `storageFailed`, `errors`). A plain
+webhook that returns an empty/HTML 200 (or any non-JSON body, such as a
+captive portal or SSO login page) is **not** a valid governed collector: the
+agent holds the batch and retries with backoff, and redirects are rejected.
+The format is documented in docs/EVENT-SCHEMA.md and the collector's `spec/`,
+and OCSF-shaped export is available from the collector.
 
 ## 5. Verify
 

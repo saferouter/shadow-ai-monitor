@@ -83,11 +83,18 @@
       ? 60000
       : Math.max(0, rawBase);
     const fetchImpl = opts.fetchImpl || ((...a) => fetch(...a));
+    const fetchTimeoutMs = opts.fetchTimeoutMs === undefined
+      ? 30000
+      : Math.max(1, Number(opts.fetchTimeoutMs) || 30000);
     const persist = opts.persist || (() => {});
     let endpoint = opts.endpoint || '';
     let token = opts.token || '';
     let queue = (opts.restore || []).slice();
     let inFlight = false;
+    let inFlightBatch = null; // the events currently on the wire (never overflow-trimmed)
+    let flushDone = null; // resolves when the in-flight request settles; configure() awaits it
+    let reconfiguring = null; // gate held while configure() awaits quarantine
+    let configureTail = Promise.resolve();
     let headAttempts = 0; // consecutive failures of the current head batch
     let nextAttemptAt = 0; // epoch ms; flush defers until then
     let paused = null; // 'auth' | 'config' while a 401/403/404 is unresolved
@@ -130,6 +137,7 @@
         meta: {
           nextAttemptAt,
           headAttempts,
+          paused: paused || '',
           dropped,
           droppedOverflow,
           rejected,
@@ -158,10 +166,47 @@
     // but it is accounted like every other loss — a compliance popup that
     // under-reports lost events is worse than none.
     function trim() {
+      // Never evict a batch that is on the wire: if the response succeeds
+      // the event was delivered, and if it fails it belongs to the retry
+      // path — either way it is not an overflow loss. Evict the oldest
+      // *waiting* event; if every queued event is in flight, the newest
+      // arrival is the one that cannot be retained.
       while (queue.length > maxQueue) {
-        queue.shift();
+        const inFlightSet = inFlightBatch ? new Set(inFlightBatch) : null;
+        const idx = inFlightSet
+          ? queue.findIndex((e) => !inFlightSet.has(e))
+          : 0;
+        if (idx === -1) {
+          queue.pop();
+        } else {
+          queue.splice(idx, 1);
+        }
         droppedOverflow += 1;
       }
+    }
+
+    // Remove a settled batch by identity rather than by position: enqueue,
+    // overflow trimming, and reconfiguration may have changed the queue
+    // while the request was in flight. Match eventId when present (the
+    // contract's dedupe key), falling back to object identity for bare
+    // test events.
+    function removeBatch(batch) {
+      const ids = new Map();
+      for (const e of batch) {
+        if (e && e.eventId) ids.set(e.eventId, (ids.get(e.eventId) || 0) + 1);
+      }
+      if (ids.size === 0) {
+        const refs = new Set(batch);
+        queue = queue.filter((e) => !refs.has(e));
+        return;
+      }
+      queue = queue.filter((e) => {
+        if (!e || !e.eventId) return true;
+        const n = ids.get(e.eventId) || 0;
+        if (n <= 0) return true;
+        ids.set(e.eventId, n - 1);
+        return false;
+      });
     }
 
     // Update the destination (the service worker may reload whenever policy
@@ -181,16 +226,19 @@
     // destination at all (a pre-identity build's queue) is quarantined —
     // unprovable provenance is never delivered, and the caller's
     // quarantine store keeps the events rather than destroying them.
-    async function configure(next) {
+    async function configureInner(next) {
       if (!next) return { quarantined: null, quarantineError: null };
       let quarantined = null;
       let quarantineError = null;
+      // Let an already-started request finish before deciding what belongs
+      // to the old destination. New enqueues/flushes wait on the gate set
+      // by configure(), so the queue cannot change underneath the handoff.
+      if (flushDone) { try { await flushDone; } catch (e) { /* flush settles itself */ } }
       if (typeof next.endpoint === 'string') {
         const previous = endpoint;
         const previousIdentity = destinationOf(previous);
         const pendingRestore = restored; // a failed quarantine must not consume
-        endpoint = next.endpoint; // the restored queue's pending decision
-        const nextIdentity = destinationOf(endpoint);
+        const nextIdentity = destinationOf(next.endpoint);
         let adopt = true;
         let adoptFrom = previous;
         if (restored !== null) {
@@ -200,7 +248,6 @@
           // nothing prior to leak from, so they are adopted.
           adopt = restored.identity === '' || restored.identity === nextIdentity;
           adoptFrom = previous || restored.identity || 'unknown (queue persisted without a destination)';
-          restored = null;
         } else if (previousIdentity && nextIdentity !== previousIdentity) {
           // Mid-life re-point: the queue was built under the old identity.
           adopt = false;
@@ -224,34 +271,62 @@
               quarantineError = String((e && e.message) || e);
             }
             if (!stored) {
-              endpoint = previous;
               restored = pendingRestore;
               paused = 'quarantine';
               if (!quarantineError) quarantineError = 'quarantine write failed';
-              return { quarantined: null, quarantineError };
+              const failedSave = await save();
+              return {
+                quarantined: null,
+                quarantineError,
+                durable: failedSave.durable,
+                persistError: failedSave.error,
+              };
             }
           }
-          quarantined = { destination: adoptFrom, events: queue };
-          queue = [];
+          const parked = queue.slice();
+          quarantined = { destination: adoptFrom, events: parked };
+          removeBatch(parked); // remove only the events actually quarantined
           headAttempts = 0; // retry state belongs to the old destination too
           nextAttemptAt = 0;
           // The quarantine blocker is resolved — only ever unblock our own
           // pause; an auth pause is resolved by a token rotation.
           if (paused === 'quarantine') paused = null;
         }
-        // Persist the queue's destination so the next restart can make
-        // this same decision instead of guessing.
-        save();
+        // The handoff succeeded: commit the new destination and consume the
+        // restored-queue decision atomically after the quarantine write.
+        restored = null;
+        endpoint = next.endpoint;
       }
       if (typeof next.token === 'string' && next.token !== token) {
+        const hadConfiguredToken = token !== '';
         token = next.token;
-        // A new token is the resolution of a 401/403 pause (rotation);
-        // let the next flush try immediately.
-        paused = null;
-        headAttempts = 0;
-        nextAttemptAt = 0;
+        // A real rotation (from a previously configured token) resolves an
+        // auth pause and resets backoff. The first configure() of a worker
+        // life starts from '' and must not wipe restored retry state (P1-4).
+        if (hadConfiguredToken) {
+          paused = null;
+          headAttempts = 0;
+          nextAttemptAt = 0;
+        }
       }
-      return { quarantined, quarantineError };
+      // Persist the queue/destination/token state and settle the write: a
+      // worker suspended right after a handoff must not resurrect a
+      // quarantined queue and park it twice.
+      const saved = await save();
+      return { quarantined, quarantineError, durable: saved.durable, persistError: saved.error };
+    }
+
+    function configure(next) {
+      if (!next) return Promise.resolve({ quarantined: null, quarantineError: null });
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      reconfiguring = gate;
+      const job = configureTail.then(() => configureInner(next));
+      configureTail = job.then(() => {}, () => {});
+      return job.finally(() => {
+        if (reconfiguring === gate) reconfiguring = null;
+        release();
+      });
     }
 
     // Pull in what a previous worker life persisted: its queue (deduped by
@@ -269,6 +344,9 @@
       if (meta) {
         if (Number.isFinite(meta.nextAttemptAt)) nextAttemptAt = meta.nextAttemptAt;
         if (Number.isFinite(meta.headAttempts)) headAttempts = Math.max(0, meta.headAttempts | 0);
+        if (meta.paused === 'auth' || meta.paused === 'config' || meta.paused === 'quarantine') {
+          paused = meta.paused;
+        }
         if (Number.isFinite(meta.dropped)) dropped = Math.max(0, meta.dropped | 0);
         if (Number.isFinite(meta.droppedOverflow)) droppedOverflow = Math.max(0, meta.droppedOverflow | 0);
         if (Number.isFinite(meta.rejected)) rejected = Math.max(0, meta.rejected | 0);
@@ -301,20 +379,30 @@
       headAttempts += 1;
       const waitMs = Math.max(Math.min(2 ** headAttempts, 60) * baseDelayMs, extraMs || 0);
       nextAttemptAt = Date.now() + waitMs;
-      save(); // persist the backoff: a worker suspended here must resume it
-      return Math.round(waitMs / 60000);
+      // Persist the backoff: a worker suspended here must resume it. The
+      // caller awaits the returned promise so durability is reported.
+      return {
+        minutes: Math.round(waitMs / 60000),
+        saved: save(),
+      };
     }
 
     async function dropBatch(batch, why) {
       dropped += batch.length;
-      queue = queue.slice(batch.length);
+      removeBatch(batch);
       headAttempts = 0;
       nextAttemptAt = 0;
       // A dropped batch must be persisted as dropped before the result
       // returns: a restart that restores the old queue would re-send
       // events the collector already judged unacceptable.
       const saved = await save();
-      return { sent: 0, dropped: batch.length, durable: saved.durable, error: why };
+      return {
+        sent: 0,
+        dropped: batch.length,
+        durable: saved.durable,
+        persistError: saved.error,
+        error: why,
+      };
     }
 
     function pausedMessage() {
@@ -342,7 +430,61 @@
       return Math.max(0, Math.min(when - Date.now(), 60 * 60000));
     }
 
+    // A governed collector acknowledges with the v1 JSON contract:
+    // {accepted, duplicates, invalid, storageFailed, errors}. A 200 from a
+    // captive portal, SSO login page, or arbitrary webhook is not delivery.
+    function ackProblem(body) {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return 'acknowledgement is not a JSON object';
+      }
+      const intAtLeastZero = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+      if (!intAtLeastZero(body.accepted)) return 'acknowledgement is missing accepted';
+      for (const k of ['duplicates', 'invalid', 'storageFailed']) {
+        if (body[k] !== undefined && !intAtLeastZero(body[k])) return `acknowledgement has invalid ${k}`;
+      }
+      if (body.errors !== undefined && !Array.isArray(body.errors)) {
+        return 'acknowledgement errors is not an array';
+      }
+      return '';
+    }
+
+    function fetchWithTimeout(url, init) {
+      if (typeof AbortController === 'undefined') return fetchImpl(url, init);
+      const controller = new AbortController();
+      let timer;
+      const timeout = new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error(`governance request timed out after ${fetchTimeoutMs}ms`));
+        }, fetchTimeoutMs);
+      });
+      return Promise.race([
+        fetchImpl(url, Object.assign({}, init, { signal: controller.signal })),
+        timeout,
+      ]).finally(() => clearTimeout(timer));
+    }
+
+    async function retryOrDrop(batch, why, extraMs) {
+      if (headAttempts + 1 >= maxAttempts) {
+        return await dropBatch(
+          batch,
+          `${why}: ${maxAttempts} attempts failed, dropped ${batch.length}`
+        );
+      }
+      const retry = scheduleRetry(extraMs || 0);
+      const saved = await retry.saved;
+      return {
+        sent: 0,
+        error: `${why} (retry ${headAttempts} in ~${retry.minutes}m)`,
+        durable: saved.durable,
+        persistError: saved.error,
+      };
+    }
+
     async function flush(opts) {
+      // A reconfiguration holds enqueues and flushes until the endpoint,
+      // token and quarantine handoff are committed atomically (P1-2).
+      while (reconfiguring) await reconfiguring;
       if (inFlight || queue.length === 0 || !endpoint) return { sent: 0 };
       // An unresolved quarantine holds EVERYTHING: the queued events belong
       // to the previous destination and were never safely parked, so not
@@ -365,9 +507,13 @@
       }
       inFlight = true;
       const batch = queue.slice(0, maxBatch);
+      inFlightBatch = batch;
+      let releaseFlushDone;
+      flushDone = new Promise((resolve) => { releaseFlushDone = resolve; });
       try {
-        const res = await fetchImpl(endpoint, {
+        const res = await fetchWithTimeout(endpoint, {
           method: 'POST',
+          redirect: 'error',
           headers: Object.assign(
             { 'content-type': 'application/json' },
             token ? { authorization: `Bearer ${token}` } : {}
@@ -380,11 +526,20 @@
             // The collector judged the configuration, not the events: the
             // queue is kept and reporting pauses. The hourly schedule
             // self-heals a transient credential problem; a person (or a
-            // reconfiguration) can force it sooner.
+            // reconfiguration) can force it sooner. Persist the pause so a
+            // worker restart does not reset it (P1-5).
             paused = status === 404 ? 'config' : 'auth';
             headAttempts = 0;
             nextAttemptAt = Date.now() + PAUSE_RETRY_MS;
-            return { sent: 0, deferred: true, paused, error: pausedMessage() };
+            const saved = await save();
+            return {
+              sent: 0,
+              deferred: true,
+              paused,
+              error: pausedMessage(),
+              durable: saved.durable,
+              persistError: saved.error,
+            };
           }
           if (status >= 400 && status < 500 && !RETRYABLE_STATUS.has(status)) {
             return await dropBatch(
@@ -392,15 +547,18 @@
               `governance endpoint ${status}: these events will never be accepted, dropped ${batch.length}`
             );
           }
-          if (headAttempts + 1 >= maxAttempts) {
-            return await dropBatch(
-              batch,
-              `governance endpoint ${status}: ${maxAttempts} attempts failed, dropped ${batch.length}`
-            );
-          }
-          const minutes = scheduleRetry(retryAfterMs(res));
-          return { sent: 0, error: `governance endpoint ${status} (retry ${headAttempts} in ~${minutes}m)` };
+          return await retryOrDrop(batch, `governance endpoint ${status}`, retryAfterMs(res));
         }
+        let body;
+        try {
+          body = await res.json();
+        } catch (e) {
+          // HTML login/captive-portal pages are not delivery. Hold the
+          // batch and treat it like a retryable failure (P1-6).
+          return await retryOrDrop(batch, 'governance endpoint 200: response is not JSON');
+        }
+        const problem = ackProblem(body);
+        if (problem) return await retryOrDrop(batch, `governance endpoint 200: ${problem}`);
         headAttempts = 0;
         nextAttemptAt = 0;
         paused = null; // the destination accepts us again
@@ -422,32 +580,28 @@
         let rejectedWhy = '';
         let retryQueued = 0;
         let sent = batch.length;
-        try {
-          const body = await res.json();
-          if (body && typeof body === 'object') {
-            const n = Number(body.invalid);
-            if (Number.isFinite(n) && n > 0) {
-              rejectedNow = Math.min(n, batch.length);
-              rejected += rejectedNow;
-              const first = body.errors && body.errors[0];
-              rejectedWhy = first && first.error
-                ? `collector rejected ${rejectedNow} event(s), first: ${first.eventId || '?'}: ${first.error}`
-                : `collector rejected ${rejectedNow} event(s)`;
-            }
-            const s = Number(body.storageFailed);
-            if (Number.isFinite(s) && s > 0) {
-              // Not sliced: the batch stays queued for the next flush.
-              // A permanent refusal inside a storage-failing batch is
-              // held too — reclassifying it here would drop an event on
-              // a guess, which is exactly what this parse exists to
-              // prevent. The collector dedupes on redelivery.
-              retryQueued = batch.length;
-              sent = Math.max(0, Math.min(Number(body.accepted) || 0, batch.length));
-              rejectedWhy = `collector storage failure: ${s} event(s) held for retry`;
-            }
-          }
-        } catch (e) { /* body not JSON: nothing to parse, batch stands as sent */ }
-        if (retryQueued === 0) queue = queue.slice(batch.length);
+        let heldWhy = '';
+        const n = Number(body.invalid);
+        if (Number.isFinite(n) && n > 0) {
+          rejectedNow = Math.min(n, batch.length);
+          rejected += rejectedNow;
+          const first = body.errors && body.errors[0];
+          rejectedWhy = first && first.error
+            ? `collector rejected ${rejectedNow} event(s), first: ${first.eventId || '?'}: ${first.error}`
+            : `collector rejected ${rejectedNow} event(s)`;
+        }
+        const s = Number(body.storageFailed);
+        if (Number.isFinite(s) && s > 0) {
+          // Not sliced: the batch stays queued for the next flush.
+          // A permanent refusal inside a storage-failing batch is held
+          // too — reclassifying it here would drop an event on a guess,
+          // which is exactly what this parse exists to prevent. The
+          // collector dedupes on redelivery.
+          retryQueued = batch.length;
+          sent = Math.max(0, Math.min(Number(body.accepted) || 0, batch.length));
+          heldWhy = `collector storage failure: ${s} event(s) held for retry`;
+        }
+        if (retryQueued === 0) removeBatch(batch);
         // Persist the queue (and the counters) before returning: a worker
         // death here must not resurrect a batch the collector already
         // judged, nor lose one it told us to hold.
@@ -458,18 +612,25 @@
           // per-event refusals, as before.
           sent: retryQueued > 0 ? sent : batch.length - rejectedNow,
           rejected: rejectedNow,
+          rejectedReason: rejectedWhy || undefined,
           retryQueued,
-          error: rejectedWhy || undefined,
+          // Per-event schema refusals on an acknowledged 200 are a partial
+          // success, not a transport failure: no `error` so health does not
+          // show the whole flush as FAILED (P2-4 / P3-12).
+          error: heldWhy || undefined,
           durable: saved.durable,
+          persistError: saved.error,
         };
       } catch (e) {
-        if (headAttempts + 1 >= maxAttempts) {
-          return await dropBatch(batch, `${e}: ${maxAttempts} attempts failed, dropped ${batch.length}`);
-        }
-        const minutes = scheduleRetry(0);
-        return { sent: 0, error: `${e} (retry ${headAttempts} in ~${minutes}m)` };
+        return await retryOrDrop(batch, String((e && e.message) || e));
       } finally {
         inFlight = false;
+        inFlightBatch = null;
+        if (flushDone) {
+          const release = releaseFlushDone;
+          flushDone = null;
+          if (release) release();
+        }
       }
     }
 
@@ -480,6 +641,10 @@
     // the caller is told — the old fire-and-forget claimed a durability
     // the storage layer may not have delivered.
     async function enqueue(event) {
+      // An event arriving during a destination handoff waits for the
+      // committed endpoint, so it is queued for the new organisation and
+      // never swept into the old queue's quarantine.
+      while (reconfiguring) await reconfiguring;
       if (!endpoint) return { queued: false, durable: false };
       queue.push(event);
       trim();

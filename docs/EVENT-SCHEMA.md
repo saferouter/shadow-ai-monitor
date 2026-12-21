@@ -86,13 +86,26 @@ export them at informational severity; the event itself is never dropped.
 - `POST` to the configured endpoint, `content-type: application/json`, optional
   `authorization: Bearer <token>`.
 - Batches of up to 20 events, every minute while the queue is non-empty.
+- **A `200` is delivery only if it is the collector's JSON acknowledgement**
+  (`content-type: application/json`, an object with a non-negative integer
+  `accepted` and optional `duplicates`/`invalid`/`storageFailed`/`errors`).
+  Redirects are rejected (`redirect: 'error'`). A non-JSON body (HTML captive
+  portal, SSO login page, empty body) or a JSON object lacking the ack shape is
+  a retryable failure: the batch stays queued and backs off. Plain webhooks
+  that merely return `200` are not valid governed collectors.
+- A `storageFailed` count in an acknowledged response holds the batch for
+  retry (accepted members come back as duplicates and are deduped by
+  `eventId` on redelivery); `invalid` events are permanent per-event refusals,
+  counted and named in the popup rather than shown as a transport failure.
 - Failed deliveries stay queued and are retried with backoff (Retry-After is
   honoured); the queue is bounded at 500 events (the oldest are dropped
-  first). A batch the collector rejects permanently (any 4xx but 408/429) is
-  dead-lettered immediately — it would block every event queued behind it —
-  and the dropped count is surfaced in the popup's health panel. Being
-  offline defers without counting an attempt, so a long offline stretch
-  cannot dead-letter the queue.
+  first). `401`/`403` pause reporting (auth) and `404` pauses (configuration):
+  the queue is kept, the pause is persisted across worker restarts, and an
+  hourly retry self-heals. Other permanent 4xx responses (anything but
+  408/429) dead-letter the batch immediately — it would block every event
+  queued behind it — and the dropped count is surfaced in the popup's health
+  panel. Being offline defers without counting an attempt, so a long offline
+  stretch cannot dead-letter the queue.
 - The queue and the retry state (backoff deadline, attempt count, dropped
   total) are persisted in `chrome.storage.local`, so events and retry
   behaviour survive service worker restarts — a suspended worker does not

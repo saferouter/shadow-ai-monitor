@@ -10,7 +10,8 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
 ## What it does
 
 - **Detects** paste, file drop and file-input submissions on the AI services in
-  the [registry](registry/registry.json) (28 apps at v0.1).
+  the [registry](registry/registry.json) (28 apps at v0.1). The generated
+  manifest matches each registered domain and its subdomains.
 - **Counts Indian identifiers on-device** (PAN, Aadhaar, GSTIN, UPI IDs, mobile
   numbers, ABHA, IFSC, bank accounts, emails, cards) with check-digit validation
   where one exists. The content never leaves the page.
@@ -31,11 +32,20 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
   exists, nothing can loosen it — the strictest value wins per field, and a
   local override cannot carve exceptions out of a managed block.
 - **Warns** the employee in-page. **Blocks** the submission when policy says
-  so — synchronously for pastes and drops; for file inputs, best-effort
-  after a per-class scan (sites that upload the moment a file is selected
-  may act before the agent can stop them).
+  so — for text, only when a governed identifier is detected
+  (content-conditional); for files, `uploadAction`/site block is upload-wide
+  (the decision precedes content, because a drop cannot be withdrawn and a
+  site may upload the moment a file is selected); file inputs can additionally
+  be stopped after the per-class scan (best-effort against sites that act
+  before the agent can stop them).
 - **Reports** a metadata event to any HTTPS endpoint you configure, with a
-  bearer token. No governance endpoint configured = local-only mode.
+  bearer token. No governance endpoint configured = local-only mode, where
+  `allow` and `audit` degrade to `warn`. A governed collector must return the
+  v1 JSON acknowledgement; a plain `200` with an HTML/empty body is held and
+  retried, not treated as delivery.
+- **Ignores synthetic events**: only browser-trusted paste, drop and
+  file-input events are inspected; page scripts dispatching synthetic events
+  cannot inject telemetry or trigger blocks (see "What it does not do").
 - **Never reports silently broken**: site access (optional host permissions
   for the configured origins only), delivery mode, queue depth, dropped and
   held-event counts are all visible in the popup. See "Site access" below.
@@ -55,6 +65,15 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
 - **Blocking is best-effort.** It stops the default insertion, but a page's own
   listener can still read the clipboard event. Treat it as a control, not a
   security sandbox.
+- **Real user input only, and documented gaps.** Synthetic DOM events from
+  page scripts are ignored (`isTrusted`). A site that opens its own file
+  picker in JavaScript (`showOpenFilePicker`) or uploads files without an
+  `<input type="file">`, drop or paste event is not seen. File inputs in
+  shadow DOM (open or closed) are covered on a best-effort basis via
+  `MutationObserver` and `chrome.dom.openOrClosedShadowRoot`.
+- **PDF scanning is best-effort text extraction.** FlateDecode content-stream
+  text is read; image-only/scanned, encrypted or glyph-ID-only PDFs cannot be
+  read and are reported in `unscannedFiles` rather than claimed as scanned.
 
 ## Install (development)
 
@@ -78,7 +97,7 @@ Click the extension → **Open settings**:
 - **Per-site / per-identifier overrides**.
 
 With no governance system configured, the agent never silently allows: an
-`allow` policy degrades to `warn`.
+`allow` or `audit` policy degrades to `warn`.
 
 ### Site access (host permissions)
 
@@ -116,8 +135,13 @@ The agent POSTs batches to your endpoint:
 ] }
 ```
 
-Anything that accepts that envelope works: a collector, a SIEM webhook, an
-internal API. There is no SafeRouter dependency in this repo.
+Any endpoint that accepts that envelope **and answers with the collector JSON
+acknowledgement** (`200`, `content-type: application/json`, an object with
+`accepted` and the ack fields) works: a collector, an internal API, a SIEM
+ingest that speaks the acknowledgement. A plain webhook returning an
+arbitrary `200` (or redirecting to an SSO/captive-portal page) is not a valid
+governed collector — the batch is held and retried. There is no SafeRouter
+dependency in this repo.
 
 ## Layout
 

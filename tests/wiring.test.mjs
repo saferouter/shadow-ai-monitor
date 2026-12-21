@@ -74,3 +74,20 @@ test('the loaded modules expose the content-script API', () => {
   assert.equal(typeof SR.scanFiles, 'function', 'SR.scanFiles missing');
   assert.equal(typeof SR.SCAN_LIMIT, 'number', 'SR.SCAN_LIMIT missing');
 });
+
+test('manifest match patterns cover subdomains as well as the apex (P2-7)', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url)));
+  const matches = manifest.content_scripts[0].matches;
+  assert.ok(matches.includes('https://chatgpt.com/*'), 'apex pattern present');
+  assert.ok(matches.includes('https://*.chatgpt.com/*'), 'subdomain wildcard present');
+  assert.ok(matches.every((m) => /^https:\/\/(?:\*\.)?[a-z0-9.-]+\//.test(m)),
+    'every pattern is an https host (optionally wildcarded)');
+});
+
+test('registry entries and schema carry no unused policy field (P3-2)', () => {
+  const registry = JSON.parse(fs.readFileSync(new URL('../registry/registry.json', import.meta.url)));
+  const schema = JSON.parse(fs.readFileSync(new URL('../registry/schema.json', import.meta.url)));
+  assert.equal(schema.$defs.app.properties.policy, undefined);
+  assert.ok(!schema.$defs.app.required.includes('policy'));
+  assert.ok(registry.apps.every((a) => !('policy' in a)), 'no app carries a policy field');
+});

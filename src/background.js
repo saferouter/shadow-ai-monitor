@@ -46,6 +46,11 @@ let remotePolicy = null;
 // 'current' | 'stale', at?, ageMs?, error? }. Never the document
 // itself; the popup already renders the composed policy.
 let remotePolicyState = { state: 'none' };
+let remotePolicyError = ''; // last refresh error, cleared on success/URL change
+let lastPolicyAttemptAt = 0; // throttles startup refreshes to refreshMinutes
+let policyRefreshSeq = 0; // discards stale overlapping refresh responses
+let policyAbort = null;
+const POLICY_FETCH_TIMEOUT_MS = 30000;
 let deviceId = null;
 
 function isHttps(url) {
@@ -105,38 +110,74 @@ async function ensureAlarms() {
 // configure() awaits this BEFORE clearing its live queue — a rejection
 // leaves the events in the queue (reporting paused) instead of losing
 // them, and the failure reaches the popup (2026-12-20 review, P1-2).
-async function parkQuarantine({ destination, events }) {
-  const stored = await chrome.storage.local.get([QUARANTINE_KEY, 'quarantineStats']);
-  const prior = stored[QUARANTINE_KEY] || {
-    destination,
-    events: [],
-    quarantinedAt: new Date().toISOString(),
-  };
-  const combined = prior.events.concat(events);
-  const overflowed = Math.max(0, combined.length - QUARANTINE_CAP);
-  prior.events = combined.slice(-QUARANTINE_CAP); // cap oldest-first, like the live queue
-  const update = { [QUARANTINE_KEY]: prior };
-  if (overflowed > 0) {
-    // The oldest stranded events past the cap are gone. Every other loss
-    // path is recorded — the human discard counts into discardedTotal
-    // (popup row) and the live queue counts droppedOverflow (1c-4) — so
-    // an overflow may not be the silent one: count it the same way, and
-    // the popup row reads it straight out of quarantineStats.
-    const stats = stored.quarantineStats || { discardedTotal: 0 };
-    stats.overflowTotal = (stats.overflowTotal || 0) + overflowed;
-    stats.lastOverflowAt = new Date().toISOString();
-    update.quarantineStats = stats;
-  }
-  await chrome.storage.local.set(update);
+// Quarantine storage is read-modify-write across two keys; serialize every
+// mutation (parking and discarding) so a discard between a parking read and
+// its write cannot lose parked events or double-count (P2-6).
+let quarantineTail = Promise.resolve();
+function withQuarantineLock(fn) {
+  const run = quarantineTail.then(fn, fn);
+  quarantineTail = run.then(() => {}, () => {});
+  return run;
+}
+
+function parkQuarantine({ destination, events }) {
+  return withQuarantineLock(async () => {
+    const stored = await chrome.storage.local.get([QUARANTINE_KEY, 'quarantineStats']);
+    const prior = stored[QUARANTINE_KEY] || {
+      destination,
+      events: [],
+      quarantinedAt: new Date().toISOString(),
+    };
+    // Idempotent parking: if a crash lands between the quarantine write
+    // and clearing the live queue, a restart parks the same events again.
+    // Deduplicate by eventId so the quarantine holds each event once
+    // (P3-14: duplicates, not loss).
+    const existing = Array.isArray(prior.events) ? prior.events : [];
+    const seen = new Set(existing.map((e) => e && e.eventId).filter(Boolean));
+    const fresh = [];
+    for (const e of events) {
+      const id = e && e.eventId;
+      if (id) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+      }
+      fresh.push(e);
+    }
+    const combined = existing.concat(fresh);
+    const overflowed = Math.max(0, combined.length - QUARANTINE_CAP);
+    prior.events = combined.slice(-QUARANTINE_CAP); // cap oldest-first, like the live queue
+    const update = { [QUARANTINE_KEY]: prior };
+    if (overflowed > 0) {
+      // The oldest stranded events past the cap are gone. Every other loss
+      // path is recorded — the human discard counts into discardedTotal
+      // (popup row) and the live queue counts droppedOverflow (1c-4) — so
+      // an overflow may not be the silent one: count it the same way, and
+      // the popup row reads it straight out of quarantineStats.
+      const stats = stored.quarantineStats || { discardedTotal: 0 };
+      stats.overflowTotal = (stats.overflowTotal || 0) + overflowed;
+      stats.lastOverflowAt = new Date().toISOString();
+      update.quarantineStats = stats;
+    }
+    await chrome.storage.local.set(update);
+  });
+}
+
+function freshRemoteDoc(policyUrl) {
+  // The cached document composes only while it is fresh (1c-8) AND belongs
+  // to the currently configured policy URL (P1-8): removing or changing
+  // the URL must stop a stale document from governing immediately.
+  if (!remotePolicy || !policyUrl) return null;
+  if (remotePolicy.url !== policyUrl) return null;
+  if (Date.now() - remotePolicy.at >= REMOTE_POLICY_TTL_MS) return null;
+  return remotePolicy.doc;
 }
 
 async function rebuild() {
-  // The cached document composes only while it is fresh (1c-8): past the
-  // TTL it no longer speaks for the administrator, and the composition
-  // falls back to local + managed.
-  const remoteDoc = remotePolicy && Date.now() - remotePolicy.at < REMOTE_POLICY_TTL_MS
-    ? remotePolicy.doc
-    : null;
+  // Compute the base governance first so the remote cache can be matched
+  // against the URL that would be configured without it (governance is
+  // never taken from a remote document).
+  const base = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: null }));
+  const remoteDoc = freshRemoteDoc(base.governance.policyUrl);
   policy = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: remoteDoc }));
   const { quarantined, quarantineError } = await reporter.configure({
     endpoint: policy.governance.endpoint,
@@ -167,7 +208,7 @@ async function rebuild() {
   }
   // The remote-policy state describes the policy just composed; it is
   // only meaningful once policy (incl. its policyUrl) is up to date.
-  remotePolicyState = describeRemoteState(remotePolicyState.error);
+  remotePolicyState = describeRemoteState(remotePolicyError);
   ensureAlarms();
   recordDeliveryMode();
 }
@@ -214,14 +255,25 @@ if (chrome.permissions && chrome.permissions.onAdded) {
   });
 }
 
+function managedPresent() {
+  return Boolean(rawManaged && Object.keys(rawManaged).length);
+}
+
 async function readManaged() {
   try {
     const managed = await chrome.storage.managed.get(null);
     return managed && Object.keys(managed).length ? managed : null;
   } catch (e) {
-    return null;
+    // A read failure is not "no administrator": fail closed. Keep the last
+    // known managed policy in this worker life; on a cold start with none
+    // known, impose the warn floor so local overrides cannot loosen policy
+    // while the administrative source is unavailable (P3-6).
+    if (rawManaged) return rawManaged;
+    return { defaultAction: 'warn', uploadAction: 'warn', uploadScan: true };
   }
 }
+
+let storedMerged = false; // cold-start restore happens once per worker life
 
 async function rebuildBase() {
   const stored = await chrome.storage.local.get([
@@ -230,6 +282,7 @@ async function rebuildBase() {
     'eventQueue',
     'reporterMeta',
     'remotePolicyCache',
+    'lastPolicyAttemptAt',
   ]);
   if (!deviceId) {
     deviceId = stored.deviceId || crypto.randomUUID();
@@ -237,7 +290,15 @@ async function rebuildBase() {
   } else if (stored.deviceId && stored.deviceId !== deviceId) {
     deviceId = stored.deviceId;
   }
-  reporter.mergeStored(stored);
+  if (Number.isFinite(stored.lastPolicyAttemptAt)) lastPolicyAttemptAt = stored.lastPolicyAttemptAt;
+  // Re-merging storage into a live reporter on every policy change can
+  // roll back fresher in-memory retry state or resurrect a just-sent batch
+  // from a stale storage snapshot (P2-5). Merge once, before the first
+  // configure(); later rebuilds only recompose policy.
+  if (!storedMerged) {
+    reporter.mergeStored(stored);
+    storedMerged = true;
+  }
   rawLocal = stored.policyOverrides || {};
   // The last good remote policy survives worker suspension: without this,
   // every restart composed policy from local overrides alone until the
@@ -249,8 +310,8 @@ async function rebuildBase() {
   const cached = stored.remotePolicyCache;
   if (cached && typeof cached === 'object' && !Array.isArray(cached)) {
     remotePolicy = cached.doc && typeof cached.doc === 'object' && !Array.isArray(cached.doc)
-      ? { doc: cached.doc, at: Number(cached.at) || 0 }
-      : { doc: cached, at: 0 };
+      ? { doc: cached.doc, at: Number(cached.at) || 0, url: typeof cached.url === 'string' ? cached.url : '' }
+      : { doc: cached, at: 0, url: '' };
   }
   rawManaged = await readManaged();
   await rebuild();
@@ -266,34 +327,105 @@ function describeRemoteState(error) {
   const url = policy.governance.policyUrl;
   if (!url || !isHttps(url)) return { state: 'none' };
   const at = remotePolicy ? remotePolicy.at : null;
-  const fresh = remotePolicy && Date.now() - remotePolicy.at < REMOTE_POLICY_TTL_MS;
+  const fresh = Boolean(remotePolicy && remotePolicy.url === url &&
+    Date.now() - remotePolicy.at < REMOTE_POLICY_TTL_MS);
   const state = { state: fresh ? 'current' : 'stale' };
-  if (at) state.at = at;
+  if (at && fresh) state.at = at;
   if (fresh) state.ageMs = Date.now() - at;
   if (error) state.error = error;
   return state;
 }
 
-async function refreshRemotePolicy() {
+// Read a response body with an incremental byte budget. res.text()/res.json()
+// buffer a hostile body whole before any size check, so the cap would not
+// actually bound memory (P1-9).
+async function readBodyLimited(res, cap) {
+  const declared = res.headers && typeof res.headers.get === 'function'
+    ? Number(res.headers.get('content-length'))
+    : NaN;
+  if (Number.isFinite(declared) && declared > cap) {
+    throw new Error(`policy document too large (${declared} bytes; cap ${cap})`);
+  }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let total = 0;
+    let text = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = value instanceof Uint8Array ? value : new TextEncoder().encode(String(value));
+        total += chunk.byteLength;
+        if (total > cap) {
+          try { await reader.cancel(); } catch (e) { /* stream already closing */ }
+          throw new Error(`policy document too large (>${cap} bytes; cap ${cap})`);
+        }
+        text += decoder.decode(chunk, { stream: true });
+      }
+      text += decoder.decode();
+      return text;
+    } finally {
+      try { reader.releaseLock(); } catch (e) { /* ignore */ }
+    }
+  }
+  // Mocks/older runtimes without a readable stream: read then check bytes.
+  const text = await res.text();
+  const bytes = new TextEncoder().encode(text).byteLength;
+  if (bytes > cap) throw new Error(`policy document too large (${bytes} bytes; cap ${cap})`);
+  return text;
+}
+
+async function refreshRemotePolicy(opts) {
+  const force = Boolean(opts && opts.force);
   const url = policy.governance.policyUrl;
   if (!url || !isHttps(url)) {
+    policyRefreshSeq += 1;
+    if (policyAbort) { try { policyAbort.abort(); } catch (e) { /* ignore */ } policyAbort = null; }
+    remotePolicyError = '';
     remotePolicyState = { state: 'none' };
     return;
   }
+  const minutes = Math.max(1, Number(policy.governance.refreshMinutes) || 15);
+  const periodMs = minutes * 60000;
+  // refreshMinutes must mean something: a fresh matching cache or a recent
+  // failed attempt suppresses startup fetches; the policy alarm and URL
+  // changes force one (P2-12).
+  if (!force) {
+    const fresh = remotePolicy && remotePolicy.url === url &&
+      Date.now() - remotePolicy.at < periodMs;
+    if (fresh) return;
+    if (Date.now() - lastPolicyAttemptAt < periodMs) return;
+  }
+  const seq = ++policyRefreshSeq;
+  if (policyAbort) { try { policyAbort.abort(); } catch (e) { /* ignore */ } }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  policyAbort = controller;
+  lastPolicyAttemptAt = Date.now();
+  chrome.storage.local.set({ lastPolicyAttemptAt }).catch(() => {});
+  let timer;
   try {
     // The policy document gets its own token when one is configured; the
     // event token is never sent to a second host.
     const policyToken = policy.governance.policyToken;
-    const res = await fetch(url, {
-      headers: policyToken ? { authorization: `Bearer ${policyToken}` } : {},
+    const timeout = new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        if (controller) controller.abort();
+        reject(new Error(`policy request timed out after ${POLICY_FETCH_TIMEOUT_MS}ms`));
+      }, POLICY_FETCH_TIMEOUT_MS);
     });
+    const res = await Promise.race([
+      fetch(url, {
+        headers: policyToken ? { authorization: `Bearer ${policyToken}` } : {},
+        redirect: 'error',
+        signal: controller ? controller.signal : undefined,
+      }),
+      timeout,
+    ]);
+    if (seq !== policyRefreshSeq) return; // a newer refresh superseded us
     if (!res.ok) throw new Error(`policy endpoint answered ${res.status}`);
-    // Read as text under a byte cap, then parse: res.json() would read a
-    // hostile body whole before rejecting it.
-    const text = await res.text();
-    if (text.length > MAX_REMOTE_POLICY_BYTES) {
-      throw new Error(`policy document too large (${text.length} bytes; cap ${MAX_REMOTE_POLICY_BYTES})`);
-    }
+    const text = await readBodyLimited(res, MAX_REMOTE_POLICY_BYTES);
+    if (seq !== policyRefreshSeq) return;
     let remote;
     try {
       remote = JSON.parse(text);
@@ -306,17 +438,25 @@ async function refreshRemotePolicy() {
     // The remote document may shape policy, never the reporting destination:
     // a hijacked policy URL must not be able to re-point the event stream.
     delete remote.governance;
-    remotePolicy = { doc: remote, at: Date.now() };
-    remotePolicyState = describeRemoteState(null);
-    // Cache it with its fetch time: a restarted worker composes from the
-    // last good document within the TTL, instead of from local policy
-    // alone — and never from a document older than the TTL.
+    remotePolicy = { doc: remote, at: Date.now(), url };
+    remotePolicyError = '';
+    remotePolicyState = describeRemoteState('');
+    // Cache it with its fetch time and source URL: a restarted worker
+    // composes from the last good document only for the same URL and
+    // within the TTL.
     chrome.storage.local.set({ remotePolicyCache: remotePolicy }).catch(() => {});
     await rebuild();
   } catch (e) {
-    // Keep the last good policy; say what happened and how stale the
-    // posture is, so a falling-back deployment is visible in the popup.
-    remotePolicyState = describeRemoteState(String((e && e.message) || e));
+    if (seq !== policyRefreshSeq) return; // superseded: ignore the old failure
+    remotePolicyError = String((e && e.message) || e);
+    remotePolicyState = describeRemoteState(remotePolicyError);
+    // If no fresh matching document remains in effect, stop composing any
+    // expired/old-URL document immediately (P1-8).
+    const base = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: null }));
+    if (!freshRemoteDoc(base.governance.policyUrl)) await rebuild();
+  } finally {
+    clearTimeout(timer);
+    if (policyAbort === controller) policyAbort = null;
   }
 }
 
@@ -335,7 +475,7 @@ function ready() {
       readyPromise = null;
       throw e;
     });
-    readyPromise.then(() => refreshRemotePolicy(), () => {});
+    readyPromise.then(() => refreshRemotePolicy({ force: false }), () => {});
   }
   return readyPromise;
 }
@@ -344,12 +484,18 @@ function ready() {
 // is the source of truth for depth, this records the last flush outcome.
 async function recordFlush(result) {
   try {
+    const durable = result.durable !== false;
+    let error = result.error || '';
+    if (!error && !durable) {
+      error = `queue persistence failed: ${result.persistError || 'storage unavailable'}`;
+    }
     await chrome.storage.local.set({
       reporterHealth: {
         lastFlushAt: new Date().toISOString(),
-        lastFlushOk: !result.error,
+        lastFlushOk: !error,
         paused: result.paused || '',
-        lastError: result.error || '',
+        lastError: error,
+        lastRejected: result.rejected || 0,
         queueDepth: reporter.size(),
         droppedTotal: reporter.droppedTotal(),
         droppedOverflow: reporter.droppedOverflow(),
@@ -375,7 +521,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     await ready();
   } catch (e) { return; /* the next alarm or message retries the load */ }
   if (alarm.name === FLUSH_ALARM) await flushNow(false);
-  if (alarm.name === POLICY_ALARM) await refreshRemotePolicy();
+  if (alarm.name === POLICY_ALARM) await refreshRemotePolicy({ force: true });
 });
 
 // Settings saved in the options page (or pushed by an administrator) take
@@ -386,7 +532,23 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area === 'local' && !changes.policyOverrides) return; // our own queue/policy writes
   try {
     await ready();
+    const beforeUrl = policy.governance.policyUrl || '';
+    const beforeToken = policy.governance.policyToken || '';
     await rebuildBase();
+    const afterUrl = policy.governance.policyUrl || '';
+    const afterToken = policy.governance.policyToken || '';
+    if (afterUrl !== beforeUrl || afterToken !== beforeToken) {
+      remotePolicyError = '';
+      if (!afterUrl) {
+        remotePolicy = null;
+        await chrome.storage.local.remove('remotePolicyCache').catch(() => {});
+        await rebuild();
+      } else {
+        // The configured policy source changed: fetch immediately rather
+        // than waiting for the next alarm (P2-2).
+        await refreshRemotePolicy({ force: true });
+      }
+    }
   } catch (e) { /* the next entry point retries the load */ }
 });
 
@@ -405,7 +567,7 @@ function handle(msg, sender, respond) {
     // How the remote half of that policy is doing (1c-8): 'stale' means
     // the deployment expects an administrator document but none is in
     // effect — the posture fell back to local + managed.
-    respond({ policy: safe, remotePolicy: remotePolicyState });
+    respond({ policy: safe, remotePolicy: remotePolicyState, managed: managedPresent() });
     return;
   }
   if (msg && msg.type === 'sam:flush') {
@@ -418,21 +580,28 @@ function handle(msg, sender, respond) {
   if (msg && msg.type === 'sam:discard-quarantine') {
     // A person has reviewed the stranded queue and chosen to discard it.
     // The count is recorded so the loss is never silent — it happened by
-    // decision, and the decision is visible.
+    // decision, and the decision is visible. In a managed deployment the
+    // popup does not offer this and the worker refuses it too (P2-13):
+    // ORG compliance telemetry is not the employee's to delete from the UI.
+    if (managedPresent()) {
+      respond({ ok: false, discarded: 0, error: 'managed' });
+      return;
+    }
     (async () => {
       try {
-        const stored = await chrome.storage.local.get([QUARANTINE_KEY, 'quarantineStats']);
-        const held = stored[QUARANTINE_KEY];
-        const n = held && Array.isArray(held.events) ? held.events.length : 0;
-        if (n > 0) {
-          const stats = stored.quarantineStats || { discardedTotal: 0 };
-          stats.discardedTotal += n;
-          stats.lastDiscardedAt = new Date().toISOString();
-          await chrome.storage.local.set({
-            quarantineStats: stats,
-          });
-          await chrome.storage.local.remove(QUARANTINE_KEY);
-        }
+        const n = await withQuarantineLock(async () => {
+          const stored = await chrome.storage.local.get([QUARANTINE_KEY, 'quarantineStats']);
+          const held = stored[QUARANTINE_KEY];
+          const count = held && Array.isArray(held.events) ? held.events.length : 0;
+          if (count > 0) {
+            const stats = stored.quarantineStats || { discardedTotal: 0 };
+            stats.discardedTotal += count;
+            stats.lastDiscardedAt = new Date().toISOString();
+            await chrome.storage.local.set({ quarantineStats: stats });
+            await chrome.storage.local.remove(QUARANTINE_KEY);
+          }
+          return count;
+        });
         respond({ ok: true, discarded: n });
       } catch (e) {
         respond({ ok: false });

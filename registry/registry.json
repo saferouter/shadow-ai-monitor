@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "version": 3,
-  "_note": "AI Application Registry for the Shadow AI Monitor: public AI surfaces where people paste sensitive text or upload documents. Policy: monitor (warn and record) or block (deny submissions by default). Detection is about SUBMISSIONS, not visits.",
+  "_note": "AI Application Registry for the Shadow AI Monitor: public AI surfaces where people paste sensitive text or upload documents. Enforcement policy is administrator-configured and is not a registry property. Detection is about SUBMISSIONS, not visits.",
   "license": "Apache-2.0",
   "apps": [
     {
@@ -22,8 +22,7 @@
         "mobile",
         "extension",
         "api"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "gemini.google.com",
@@ -40,8 +39,7 @@
       "surfaces": [
         "web",
         "mobile"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "claude.ai",
@@ -58,8 +56,7 @@
         "web",
         "desktop",
         "mobile"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "copilot.microsoft.com",
@@ -76,8 +73,7 @@
         "web",
         "office-embedded",
         "mobile"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "www.perplexity.ai",
@@ -93,8 +89,7 @@
         "web",
         "mobile",
         "extension"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "chat.deepseek.com",
@@ -109,8 +104,7 @@
       "surfaces": [
         "web",
         "mobile"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "grok.com",
@@ -124,8 +118,7 @@
       "surfaces": [
         "web",
         "mobile"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "www.meta.ai",
@@ -139,8 +132,7 @@
       "surfaces": [
         "web",
         "whatsapp-embedded"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "chat.mistral.ai",
@@ -156,8 +148,7 @@
       "surfaces": [
         "web",
         "mobile"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "poe.com",
@@ -172,8 +163,7 @@
       "surfaces": [
         "web",
         "mobile"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "www.kimi.com",
@@ -187,8 +177,7 @@
       "surfaces": [
         "web",
         "mobile"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "chat.qwen.ai",
@@ -203,8 +192,7 @@
       "surfaces": [
         "web",
         "mobile"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "chat.z.ai",
@@ -217,8 +205,7 @@
       ],
       "surfaces": [
         "web"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "you.com",
@@ -232,8 +219,7 @@
       "surfaces": [
         "web",
         "extension"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "huggingface.co",
@@ -246,8 +232,7 @@
       ],
       "surfaces": [
         "web"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "duck.ai",
@@ -261,8 +246,7 @@
       "surfaces": [
         "web",
         "extension"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "character.ai",
@@ -276,8 +260,7 @@
       "surfaces": [
         "web",
         "mobile"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "www.chatpdf.com",
@@ -289,8 +272,7 @@
       ],
       "surfaces": [
         "web"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "notebooklm.google.com",
@@ -303,8 +285,7 @@
       ],
       "surfaces": [
         "web"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "aistudio.google.com",
@@ -318,8 +299,7 @@
       ],
       "surfaces": [
         "web"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "www.notion.so",
@@ -335,8 +315,7 @@
         "web",
         "desktop",
         "mobile"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "www.canva.com",
@@ -352,8 +331,7 @@
         "web",
         "desktop",
         "mobile"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "gamma.app",
@@ -366,8 +344,7 @@
       ],
       "surfaces": [
         "web"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "www.blackbox.ai",
@@ -381,8 +358,7 @@
       "surfaces": [
         "web",
         "extension"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "www.cursor.com",
@@ -397,8 +373,7 @@
       "surfaces": [
         "ide",
         "web"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "replit.com",
@@ -412,8 +387,7 @@
       "surfaces": [
         "web",
         "ide"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "writesonic.com",
@@ -426,8 +400,7 @@
       ],
       "surfaces": [
         "web"
-      ],
-      "policy": "monitor"
+      ]
     },
     {
       "domain": "app.grammarly.com",
@@ -442,8 +415,7 @@
         "web",
         "extension",
         "desktop"
-      ],
-      "policy": "monitor"
+      ]
     }
   ]
 }

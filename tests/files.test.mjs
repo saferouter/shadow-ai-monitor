@@ -128,7 +128,7 @@ const pptx = (slideXml) => office('deck.pptx', [
 
 test('office documents are scanned: docx text parts', async () => {
   const scan = await SR.scanFiles([docx(
-    '<w:body><w:p><w:r><w:t>PAN ABCDE1234F</w:t></w:r>' +
+    '<w:body><w:p><w:r><w:t>PAN ABCDE1234F </w:t></w:r>' +
     '<w:r><w:t>account 123456789012</w:t></w:r></w:p></w:body>'
   )]);
   assert.equal(scan.classes.pan, 1);
@@ -141,7 +141,7 @@ test('office documents are scanned: docx text parts', async () => {
 test('xlsx: shared strings and sheet values', async () => {
   const scan = await SR.scanFiles([xlsx(
     '<sst><si><t>call 9876543210</t></si></sst>',
-    '<worksheet><row><v>123456789012</v></row></worksheet>'
+    '<worksheet><row><c t="s"><v>0</v></c><c><v>123456789012</v></c></row></worksheet>'
   )]);
   assert.equal(scan.classes.mobile, 1);
   assert.equal(scan.classes.bank, 1);
@@ -157,12 +157,51 @@ test('stored (uncompressed) parts are read too', async () => {
   assert.equal(scan.classes.bank, 1);
 });
 
-test('adjacent cells never fuse into a number that was never there', async () => {
-  // Three cells that concatenate into a PAN; spaced out (as the reader
-  // joins them) no PAN shape exists, because PANs are never written with
-  // spaces. Fusing text nodes would report a PAN the document never held.
-  const scan = await SR.scanFiles([docx('<w:p><w:t>ABCDE</w:t><w:t>1234</w:t><w:t>F</w:t></w:p>')]);
-  assert.equal(scan.total, 0, 'space-joined, not concatenated');
+test('Word runs split a word: concatenated, not space-joined (P1-7)', async () => {
+  // Formatting/proofing splits a PAN across runs; joining runs with a
+  // space would miss it. Runs inside one paragraph are direct text.
+  const scan = await SR.scanFiles([docx(
+    '<w:p><w:r><w:t>ABCDE</w:t></w:r><w:r><w:t>1234</w:t></w:r><w:r><w:t>F</w:t></w:r></w:p>'
+  )]);
+  assert.equal(scan.classes.pan, 1, 'split-run PAN is detected');
+  // Distinct paragraphs are separate units: no fusion across them.
+  const paras = await SR.scanFiles([docx('<w:p><w:t>ABCDE</w:t></w:p><w:p><w:t>1234F</w:t></w:p>')]);
+  assert.equal(paras.classes.pan, undefined, 'paragraphs do not fuse');
+});
+
+test('XLSX cells do not fuse, and shared-string indices are not text (P1-7)', async () => {
+  const fused = await SR.scanFiles([xlsx(
+    '<sst/>',
+    '<worksheet><row><c><v>12345</v></c><c><v>67890</v></c></row></worksheet>'
+  )]);
+  assert.equal(fused.total, 0, 'adjacent numeric cells are sentinel-separated, not space-joined');
+
+  // A sheet of ten ordinary words stored as shared strings: t="s" cells
+  // hold indices 0..9, which must not be extracted as "0 1 2 3 4 5 6 7 8 9"
+  // (that used to match the space-tolerant bank pattern).
+  const strings = Array.from({ length: 10 }, (_, i) => `<si><t>word${i}</t></si>`).join('');
+  const cells = Array.from({ length: 10 }, (_, i) => `<c t="s"><v>${i}</v></c>`).join('');
+  const words = await SR.scanFiles([xlsx(
+    `<sst>${strings}</sst>`,
+    `<worksheet><row>${cells}</row></worksheet>`
+  )]);
+  assert.equal(words.total, 0, 'shared-string indices never reach the detectors');
+  assert.equal(words.classes.bank, undefined);
+});
+
+test('XLSX shared strings resolve indices to actual text, and inline strings are read', async () => {
+  const scan = await SR.scanFiles([xlsx(
+    '<sst><si><t>PAN </t><r><t>ABCDE1234F</t></r></si></sst>',
+    '<worksheet><row><c t="s"><v>0</v></c><c t="inlineStr"><is><t>mail x@y.com</t></is></c></row></worksheet>'
+  )]);
+  assert.equal(scan.classes.pan, 1);
+  assert.equal(scan.classes.email, 1);
+});
+
+test('Word: named entities decode and out-of-range references do not abort the scan (P3-11)', async () => {
+  const scan = await SR.scanFiles([docx('<w:p><w:t>PAN ABCDE1234F &amp; &#x110000; &#xD800;</w:t></w:p>')]);
+  assert.equal(scan.classes.pan, 1, 'valid part still scanned');
+  assert.equal(scan.unscannedFiles, 0);
 });
 
 test('xml entities are decoded before scanning', async () => {
@@ -275,6 +314,25 @@ test('PDF: non-text streams (images) are skipped without breaking the scan', asy
   // used to claim the whole file was read).
   assert.equal(scan.scannedBytes, 0);
   assert.equal(scan.unscannedFiles, 1);
+});
+
+test('PDF: kerned text split across TJ/Tj chunks is joined without spaces (P2-10)', async () => {
+  const tj = Buffer.from('BT [(PAN ) -12 (ABCDE) 8 (1234F)] TJ ET');
+  const scan = await SR.scanFiles([pdf(tj)]);
+  assert.equal(scan.classes.pan, 1, 'TJ kerning does not split the PAN');
+
+  const separate = Buffer.from('BT (mail x@) Tj (y.com) Tj ET');
+  const mail = await SR.scanFiles([pdf(separate)]);
+  assert.equal(mail.classes.email, 1, 'adjacent Tj on one line concatenates');
+});
+
+test('PDF: opaque glyph-ID extraction is reported unscanned, not covered (P2-10)', async () => {
+  // Glyph IDs with no usable text mapping: control bytes, not human text.
+  const glyphs = Buffer.from('BT <00010002000300040005000600070008> Tj ET');
+  const scan = await SR.scanFiles([pdf(glyphs)]);
+  assert.equal(scan.total, 0);
+  assert.equal(scan.scannedBytes, 0, 'no coverage claimed');
+  assert.equal(scan.unscannedFiles, 1, 'under-coverage is visible');
 });
 
 test('PDF: a decompression bomb cannot run away', async () => {
@@ -428,6 +486,37 @@ test('ZIP64 containers are read through their 64-bit EOCD', async () => {
   assert.deepEqual({ ...z64.classes }, { ...plain.classes }, 'ZIP64 reads the same parts');
   assert.equal(z64.classes.pan, 1);
   assert.equal(z64.scannedBytes, z64.bytes);
+});
+
+test('the scan byte budget is charged even when extraction yields no text (P1-10)', async () => {
+  // Near-cap-like image-only PDFs and empty-container docx: each is read
+  // (or decompressed) but yields no text. They must still consume the
+  // budget, or hundreds could be processed for free.
+  const unreadablePdf = (n) => {
+    const pad = Buffer.alloc(1024 * 1024, 0x41);
+    const body = Buffer.concat([Buffer.from('%PDF-1.4\n%'), pad, Buffer.from('\n%%EOF\n')]);
+    return new File([body], `scan${n}.pdf`, { type: 'application/pdf' });
+  };
+  const files = [unreadablePdf(1), unreadablePdf(2), unreadablePdf(3), unreadablePdf(4), unreadablePdf(5), unreadablePdf(6)];
+  let reads = 0;
+  const spy = files.map((f) => {
+    const orig = f.arrayBuffer.bind(f);
+    f.arrayBuffer = (...a) => { reads++; return orig(...a); };
+    return f;
+  });
+  const scan = await SR.scanFiles(spy);
+  assert.ok(reads <= 5, `at most the byte budget's worth of files were read, got ${reads}`);
+  assert.equal(scan.scannedBytes, 0);
+  assert.equal(scan.unscannedFiles, files.length, 'every file is reported unscanned');
+  assert.equal(scan.kinds['scan6.pdf'], 'pdf');
+  assert.equal(scan.bytes, files.reduce((n, f) => n + f.size, 0));
+
+  // Binary-looking text files are read to the cap, so they consume it too.
+  const binary = Buffer.from(Array.from({ length: 1024 * 1024 }, (_, i) => (i % 2 ? 1 : 65)));
+  const bt = [0, 1, 2, 3, 4, 5].map((n) => file(`bin${n}.txt`, [binary]));
+  const bscan = await SR.scanFiles(bt);
+  assert.equal(bscan.unscannedFiles, bt.length);
+  assert.equal(bscan.scannedBytes, 0);
 });
 
 test('a file named __proto__ becomes an own key of kinds, not prototype surgery', async () => {

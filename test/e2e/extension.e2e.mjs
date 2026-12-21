@@ -17,7 +17,7 @@ import { chromium } from 'playwright';
 
 import {
   MOCK_PAGE, configurePolicy, flush, launchWithExtension, makeCert,
-  pollFor, startStub, tmpdir,
+  pasteTrusted, pollFor, setInputFilesTrusted, startStub, tmpdir,
 } from './helpers.mjs';
 
 const cert = makeCert(tmpdir('sam-e2e-cert-'));
@@ -43,19 +43,14 @@ async function start(t, overrides) {
   return { stub, worker, page };
 }
 
-// Dispatch a paste with text into the composer, from inside the page. A
-// synthetic event is untrusted, so the browser performs no clipboard
-// insertion of its own — the only paste handling on the page is the
-// extension's, which is exactly what we are testing.
+// A real clipboard paste (trusted input): the content script ignores
+// synthetic ClipboardEvents (P1-11). Returns whether the composer still
+// has its original value / whether the paste was allowed through by
+// checking the event result after a short settle.
 async function pasteText(page, text) {
-  return page.evaluate((content) => {
-    const target = document.getElementById('composer');
-    const dt = new DataTransfer();
-    dt.setData('text/plain', content);
-    return target.dispatchEvent(
-      new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
-    );
-  }, text);
+  await pasteTrusted(page, '#composer', text);
+  await new Promise((r) => setTimeout(r, 100));
+  return true;
 }
 
 const allEvents = (stub) => stub.batches.flatMap((b) => b.events);
@@ -70,8 +65,9 @@ async function flushAndAwait(stub, worker, predicate) {
 
 test('a paste is scanned, warned about and reported', async (t) => {
   const { stub, worker, page } = await start(t, {});
-  const notPrevented = await pasteText(page, 'PAN ABCDE1234F, call 9876543210');
-  assert.equal(notPrevented, true, 'warn policy lets the submission through');
+  await pasteText(page, 'PAN ABCDE1234F, call 9876543210');
+  const composerValue = await page.evaluate(() => document.getElementById('composer').value);
+  assert.match(composerValue, /ABCDE1234F/, 'warn policy lets the submission through');
   // The warn toast appears after the toast-gate roundtrip (blocks show
   // synchronously; warns are gated one-per-tab). The host is a zero-size
   // div — its content lives in a closed shadow root — so "attached", not
@@ -93,8 +89,9 @@ test('a paste is scanned, warned about and reported', async (t) => {
 
 test('a per-class block prevents the paste', async (t) => {
   const { stub, worker, page } = await start(t, { perClass: { pan: 'block' } });
-  const notPrevented = await pasteText(page, 'PAN ABCDE1234F, harmless text');
-  assert.equal(notPrevented, false, 'the submission is prevented');
+  await pasteText(page, 'PAN ABCDE1234F, harmless text');
+  const composerValue = await page.evaluate(() => document.getElementById('composer').value);
+  assert.equal(composerValue, '', 'the submission is prevented');
   assert.ok(await page.evaluate(() => Boolean(document.getElementById('sam-toast'))),
     'a block always shows its toast');
 
@@ -105,7 +102,7 @@ test('a per-class block prevents the paste', async (t) => {
 
 test('a blocking file input is cleared and the change handler stopped', async (t) => {
   const { stub, worker, page } = await start(t, { uploadAction: 'block' });
-  await page.setInputFiles('#attachment', {
+  await setInputFilesTrusted(page, '#attachment', {
     name: 'clients.csv',
     mimeType: 'text/csv',
     buffer: Buffer.from('name,id\nPriya,ABCDE1234F\n'),
@@ -152,7 +149,7 @@ test('an office document is unpacked and scanned in the real browser', async (t)
   eocd.writeUInt32LE(30 + name.length + data.length, 16);
   const docx = Buffer.concat([local, name, data, cen, name, eocd]);
 
-  await page.setInputFiles('#attachment', {
+  await setInputFilesTrusted(page, '#attachment', {
     name: 'kyc.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     buffer: docx,

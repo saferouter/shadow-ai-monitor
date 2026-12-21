@@ -1,4 +1,4 @@
-// End-to-end against the REAL collector (saferouter/collector), not a stub.
+// End-to-end against the REAL collector (saferouter/shadow-ai-collector), not a stub.
 //
 // This is the test the 2026-12-20 review asked for (§1-ter): the unit suite
 // and the stub-based e2e agreed the exception-request was fine while the
@@ -20,9 +20,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { chromium } from 'playwright';
 
+import path from 'node:path';
 import {
-  MOCK_PAGE, configurePolicy, flush, launchWithExtension, makeCert,
-  pollFor, startCollector, tmpdir,
+  MOCK_PAGE, configurePolicy, dropTrusted, flush, launchWithExtension,
+  makeCert, pasteTrusted, pollFor, setInputFilesTrusted, startCollector, tmpdir,
 } from './helpers.mjs';
 
 const cert = makeCert(tmpdir('sam-collector-e2e-cert-'));
@@ -58,30 +59,24 @@ test('every emitted event type is accepted and stored by the real collector, and
   // (given time to land; asserted against the store at the end)
 
   // --- paste: text submission, warn toast with the escape-hatch link ----
-  await page.evaluate(() => {
-    const target = document.getElementById('composer');
-    const dt = new DataTransfer();
-    dt.setData('text/plain', 'PAN ABCDE1234F, call 9876543210');
-    target.dispatchEvent(
-      new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
-    );
-  });
+  // Trusted clipboard paste (synthetic events are ignored — P1-11).
+  await pasteTrusted(page, '#composer', 'PAN ABCDE1234F, call 9876543210');
   await page.waitForSelector('#sam-toast', { state: 'attached', timeout: 5000 });
 
   // --- upload: the real input, really scanned ----------------------------
-  await page.setInputFiles('#attachment', {
+  await setInputFilesTrusted(page, '#attachment', {
     name: 'clients.csv',
     mimeType: 'text/csv',
     buffer: Buffer.from('name,id\nPriya,ABCDE1234F\n'),
   });
 
   // --- drop: a file dragged in, scanned like an upload -------------------
-  await page.evaluate(() => {
-    const target = document.getElementById('composer');
-    const dt = new DataTransfer();
-    dt.items.add(new File(['PAN ABCDE1234F\n'], 'notes.csv', { type: 'text/csv' }));
-    target.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
-  });
+  // A real CDP drag-and-drop with a real file on disk (trusted event).
+  const dropDir = tmpdir('sam-collector-e2e-drop-');
+  t.after(() => fs.rmSync(dropDir, { recursive: true, force: true }));
+  const dropFile = path.join(dropDir, 'notes.csv');
+  fs.writeFileSync(dropFile, 'PAN ABCDE1234F\n');
+  await dropTrusted(page, '#composer', { filePaths: [dropFile] });
 
   // --- exception-request: click the REAL link in the closed shadow root --
   // The toast paints at position:fixed;left:16px;bottom:16px with the link

@@ -11,6 +11,7 @@
         ? window.SR.mergePolicy(window.SR.defaultPolicy(), resp.policy)
         : window.SR.defaultPolicy();
       const governed = window.SR.isGoverned(p);
+      const managedDeployment = Boolean(resp && resp.managed);
       const mode = $('mode');
       mode.textContent = governed ? 'governed' : 'local';
       mode.className = 'mode ' + (governed ? 'governed' : 'local');
@@ -68,8 +69,10 @@
             const where = quarantine.destination || 'the previous destination';
             $('quarantineText').textContent =
               `${held} event${held === 1 ? '' : 's'} held back`;
-            $('quarantineDetail').textContent =
-              `Queued for ${where} before the reporting destination changed. They were never sent; discard them when you are done reviewing.`;
+            $('quarantineDetail').textContent = managedDeployment
+              ? `Queued for ${where} before the reporting destination changed. They were never sent; a managed deployment retains them (discard is disabled).`
+              : `Queued for ${where} before the reporting destination changed. They were never sent; discard them when you are done reviewing.`;
+            $('discardBtn').style.display = managedDeployment ? 'none' : '';
           } else {
             box.style.display = 'none';
           }
@@ -124,14 +127,19 @@
           if (reporterHealth && reporterHealth.lastFlushAt) {
             const when = new Date(reporterHealth.lastFlushAt);
             const paused = reporterHealth.paused;
+            const partial = reporterHealth.lastFlushOk && (reporterHealth.lastRejected || 0) > 0;
             flush.textContent = paused
               ? `PAUSED · ${when.toLocaleTimeString()}`
-              : `${reporterHealth.lastFlushOk ? 'ok' : 'FAILED'} · ${when.toLocaleTimeString()}`;
-            flush.className = reporterHealth.lastFlushOk && !paused ? 'ok' : 'bad';
+              : partial
+                ? `PARTIAL · ${when.toLocaleTimeString()}`
+                : `${reporterHealth.lastFlushOk ? 'ok' : 'FAILED'} · ${when.toLocaleTimeString()}`;
+            flush.className = reporterHealth.lastFlushOk && !paused && !partial ? 'ok' : 'bad';
             if (paused || (!reporterHealth.lastFlushOk && reporterHealth.lastError)) {
               flush.title = paused
                 ? reporterHealth.lastError || 'Reporting paused — delivery is stopped, the queue is kept.'
                 : reporterHealth.lastError;
+            } else if (partial) {
+              flush.title = `Delivered, but the collector refused ${reporterHealth.lastRejected} event(s) per-event (schema mismatch). See the rejected count below.`;
             }
           } else {
             flush.textContent = governed ? 'not yet' : '—';
@@ -153,6 +161,7 @@
   });
 
   $('discardBtn').addEventListener('click', () => {
+    if (!window.confirm('Discard the held events? This permanently deletes them; they can never be sent.')) return;
     $('discardBtn').disabled = true;
     chrome.runtime.sendMessage({ type: 'sam:discard-quarantine' }, () => {
       $('discardBtn').disabled = false;

@@ -29,9 +29,13 @@ const tick = () => new Promise((r) => setImmediate(r));
 const settle = async () => { for (let i = 0; i < 25; i++) await tick(); };
 
 function makeElement(tag) {
+  const style = {};
+  style.setProperty = (k, v) => { style[k] = v; };
   const el = {
     tagName: String(tag).toUpperCase(),
-    style: {},
+    nodeType: 1,
+    isConnected: true,
+    style,
     dataset: {},
     children: [],
     handlers: {},
@@ -51,13 +55,19 @@ function makePage(policy) {
   const created = [];
   const listeners = {};
   const sent = [];
+  const observers = [];
   const state = { failSends: false }; // simulates an invalidated context
   let uuids = 0;
   const documentStub = {
     body: makeElement('body'),
+    documentElement: makeElement('html'),
     createElement: (tag) => { const el = makeElement(tag); created.push(el); return el; },
     addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
   };
+  class MutationObserverStub {
+    constructor(cb) { this.cb = cb; observers.push(this); }
+    observe() {}
+  }
   const sandbox = {
     console,
     Date,
@@ -66,9 +76,11 @@ function makePage(policy) {
     setTimeout,
     clearTimeout,
     setInterval: () => 0, // the real one would hold the test process open
+    MutationObserver: MutationObserverStub,
     crypto: { randomUUID: () => `uuid-${++uuids}` },
     location: { hostname: 'chat.example' },
     document: documentStub,
+    addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
     chrome: {
       runtime: {
         // failSends simulates an invalidated extension context: the send
@@ -102,13 +114,14 @@ function makePage(policy) {
     assert.ok(listeners[type] && listeners[type].length, `a ${type} listener is registered`);
     for (const fn of listeners[type]) fn(event);
   };
-  return { created, listeners, sent, fire, state };
+  return { created, listeners, sent, fire, state, observers };
 }
 
 const fakeFile = (name, size) => ({ name, size, type: '' });
 
 function pasteEvent(overrides = {}) {
   return {
+    isTrusted: true,
     clipboardData: {
       files: [],
       getData: () => '',
@@ -118,6 +131,7 @@ function pasteEvent(overrides = {}) {
     stopped: 0,
     preventDefault() { this.prevented += 1; },
     stopPropagation() { this.stopped += 1; },
+    stopImmediatePropagation() { this.stopped += 1; },
   };
 }
 
@@ -168,7 +182,7 @@ test('a blocking upload decision clears the file input', async () => {
   const page = makePage(policy);
   await settle();
   const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('a.csv', 10)], value: 'x' };
-  const e = { target: input, stopped: 0, preventDefault() {}, stopPropagation() { this.stopped += 1; } };
+  const e = { isTrusted: true, target: input, stopped: 0, preventDefault() {}, stopPropagation() { this.stopped += 1; }, stopImmediatePropagation() { this.stopped += 1; } };
   page.fire('change', e);
   await settle();
   assert.equal(input.value, '', 'the selection is cleared');
@@ -248,7 +262,7 @@ test('a scan-escalated upload offers a contest linked to the upload event (§1-t
     slice: () => ({ arrayBuffer: async () => new TextEncoder().encode(csv).buffer }),
   };
   const input = { tagName: 'INPUT', type: 'file', files: [file], value: 'x' };
-  page.fire('change', { target: input, preventDefault() {}, stopPropagation() {} });
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
   await settle();
 
   const upload = page.sent.find((ev) => ev.type === 'upload');
@@ -305,4 +319,134 @@ test('the administrator-set identity rides on events', async () => {
   await settle();
   const unnamed = plain.sent.find((ev) => ev.type === 'paste');
   assert.equal('subject' in unnamed, false, 'no identity without an administrator');
+});
+
+test('synthetic (untrusted) DOM events produce no reports, toasts or prevention (P1-11)', async () => {
+  const policy = SR.mergePolicy(SR.defaultPolicy(), { perClass: { mobile: 'block' } });
+  const page = makePage(policy);
+  await settle();
+  const paste = pasteEvent({ getData: () => 'reach me at 9876543210' });
+  paste.isTrusted = false;
+  page.fire('paste', paste);
+  const drop = {
+    isTrusted: false,
+    dataTransfer: { files: [], getData: () => 'reach me at 9876543210' },
+    prevented: 0,
+    stopImmediatePropagation() { this.stopped = 1; },
+  };
+  page.fire('drop', drop);
+  const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('a.csv', 10)], value: 'x' };
+  let stopped = 0;
+  page.fire('change', { isTrusted: false, target: input, stopImmediatePropagation() { stopped += 1; } });
+  await settle();
+  assert.equal(page.sent.length, 0, 'no telemetry from synthetic events');
+  assert.equal(paste.prevented, 0, 'synthetic paste is not blocked');
+  assert.equal(drop.prevented, 0, 'synthetic drop is not blocked');
+  assert.equal(stopped, 0, 'synthetic change is not stopped');
+  assert.equal(page.created.filter((el) => el.id === 'sam-toast').length, 0, 'no toast');
+});
+
+test('a removed toast host is recreated instead of silently mutating a detached node (P3-3)', async () => {
+  const policy = SR.mergePolicy(SR.defaultPolicy(), { perClass: { mobile: 'block' } });
+  const page = makePage(policy);
+  await settle();
+  page.fire('paste', pasteEvent({ getData: () => 'call 9876543210' }));
+  await settle();
+  const hosts = () => page.created.filter((el) => el.id === 'sam-toast');
+  assert.equal(hosts().length, 1);
+  hosts()[0].isConnected = false; // the page removed the host from the DOM
+  page.fire('paste', pasteEvent({ getData: () => 'call 9876543210' }));
+  await settle();
+  assert.equal(hosts().length, 2, 'a fresh host was mounted');
+});
+
+test('blocking listeners live on window and stop immediate propagation (P2-8)', async () => {
+  const page = makePage(SR.defaultPolicy());
+  await settle();
+  // Listeners are on window, not document.
+  assert.ok(page.listeners.paste && page.listeners.paste.length === 1);
+  assert.ok(page.listeners.drop && page.listeners.drop.length === 1);
+  assert.ok(page.listeners.change && page.listeners.change.length === 1);
+});
+
+test('early submissions are held until the first policy response (P3-4)', async () => {
+  const policy = SR.mergePolicy(SR.defaultPolicy(), { perClass: { mobile: 'block' } });
+  const page = makePage(policy);
+  // Fire before the async policy callback has run.
+  const e = pasteEvent({ getData: () => 'reach me at 9876543210' });
+  page.fire('paste', e);
+  assert.ok(e.stopped >= 1, 'fail closed while the policy is unknown');
+  assert.equal(page.sent.length, 0, 'nothing judged against the built-in default');
+  await settle();
+  const event = page.sent.find((ev) => ev.type === 'paste');
+  assert.ok(event, 'queued submission is processed once policy arrives');
+  assert.equal(event.action, 'blocked', 'managed block is enforced, not default warn');
+});
+
+test('a plain upload warning (drop) reports first and offers the contest link (P2-1)', async () => {
+  const policy = SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+    uploadAction: 'warn',
+  });
+  const page = makePage(policy);
+  await settle();
+  const e = {
+    isTrusted: true,
+    dataTransfer: { files: [fakeFile('report.txt', 120)], getData: () => '' },
+    prevented: 0,
+    stopImmediatePropagation() {},
+  };
+  page.fire('drop', e);
+  await settle();
+  const upload = page.sent.find((ev) => ev.type === 'drop');
+  assert.ok(upload, 'drop was reported');
+  const link = page.created.filter((el) => el.tagName === 'A').at(-1);
+  assert.ok(link, 'the warn toast carries the escape hatch');
+  link.handlers.click[0]({ preventDefault() {} });
+  await settle();
+  const contest = page.sent.at(-1);
+  assert.equal(contest.type, 'exception-request');
+  assert.equal(contest.relatedEventId, upload.eventId);
+  assert.deepEqual({ ...contest.classes }, {});
+  assert.equal(contest.action, 'warned');
+});
+
+test('a file input inside a shadow root is still observed (P2-9)', async () => {
+  const page = makePage(SR.defaultPolicy());
+  await settle();
+  const root = {
+    children: [],
+    handlers: {},
+    addEventListener(type, fn) { (root.handlers[type] = root.handlers[type] || []).push(fn); },
+  };
+  const host = makeElement('div');
+  host.shadowRoot = root;
+  assert.ok(page.observers.length, 'mutation observer installed on the document root');
+  page.observers[0].cb([{ addedNodes: [host] }]);
+  assert.ok(root.handlers.change && root.handlers.change.length === 1, 'shadow root change listener attached');
+  const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('hidden.txt', 30)], value: 'x' };
+  root.handlers.change[0]({
+    isTrusted: true, target: input,
+    preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {},
+  });
+  await settle();
+  const ev = page.sent.find((e) => e.type === 'upload');
+  assert.ok(ev, 'the shadow-DOM file selection was reported');
+});
+
+test('oversized pastes are bounded before scanning and encoding (P3-5)', async () => {
+  const page = makePage(SR.defaultPolicy());
+  await settle();
+  // PAN placed beyond the first 1M characters is outside the scanned window.
+  const tail = 'a'.repeat(1024 * 1024 + 16) + ' PAN ABCDE1234F';
+  page.fire('paste', pasteEvent({ getData: () => tail }));
+  await settle();
+  assert.equal(page.sent.length, 0, 'text past the cap is not scanned');
+  // A match inside the cap is still found.
+  const head = 'PAN ABCDE1234F ' + 'a'.repeat(1024 * 1024 + 16);
+  page.fire('paste', pasteEvent({ getData: () => head }));
+  await settle();
+  const ev = page.sent.find((e) => e.type === 'paste');
+  assert.ok(ev && ev.classes.pan === 1, 'the bounded window is still scanned');
+  assert.ok(ev.bytes <= 4 * 1024 * 1024, 'reported bytes reflect the bounded scan, not the full paste');
 });

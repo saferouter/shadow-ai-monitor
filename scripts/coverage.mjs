@@ -18,11 +18,11 @@ const registry = JSON.parse(fs.readFileSync(path.join(root, 'registry/registry.j
 const PATH_ROWS = `
 | Submission path | Reported | Enforcement available | Notes |
 |---|---|---|---|
-| Paste: text | yes | per-class **block** (preventDefault) — the text is inspectable before the site sees it | counts computed on-device; toast on warn/block |
-| Paste: file(s) (screenshot, PDF copied from the desktop) | yes (as \`upload\`) | **size-based block only** — the decision is synchronous, the on-device scan only enriches the report afterward | a clipboard can carry text alongside the file: both are reported as separate events |
-| Drag-and-drop: file(s) | yes (as \`drop\`) | **size-based block only** — a drop cannot be withdrawn once handled | scan enriches the report; it cannot undo |
-| Drag-and-drop: text | yes (as \`drop\`) | per-class **block** (preventDefault) | a file drag exposes its local path as text/plain — deliberately not scanned (a filename is not submitted text) |
-| File picker (\`<input type="file">\`) | yes (as \`upload\`) | reliable **size-based** stop; per-class block is **best-effort** — sites that upload the moment a file is selected run their own handler first | the input is cleared after the scan, which stops submit-time upload flows |
+| Paste: text | yes | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | counts computed on-device; toast on warn/block; only browser-trusted events are inspected; text beyond 1 MiB is truncated for the scan |
+| Paste: file(s) (screenshot, PDF copied from the desktop) | yes (as \`upload\`) | **upload-wide block** (site/\`uploadAction\` decision) — synchronous, before content is known; the scan only enriches the report afterward | a clipboard can carry text alongside the file: both are reported as separate events |
+| Drag-and-drop: file(s) | yes (as \`drop\`) | **upload-wide block** (site/\`uploadAction\` decision) — a drop cannot be withdrawn once handled; scan only enriches the report | only browser-trusted drops are inspected |
+| Drag-and-drop: text | yes (as \`drop\`) | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | a file drag exposes its local path as text/plain — deliberately not scanned (a filename is not submitted text) |
+| File picker (\`<input type="file">\`) | yes (as \`upload\`) | upload-wide **stop** when the decision is block; the per-class scan can further escalate and clears the input, **best-effort** — sites that upload the moment a file is selected run their own handler first | inputs in shadow DOM (open or closed, via \`chrome.dom.openOrClosedShadowRoot\`) are hooked best-effort; the input is cleared after the scan, which stops submit-time upload flows |
 | Page visit | yes (once per load, when policy enables) | none — audit only | carries no identifier counts by contract |
 `;
 
@@ -54,8 +54,9 @@ lines.push('> submission-path table and the gaps below describe `src/content.js`
 lines.push('> as it is, not as it should be.');
 lines.push('');
 lines.push('The extension instruments the **web surface only**: capture-phase');
-lines.push('document listeners for paste, drop, and file-input change, plus a');
-lines.push('one-shot visit report. Everything below is limited by that.');
+lines.push('window listeners for paste, drop, and file-input change (plus shadow-root');
+lines.push('input hooks), and a one-shot visit report. Only browser-trusted events');
+lines.push('(`isTrusted`) are acted on. Everything below is limited by that.');
 lines.push('');
 lines.push('## Submission paths (identical on every registered site)');
 lines.push(PATH_ROWS);
@@ -89,9 +90,30 @@ lines.push('- **Voice input is not instrumented** (no path exists for it).');
 lines.push('- **Connectors and server-side flows never transit the browser** —');
 lines.push('  the extension cannot see data an app fetches on the user\'s behalf');
 lines.push('  from its own backend.');
+lines.push('- **Synthetic browser events are ignored.** Only browser-trusted');
+lines.push('  (`isTrusted`) paste, drop and change events are inspected, so page');
+lines.push('  scripts dispatching synthetic events cannot spoof telemetry or trigger');
+lines.push('  blocks. A real user action is still required for coverage.');
+lines.push('- **Custom JavaScript pickers and programmatic uploads are not seen.**');
+lines.push('  A site that calls `showOpenFilePicker()` or uploads a file it built');
+lines.push('  in script without an `<input type="file">`, drop or paste event is');
+lines.push('  not intercepted. Shadow-DOM inputs are hooked best-effort via');
+lines.push('  `MutationObserver` plus `chrome.dom.openOrClosedShadowRoot` (closed');
+lines.push('  roots where that API is unavailable are missed).');
+lines.push('- **PDF scanning is best-effort text extraction.** FlateDecode');
+lines.push('  content-stream text operators are read; image-only/scanned,');
+lines.push('  encrypted, non-Flate and glyph-ID-only PDFs (no usable ToUnicode');
+lines.push('  mapping) yield no text and are counted in `unscannedFiles` rather');
+lines.push('  than claimed as scanned. Large PDFs over the 5 MB scan cap stay');
+lines.push('  size-only and are reported unscanned.');
+lines.push('- **Office scanning reads text nodes only.** DOCX/XLSX/PPTX parts are');
+lines.push('  inflated under a cap and text nodes extracted; macros, charts,');
+lines.push('  comments and embedded objects are not scanned, and legacy binary');
+lines.push('  formats (.doc/.xls/.ppt) stay size-only.');
 lines.push('- **Unregistered sites are not instrumented at all** — the manifest');
-lines.push('  matches only the registry domains. This is the registry\'s job, and');
-lines.push('  `scripts/build.mjs` regenerates the matches from it.');
+lines.push('  matches only the registry domains and their subdomains. This is the');
+lines.push('  registry\'s job, and `scripts/build.mjs` regenerates the matches from');
+lines.push('  it.');
 lines.push('- **Sub-frames are covered**: the content script runs with');
 lines.push('  `all_frames: true`, so embedded editors inside a registered page');
 lines.push('  are in scope.');

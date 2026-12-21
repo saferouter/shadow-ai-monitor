@@ -7,6 +7,13 @@ require('../src/reporter.js');
 const SR = globalThis.SR;
 
 const event = (n) => ({ eventId: `e${n}` });
+// v1 acknowledgement: a 200 must carry a JSON object with at least a
+// non-negative integer accepted count (see spec/README.md).
+const ack = (n = 1) => ({
+  ok: true,
+  status: 200,
+  json: async () => ({ accepted: n, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }),
+});
 
 test('batches and drains on success', async () => {
   const calls = [];
@@ -16,7 +23,7 @@ test('batches and drains on success', async () => {
     maxBatch: 2,
     fetchImpl: async (url, opts) => {
       calls.push({ url, auth: opts.headers.authorization, body: JSON.parse(opts.body) });
-      return { ok: true, status: 200 };
+      return ack(2);
     },
   });
   r.enqueue(event(1));
@@ -56,7 +63,7 @@ test('a permanent 4xx drops the batch instead of wedging the queue', async () =>
     maxBatch: 2,
     fetchImpl: async () => {
       const status = statuses[Math.min(calls++, 2)];
-      return { ok: status < 400, status };
+      return status < 400 ? ack(1) : { ok: false, status };
     },
   });
   for (let i = 1; i <= 5; i++) r.enqueue(event(i));
@@ -135,7 +142,7 @@ test('a payload rejection still drops, but auth failures pause instead', async (
     endpoint: 'https://gov.example/events',
     maxBatch: 2,
     baseDelayMs: 0,
-    fetchImpl: async () => ({ ok: status < 400, status }),
+    fetchImpl: async () => (status < 400 ? ack(1) : { ok: false, status }),
   });
   for (let i = 1; i <= 2; i++) r.enqueue(event(i));
   const dropped = await r.flush();
@@ -188,7 +195,7 @@ test('a token reconfiguration resumes a paused reporter', async () => {
     baseDelayMs: 0,
     fetchImpl: async (url, opts) => {
       calls.push(opts.headers.authorization);
-      return status === 401 ? { ok: false, status } : { ok: true, status: 200 };
+      return status === 401 ? { ok: false, status } : ack(1);
     },
   });
   r.enqueue(event(1));
@@ -240,7 +247,7 @@ test('the queue is persisted and restored', async () => {
     restore: saved.at(-1),
     fetchImpl: async (url, opts) => {
       calls.push(JSON.parse(opts.body));
-      return { ok: true };
+      return ack(1);
     },
   });
   assert.equal(r2.size(), 2);
@@ -266,7 +273,7 @@ test('retry state is persisted with the queue and honoured after a restart', asy
   let calls = 0;
   const r2 = SR.createReporter({
     endpoint: 'https://gov.example/events',
-    fetchImpl: async () => { calls += 1; return { ok: true }; },
+    fetchImpl: async () => { calls += 1; return ack(1); },
   });
   r2.mergeStored({ eventQueue: saved.at(-1).q, reporterMeta: meta });
   const result = await r2.flush();
@@ -318,23 +325,79 @@ test('a 200 with per-event refusals is counted and named, not silent (§1-ter-3)
   const result = await r.flush();
   assert.equal(result.sent, 2, 'only the accepted events count as sent');
   assert.equal(result.rejected, 1, 'the refusal is reported to the caller');
-  assert.match(result.error, /collector rejected 1 event\(s\)/);
-  assert.match(result.error, /classes: required object/, 'the refusal reason is surfaced');
+  assert.equal(result.error, undefined, 'a partial refusal is not a failed flush');
+  assert.match(result.rejectedReason, /collector rejected 1 event\(s\)/);
+  assert.match(result.rejectedReason, /classes: required object/, 'the refusal reason is surfaced');
   assert.equal(r.rejectedTotal(), 1, 'the counter is cumulative on the reporter');
   assert.equal(r.size(), 0, 'refused events leave the queue: they can never be accepted by resending');
   assert.equal(saved.at(-1).meta.rejected, 1, 'the count is persisted with the queue');
 });
 
-test('a 200 with an unparseable body still counts the batch as sent', async () => {
+test('a 200 without a JSON acknowledgement is held, not counted as delivered (P1-6)', async () => {
+  let calls = 0;
   const r = SR.createReporter({
     endpoint: 'https://gov.example/events',
-    fetchImpl: async () => ({ ok: true, json: async () => { throw new Error('not JSON'); } }),
+    baseDelayMs: 0,
+    fetchImpl: async () => {
+      calls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => { throw new SyntaxError('Unexpected token <'); },
+      };
+    },
   });
   r.enqueue(event(1));
   const result = await r.flush();
-  assert.equal(result.sent, 1);
-  assert.equal(result.rejected, 0);
+  assert.equal(result.sent, 0, 'an HTML/captive-portal 200 is not delivery');
+  assert.match(result.error, /not JSON/i);
+  assert.equal(result.rejected || 0, 0);
   assert.equal(r.rejectedTotal(), 0);
+  assert.equal(r.size(), 1, 'the batch stays queued for retry');
+  await r.flush({ force: true });
+  assert.equal(calls, 2, 'the held batch is retried');
+});
+
+test('a JSON 200 without the collector acknowledgement shape is held (P1-6)', async () => {
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    baseDelayMs: 0,
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
+  });
+  r.enqueue(event(1));
+  const result = await r.flush();
+  assert.equal(result.sent, 0);
+  assert.match(result.error, /accepted/);
+  assert.equal(r.size(), 1);
+});
+
+test('the event POST rejects redirects and uses a timeout signal (P1-6/P1-9)', async () => {
+  const seen = [];
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    fetchImpl: async (url, opts) => {
+      seen.push(opts);
+      return ack(1);
+    },
+  });
+  await r.enqueue(event(1));
+  await r.flush();
+  assert.equal(seen[0].redirect, 'error');
+  assert.ok(seen[0].signal, 'an AbortSignal is passed for the timeout');
+
+  let timedOut = 0;
+  const stalled = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    baseDelayMs: 0,
+    fetchTimeoutMs: 15,
+    fetchImpl: () => new Promise(() => { timedOut += 1; }),
+  });
+  await stalled.enqueue(event(1));
+  const result = await stalled.flush();
+  assert.equal(result.sent, 0);
+  assert.match(result.error, /timed out/);
+  assert.equal(stalled.size(), 1, 'a stalled request keeps the batch queued');
+  assert.equal(timedOut, 1);
 });
 
 test('the rejected counter survives a restart', async () => {
@@ -406,7 +469,7 @@ test('being offline defers without counting an attempt', async () => {
     let calls = 0;
     const r = SR.createReporter({
       endpoint: 'https://gov.example/events',
-      fetchImpl: async () => { calls += 1; return { ok: true }; },
+      fetchImpl: async () => { calls += 1; return ack(1); },
     });
     r.enqueue(event(1));
     const first = await r.flush();
@@ -442,7 +505,7 @@ test('the first configuration adopts the destination without quarantining', asyn
     endpoint: '',
     fetchImpl: async (url, opts) => {
       calls.push({ url, auth: opts.headers.authorization });
-      return { ok: true };
+      return ack(1);
     },
   });
   assert.equal((await r.enqueue(event(1))).queued, false, 'no endpoint, nothing queued');
@@ -461,7 +524,7 @@ test('a restored queue is adopted by the first configure, not quarantined', asyn
     restore: [event(1), event(2)],
     fetchImpl: async (url, opts) => {
       calls.push(JSON.parse(opts.body));
-      return { ok: true };
+      return ack(1);
     },
   });
   assert.equal((await r.configure({ endpoint: 'https://gov.example/events', token: 't' })).quarantined, null);
@@ -505,7 +568,7 @@ test('re-pointing to the same origin (path change) quarantines (1c-1)', async ()
   const r = SR.createReporter({
     endpoint: 'https://gov.example/events',
     token: 't',
-    fetchImpl: async () => ({ ok: true }),
+    fetchImpl: async () => ack(1),
   });
   r.enqueue(event(1));
   const q = (await r.configure({ endpoint: 'https://gov.example/ingest' })).quarantined;
@@ -520,7 +583,7 @@ test('token rotation on the same endpoint keeps the queue', async () => {
     token: 'old',
     fetchImpl: async (url, opts) => {
       calls.push({ auth: opts.headers.authorization, body: JSON.parse(opts.body) });
-      return { ok: true };
+      return ack(1);
     },
   });
   r.enqueue(event(1));
@@ -624,7 +687,7 @@ test('a restart keeps the queue when the destination matches what was recorded',
   const calls = [];
   const r2 = SR.createReporter({
     persist: () => {},
-    fetchImpl: async (url, opts) => { calls.push({ url, body: JSON.parse(opts.body) }); return { ok: true }; },
+    fetchImpl: async (url, opts) => { calls.push({ url, body: JSON.parse(opts.body) }); return ack(1); },
   });
   r2.mergeStored({ eventQueue: saved.at(-1).q, reporterMeta: saved.at(-1).meta });
   const q = (await r2.configure({ endpoint: 'https://gov.example/events' })).quarantined;
@@ -738,7 +801,7 @@ test('a persistence failure is surfaced, not swallowed', async () => {
   const r2 = SR.createReporter({
     endpoint: 'https://gov.example/events',
     persist: () => { throw new Error('sync throw from storage'); },
-    fetchImpl: async () => ({ ok: true, status: 200 }),
+    fetchImpl: async () => ack(1),
   });
   await r2.enqueue(event(1));
   const flushed = await r2.flush();
@@ -798,7 +861,7 @@ test('a failed quarantine write keeps the queue, pauses reporting, and is retrie
     token: 'ta',
     fetchImpl: async (url, opts) => {
       calls.push({ url, auth: opts.headers.authorization });
-      return { ok: true };
+      return ack(1);
     },
   });
   await r.enqueue(event(1));
@@ -871,4 +934,142 @@ test('a failed restored-queue quarantine is retried, not adopted', async () => {
   assert.ok(second.quarantined, 'the retry parks the restored queue');
   assert.equal(second.quarantined.destination, 'https://tenant-a.col.example/events');
   assert.equal(r.size(), 0);
+});
+
+
+// 2026-12-21 review: delivery/queue correctness.
+test('endpoint change holds enqueues/flushes until quarantine commits (P1-2)', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const calls = [];
+  const r = SR.createReporter({
+    endpoint: 'https://org-a.example/events',
+    token: 'token-a',
+    persist: () => {},
+    fetchImpl: async (url, opts) => {
+      calls.push({ url, auth: opts.headers.authorization, body: JSON.parse(opts.body) });
+      return ack(1);
+    },
+  });
+  await r.enqueue(event(1));
+  const cfgP = r.configure({
+    endpoint: 'https://org-b.example/events',
+    token: 'token-b',
+    quarantine: async () => { await gate; return true; },
+  });
+  const flushP = r.flush();
+  const enqP = r.enqueue(event(2));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(calls.length, 0, 'no flush reaches either endpoint during the handoff');
+  release();
+  const cfg = await cfgP;
+  await flushP;
+  assert.equal(calls.length, 0, 'the old queue was quarantined, never sent to B with token A');
+  assert.equal(cfg.quarantined.destination, 'https://org-a.example/events');
+  assert.deepEqual(cfg.quarantined.events, [event(1)]);
+  assert.deepEqual(await enqP, { queued: true, durable: true });
+  assert.equal(r.size(), 1, 'event queued during the handoff belongs to the new destination');
+  await r.flush();
+  assert.equal(calls[0].url, 'https://org-b.example/events');
+  assert.equal(calls[0].auth, 'Bearer token-b');
+  assert.deepEqual(calls[0].body.events, [event(2)]);
+});
+
+test('enqueue during an in-flight flush does not lose waiting events (P1-3)', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let sent = 0;
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    maxBatch: 3,
+    maxQueue: 6,
+    persist: () => {},
+    fetchImpl: async () => { sent += 1; await gate; return ack(3); },
+  });
+  for (let i = 1; i <= 5; i++) await r.enqueue(event(i));
+  const flushP = r.flush();
+  await r.enqueue(event(6));
+  release();
+  const result = await flushP;
+  assert.equal(result.sent, 3);
+  assert.equal(sent, 1);
+  assert.deepEqual([...Array(r.size()).keys()].map(() => null).length, 3);
+  assert.equal(r.size(), 3, 'old4, old5 and new6 all survive');
+  await r.flush();
+  assert.equal(r.size(), 0);
+});
+
+test('overflow during an in-flight flush evicts only waiting events and accounts it (P1-3)', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const delivered = [];
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    maxBatch: 3,
+    maxQueue: 5,
+    persist: () => {},
+    fetchImpl: async (url, opts) => {
+      delivered.push(JSON.parse(opts.body).events.map((e) => e.eventId));
+      if (delivered.length === 1) await gate;
+      return ack(3);
+    },
+  });
+  for (let i = 1; i <= 5; i++) await r.enqueue(event(i));
+  const flushP = r.flush();
+  await r.enqueue(event(6));
+  assert.equal(r.droppedOverflow(), 1, 'one waiting event was evicted by the cap');
+  release();
+  await flushP;
+  assert.deepEqual(delivered[0], ['e1', 'e2', 'e3']);
+  assert.equal(r.size(), 2, 'the in-flight batch is not double-removed with waiting events');
+  await r.flush();
+  assert.deepEqual(delivered[1], ['e5', 'e6'], 'old4 was the accounted overflow; old5 and new6 survive');
+});
+
+test('restored backoff survives first configure with a configured token (P1-4)', async () => {
+  let calls = 0;
+  const r = SR.createReporter({
+    persist: () => {},
+    fetchImpl: async () => { calls += 1; return ack(1); },
+  });
+  const future = Date.now() + 3600000;
+  r.mergeStored({
+    eventQueue: [event(1)],
+    reporterMeta: { destination: 'https://gov.example/events', nextAttemptAt: future, headAttempts: 5, paused: '' },
+  });
+  await r.configure({ endpoint: 'https://gov.example/events', token: 'secret' });
+  const deferred = await r.flush();
+  assert.equal(deferred.deferred, true, 'first configure must not wipe restored backoff');
+  assert.equal(calls, 0);
+  await r.flush({ force: true });
+  assert.equal(calls, 1);
+});
+
+test('401 pause and deadline are persisted and survive a reporter restart (P1-5)', async () => {
+  const saved = [];
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    token: 'secret',
+    persist: (q, meta) => saved.push({ q, meta }),
+    fetchImpl: async () => ({ ok: false, status: 401 }),
+  });
+  await r.enqueue(event(1));
+  const res = await r.flush();
+  assert.equal(res.paused, 'auth');
+  const meta = saved.at(-1).meta;
+  assert.equal(meta.paused, 'auth', 'pause reason persisted');
+  assert.ok(meta.nextAttemptAt > Date.now(), 'pause deadline persisted');
+  assert.equal(meta.destination, 'https://gov.example/events');
+
+  let calls = 0;
+  const r2 = SR.createReporter({
+    persist: () => {},
+    fetchImpl: async () => { calls += 1; return ack(1); },
+  });
+  r2.mergeStored({ eventQueue: saved.at(-1).q, reporterMeta: meta });
+  await r2.configure({ endpoint: 'https://gov.example/events', token: 'secret' });
+  const deferred = await r2.flush();
+  assert.equal(deferred.deferred, true);
+  assert.equal(deferred.paused, 'auth');
+  assert.equal(calls, 0, 'restart does not retry before the persisted pause deadline');
 });

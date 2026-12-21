@@ -35,15 +35,14 @@
         "domain",
         "name",
         "tier",
-        "type",
-        "policy"
+        "type"
       ],
       "additionalProperties": false,
       "properties": {
         "domain": {
           "type": "string",
           "pattern": "^[a-z0-9.-]+$",
-          "description": "Exact hostname. Subdomains are matched by the extension."
+          "description": "Exact hostname; the extension also matches subdomains."
         },
         "name": {
           "type": "string",
@@ -103,14 +102,6 @@
             "pattern": "^/"
           },
           "description": "Optional path scope (e.g. /chat*). Omitted = whole host."
-        },
-        "policy": {
-          "type": "string",
-          "enum": [
-            "monitor",
-            "block"
-          ],
-          "description": "monitor = warn and record; block = deny submissions by default."
         }
       }
     }

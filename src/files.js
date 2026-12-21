@@ -138,13 +138,18 @@
     return utf8(out);
   }
 
-  // Best-effort PDF text: decompress FlateDecode streams, pull the literal
-  // and hex strings out of the content, join them. Not a full PDF parser —
-  // enough to find identifiers in text-based PDFs.
+  // Best-effort PDF text: decompress FlateDecode streams and read the
+  // content-stream text operators. Not a full PDF parser — enough to find
+  // identifiers in text-based PDFs. Adjacent show operators on one line are
+  // concatenated directly (kerned text split across TJ/Tj chunks must not
+  // gain spaces); a text-positioning operator ends the line with an
+  // uncrossable sentinel. Extraction that produced only opaque glyph bytes
+  // is rejected as no text, so the scan is reported unscanned rather than
+  // claiming coverage (P2-10).
   async function pdfText(buffer, caps) {
     const bytes = new Uint8Array(buffer);
     const raw = latin1(bytes);
-    const pieces = [];
+    const units = [];
     let total = 0;
     const streamRe = /stream\r?\n/g;
     let m;
@@ -170,26 +175,180 @@
       }
       if (!content) continue;
       total += content.length;
-      pieces.push(content);
+      const lines = pdfContentLines(content);
+      for (const line of lines) if (line.trim()) units.push(line);
     }
-    return pdfStrings(pieces.join('\n'));
+    return cleanPdfUnits(units);
   }
 
-  // Literal strings "(…)" and hex strings "<…>" are what a content stream
-  // shows text with; everything else is positioning operators.
-  function pdfStrings(content) {
-    const parts = [];
-    const re = /\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]+>/g;
-    let m;
-    while ((m = re.exec(content)) !== null) {
-      const token = m[0];
-      if (token[0] === '(') {
-        parts.push(unescapePdfString(token.slice(1, -1)));
+  // Parse the subset of content-stream syntax needed to follow text-showing
+  // operators: strings, arrays of strings/numbers, and operators. Everything
+  // else (names, dictionaries, inline images) is skipped.
+  function pdfContentLines(content) {
+    const tokens = [];
+    let i = 0;
+    const n = content.length;
+    const isWs = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v' || c === '\0';
+    const isDelim = (c) => c === '(' || c === ')' || c === '<' || c === '>' || c === '[' || c === ']' || c === '/' || c === '%';
+    while (i < n) {
+      const ch = content[i];
+      if (isWs(ch)) { i++; continue; }
+      if (ch === '%') { while (i < n && content[i] !== '\n' && content[i] !== '\r') i++; continue; }
+      if (ch === '(') {
+        const r = readPdfLiteralString(content, i);
+        tokens.push({ type: 'string', value: r.value });
+        i = r.end;
+        continue;
+      }
+      if (ch === '<') {
+        if (content[i + 1] === '<') { i += 2; continue; } // dictionary opener
+        const end = content.indexOf('>', i + 1);
+        if (end < 0) break;
+        tokens.push({ type: 'string', value: decodeHexString(content.slice(i + 1, end)) });
+        i = end + 1;
+        continue;
+      }
+      if (ch === '>' && content[i + 1] === '>') { i += 2; continue; }
+      if (ch === '[') {
+        // Array operand: collect the strings inside; TJ shows them in order.
+        const strings = [];
+        i++;
+        let depth = 1;
+        while (i < n && depth > 0) {
+          const c = content[i];
+          if (isWs(c)) { i++; continue; }
+          if (c === '[') { depth++; i++; continue; }
+          if (c === ']') { depth--; i++; continue; }
+          if (c === '(') {
+            const r = readPdfLiteralString(content, i);
+            strings.push(r.value);
+            i = r.end;
+            continue;
+          }
+          if (c === '<' && content[i + 1] !== '<') {
+            const end = content.indexOf('>', i + 1);
+            if (end < 0) { i = n; break; }
+            strings.push(decodeHexString(content.slice(i + 1, end)));
+            i = end + 1;
+            continue;
+          }
+          // Skip numbers (kerning adjustments) and other operands.
+          while (i < n && !isWs(content[i]) && !isDelim(content[i])) i++;
+          if (i < n && content[i] !== '[' && content[i] !== ']' && content[i] !== '(' && content[i] !== '<') i++;
+        }
+        tokens.push({ type: 'array', strings });
+        continue;
+      }
+      if (ch === '/') {
+        i++;
+        while (i < n && !isWs(content[i]) && !isDelim(content[i])) i++;
+        tokens.push({ type: 'other' });
+        continue;
+      }
+      // Number / operator token.
+      const start = i;
+      while (i < n && !isWs(content[i]) && !isDelim(content[i])) i++;
+      if (i === start) { i++; continue; }
+      const word = content.slice(start, i);
+      if (/^[+\-.0-9]+$/.test(word)) {
+        tokens.push({ type: 'number', value: Number(word) });
       } else {
-        parts.push(decodeHexString(token.slice(1, -1)));
+        tokens.push({ type: 'op', value: word });
       }
     }
-    return parts.join(' ');
+
+    const lines = [];
+    let current = '';
+    let pending = null;
+    const flushLine = () => { if (current) { lines.push(current); current = ''; } };
+    for (const tok of tokens) {
+      if (tok.type === 'string') { pending = tok.value; continue; }
+      if (tok.type === 'array') { pending = tok.strings.join(''); continue; }
+      if (tok.type === 'number' || tok.type === 'other') continue;
+      const op = tok.value;
+      if (op === 'Tj') {
+        if (pending !== null) current += pending;
+      } else if (op === 'TJ') {
+        if (pending !== null) current += pending;
+      } else if (op === "'" || op === '"') {
+        // Move to the next line, then show the string.
+        flushLine();
+        if (pending !== null) current += pending;
+      } else if (op === 'Td' || op === 'TD' || op === 'T*' || op === 'Tm' || op === 'BT' || op === 'ET') {
+        flushLine();
+      }
+      pending = null;
+    }
+    flushLine();
+    return lines;
+  }
+
+  function readPdfLiteralString(s, start) {
+    let i = start + 1;
+    let depth = 1;
+    let out = '';
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === '\\') {
+        const next = s[i + 1];
+        if (next === undefined) { i++; break; }
+        if (next === '\r' || next === '\n') {
+          // line continuation
+          i += 2;
+          if (next === '\r' && s[i] === '\n') i++;
+          continue;
+        }
+        if (/[0-7]/.test(next)) {
+          let oct = next;
+          i += 2;
+          for (let k = 0; k < 2 && i < s.length && /[0-7]/.test(s[i]); k++) oct += s[i++];
+          out += String.fromCharCode(parseInt(oct, 8));
+          continue;
+        }
+        const map = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', '(': '(', ')': ')', '\\': '\\' };
+        out += map[next] !== undefined ? map[next] : next;
+        i += 2;
+        continue;
+      }
+      if (ch === '(') { depth++; out += ch; i++; continue; }
+      if (ch === ')') {
+        depth--;
+        if (depth === 0) return { value: out, end: i + 1 };
+        out += ch;
+        i++;
+        continue;
+      }
+      out += ch;
+      i++;
+    }
+    return { value: out, end: i };
+  }
+
+  // Drop opaque/control-only extraction (glyph IDs without a usable ToUnicode
+  // map look like runs of control bytes). If the stream is mostly control
+  // noise, report no text so the PDF counts as unscanned instead of falsely
+  // covered.
+  function cleanPdfUnits(units) {
+    let good = 0;
+    let bad = 0;
+    const cleaned = [];
+    for (const unit of units) {
+      let s = '';
+      for (const ch of unit) {
+        const code = ch.charCodeAt(0);
+        if (code === 0 || (code < 32 && code !== 9 && code !== 10 && code !== 13) || code === 0x7f) {
+          bad += 1;
+          continue;
+        }
+        if (code === 0xfffd) { bad += 1; continue; }
+        s += ch;
+        good += 1;
+      }
+      if (s.trim()) cleaned.push(s);
+    }
+    if (!good) return '';
+    if (bad > 0 && (bad > good * 0.25 || bad > 16 && good < 8)) return '';
+    return cleaned.join('\u0000');
   }
 
   // Hex strings are either single-byte (WinAnsi/ASCII) or UTF-16BE with a
@@ -239,29 +398,127 @@
   }
 
   // Decode the entities XML requires; numeric references included, since
-  // some generators escape everything.
+  // some generators escape everything. Out-of-range/surrogate numeric
+  // references are dropped rather than throwing and marking a whole
+  // document unscanned (P3-11).
+  function safeFromCodePoint(cp) {
+    if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return '';
+    return String.fromCodePoint(cp);
+  }
+
   function decodeXmlEntities(s) {
     return s.replace(/&(?:#x([0-9A-Fa-f]+)|#(\d+)|amp|lt|gt|quot|apos);/g, (all, hex, dec) => {
-      if (hex) return String.fromCodePoint(parseInt(hex, 16));
-      if (dec) return String.fromCodePoint(parseInt(dec, 10));
-      return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[all.slice(1)];
+      if (hex) return safeFromCodePoint(parseInt(hex, 16));
+      if (dec) return safeFromCodePoint(parseInt(dec, 10));
+      return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[all.slice(1, -1)];
     });
   }
 
-  // Pull the text out of an OOXML part. Word keeps prose in <w:t>, sheets
-  // put cell values in <v> (and inline strings in <t>), slides use <a:t>.
-  // Nodes are joined with a space, never concatenated: adjacent cells like
-  // <v>98765</v><v>43210</v> must not fuse into a number that was never
-  // in the document.
-  function xmlText(xml) {
-    const parts = [];
-    const re = /<(?:\w+:)?(?:t|v)(?:\s[^>]*)?>([^<]*)<\/(?:\w+:)?(?:t|v)>/g;
+  const TAG_PREFIX = '(?:[A-Za-z_][\\w.-]*:)?';
+
+  // Text nodes of one element type (w:t, a:t, t) in a fragment.
+  function textNodes(xml) {
+    const re = new RegExp(`<${TAG_PREFIX}t(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${TAG_PREFIX}t>`, 'g');
+    const out = [];
     let m;
     while ((m = re.exec(xml)) !== null) {
       const value = decodeXmlEntities(m[1]);
-      if (value) parts.push(value);
+      if (value) out.push(value);
     }
-    return parts.join(' ');
+    return out;
+  }
+
+  // Prose: runs inside one paragraph are concatenated directly (Word splits
+  // words across <w:r> runs for formatting/proofing; a space would break a
+  // PAN/email). Distinct paragraphs are separated by a sentinel no identifier
+  // pattern can cross.
+  function paragraphsText(xml) {
+    const withBreaks = xml.replace(
+      new RegExp(`<${TAG_PREFIX}(?:br|tab|cr)\\b[^>]*\\/?>`, 'g'),
+      '\u0000'
+    );
+    const paras = [];
+    const re = new RegExp(`<${TAG_PREFIX}p(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${TAG_PREFIX}p>`, 'g');
+    let m;
+    let found = false;
+    while ((m = re.exec(withBreaks)) !== null) {
+      found = true;
+      const t = textNodes(m[1]).join('');
+      if (t) paras.push(t);
+    }
+    if (found) return paras.join('\u0000');
+    return textNodes(withBreaks).join('\u0000');
+  }
+
+  // Shared strings are a dictionary, not document text: each <si> is one
+  // string (rich-text runs concatenated), referenced by index from sheets.
+  function parseSharedStrings(xml) {
+    const out = [];
+    const re = new RegExp(
+      `<${TAG_PREFIX}si(?:\\s[^>]*)?(?:\\/>|>([\\s\\S]*?)<\\/${TAG_PREFIX}si>)`,
+      'g'
+    );
+    let m;
+    while ((m = re.exec(xml)) !== null) {
+      let inner = m[1] || '';
+      // Phonetic runs are pronunciation metadata, not cell text.
+      inner = inner.replace(
+        new RegExp(`<${TAG_PREFIX}rPh(?:\\s[^>]*)?>[\\s\\S]*?<\\/${TAG_PREFIX}rPh>`, 'g'),
+        ''
+      );
+      out.push(textNodes(inner).join(''));
+    }
+    return out;
+  }
+
+  // A worksheet has <c> cells. t="s" means <v> is a shared-string INDEX (not
+  // text — extracting it made 0 1 2 3… match the bank pattern); resolve it,
+  // read inline strings, skip booleans/errors, and take numeric/formula
+  // string values as text. Distinct cells are separated by a sentinel, never
+  // a space, so adjacent numeric cells cannot fuse through space-tolerant
+  // patterns (P1-7).
+  function worksheetText(xml, shared) {
+    const cells = [];
+    const cellRe = new RegExp(
+      `<${TAG_PREFIX}c\\b([^>]*)>([\\s\\S]*?)<\\/${TAG_PREFIX}c>|<${TAG_PREFIX}c\\b([^>]*)\\/>`,
+      'g'
+    );
+    let m;
+    let found = false;
+    const vRe = new RegExp(`<${TAG_PREFIX}v(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${TAG_PREFIX}v>`);
+    while ((m = cellRe.exec(xml)) !== null) {
+      found = true;
+      const attrs = m[1] !== undefined ? m[1] : (m[3] || '');
+      const inner = m[2] || '';
+      const tm = /\bt\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(attrs);
+      const type = tm ? (tm[1] !== undefined ? tm[1] : tm[2]) : '';
+      let value = '';
+      if (type === 's') {
+        const vm = vRe.exec(inner);
+        if (vm) {
+          const idx = Number(decodeXmlEntities(vm[1]).trim());
+          if (Number.isInteger(idx) && idx >= 0 && idx < shared.length) value = shared[idx];
+        }
+      } else if (type === 'inlineStr') {
+        value = textNodes(inner).join('');
+      } else if (type === 'b' || type === 'e') {
+        value = '';
+      } else {
+        const vm = vRe.exec(inner);
+        if (vm) value = decodeXmlEntities(vm[1]);
+      }
+      if (value) cells.push(value);
+    }
+    if (found) return cells.join('\u0000');
+    // Tolerant fallback for simplified sheet XML without <c> wrappers: each
+    // <v>/<t> is still a separate unit.
+    const units = [];
+    const unitRe = new RegExp(`<${TAG_PREFIX}(?:v|t)(?:\\s[^>]*)?>([^<]*)<\\/${TAG_PREFIX}(?:v|t)>`, 'g');
+    while ((m = unitRe.exec(xml)) !== null) {
+      const value = decodeXmlEntities(m[1]);
+      if (value) units.push(value);
+    }
+    return units.join('\u0000');
   }
 
   // Walk a zip's central directory and return the text parts.
@@ -335,7 +592,7 @@
       // by inflateRaw's final step as well.
       total += text.length;
       if (total > caps.total) throw new Error('decompressed document too large');
-      parts.push(text);
+      parts.push({ name, text });
     }
     return { parts, skipped };
   }
@@ -348,16 +605,33 @@
   // along so the aggregate can surface them.
   async function officeText(buffer, caps) {
     const { parts, skipped } = await zipTextParts(new Uint8Array(buffer), caps);
-    return { text: parts.map(xmlText).join('\n'), skipped };
+    let shared = [];
+    for (const part of parts) {
+      if (/^xl\/sharedStrings\.xml$/.test(part.name)) {
+        shared = parseSharedStrings(part.text);
+      }
+    }
+    const units = [];
+    for (const part of parts) {
+      if (/^xl\/sharedStrings\.xml$/.test(part.name)) continue; // dictionary
+      const text = /^xl\/worksheets\/sheet\d+\.xml$/.test(part.name)
+        ? worksheetText(part.text, shared)
+        : paragraphsText(part.text);
+      if (text) units.push(text);
+    }
+    return { text: units.join('\u0000'), skipped };
   }
 
   async function scanOne(file, limitBytes) {
     const kind = kindOf(file);
-    const result = { kind, scannedBytes: 0, unscanned: false, counts: {}, total: 0, strongCounts: {}, strongTotal: 0, skipped: {} };
+    const result = { kind, charged: 0, scannedBytes: 0, unscanned: false, counts: {}, total: 0, strongCounts: {}, strongTotal: 0, skipped: {} };
     if (!kind || file.size <= 0) return result;
     try {
       if (kind === 'pdf') {
         if (file.size > limitBytes) { result.unscanned = true; return result; } // large PDFs: size-only
+        // Attempted extraction consumes the budget even when it yields no
+        // text: reloading/decompressing an eligible file is real work (P1-10).
+        result.charged = file.size;
         const buffer = await file.arrayBuffer();
         const text = await pdfText(buffer, { stream: 8 * 1024 * 1024, total: 16 * 1024 * 1024 });
         if (!text) {
@@ -380,6 +654,7 @@
         // scanned like any other text. Legacy .doc/.xls/.ppt (binary, not
         // zip) never reach this branch — they stay size-only.
         if (file.size > limitBytes) { result.unscanned = true; return result; }
+        result.charged = file.size;
         const buffer = await file.arrayBuffer();
         const { text, skipped } = await officeText(buffer, { stream: 8 * 1024 * 1024, total: 16 * 1024 * 1024 });
         result.skipped = skipped; // recorded container decisions (1c-9)
@@ -399,6 +674,7 @@
       }
       // text-like file: scan up to the cap
       const size = Math.min(file.size, limitBytes);
+      result.charged = size;
       const buffer = await file.slice(0, size).arrayBuffer();
       const text = new TextDecoder('utf-8').decode(buffer);
       if (looksBinary(text)) {
@@ -414,7 +690,7 @@
       result.strongTotal = found.strongTotal;
       return result;
     } catch (err) {
-      return { kind, scannedBytes: 0, unscanned: true, counts: {}, total: 0, strongCounts: {}, strongTotal: 0, skipped: {} };
+      return { kind, charged: result.charged, scannedBytes: 0, unscanned: true, counts: {}, total: 0, strongCounts: {}, strongTotal: 0, skipped: {} };
     }
   }
 
@@ -464,7 +740,7 @@
       }
       scanned++;
       const one = await scanOne(file, budget);
-      budget -= one.scannedBytes;
+      budget -= Math.max(0, Number(one.charged) || 0);
       aggregate.scannedBytes += one.scannedBytes;
       if (one.unscanned) aggregate.unscannedFiles += 1;
       for (const [reason, n] of Object.entries(one.skipped || {})) {

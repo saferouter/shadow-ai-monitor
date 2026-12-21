@@ -25,17 +25,17 @@ system they already run.
 | FR-2 | It acts on **submissions** (paste, file drop, file input), never on mere visits. |
 | FR-3 | Pasted text is scanned on-device for the supported identifier classes; counts are per class, never the text. |
 | FR-4 | A match produces an in-page warning. Policy may instead block, audit or allow. |
-| FR-5 | Blocking prevents the submission (`preventDefault`, file input cleared). |
+| FR-5 | Blocking prevents the submission (`preventDefault`, file input cleared). For text, `block` is content-conditional (applies when a governed identifier class is detected); for files, `uploadAction`/site block is upload-wide (decided before content, since drops cannot be withdrawn and selection may start an upload). A file input can additionally be escalated by per-class scan results. |
 | FR-6 | Every handled submission produces one metadata event: site, app, type, action, class counts (with a strong-match subset), byte size, scanned-byte size for uploads, device id, agent version, timestamp. |
-| FR-7 | Uploads are content-scanned on-device like pastes: text-like files and PDFs up to 5 MB per submission (configurable off via `uploadScan`); other types stay size-only. Files pasted from the clipboard follow the drop rules. A drop or paste cannot be withdrawn after the fact, so its block decision is size-only and its scan only enriches the report; a file input can still be blocked after the scan. |
-| FR-8 | If a governance endpoint is configured, events are batched and delivered with a bearer token, with bounded retry. |
-| FR-9 | If no governance endpoint is configured, the agent is local-only and must never silently allow a sensitive submission: `allow` degrades to `warn`. |
-| FR-10 | Policy is configurable locally (default, upload, per-site, per-class, upload scan) and can be merged from managed policy or an optional remote policy URL. |
+| FR-7 | Uploads are content-scanned on-device like pastes: text-like files, Office documents (DOCX/XLSX/PPTX) and best-effort PDF text up to 5 MB per submission (configurable off via `uploadScan`); other types stay size-only. PDF extraction handles FlateDecode content-stream text; image-only, encrypted, or glyph-only PDFs yield nothing and are reported via `unscannedFiles`/`scannedBytes` rather than claimed as scanned. Files pasted from the clipboard follow the drop rules. A drop or paste cannot be withdrawn after the fact, so its block decision is size-only and its scan only enriches the report; a file input can still be blocked after the scan. |
+| FR-8 | If a governance endpoint is configured, events are batched and delivered with a bearer token and bounded retry. Delivery requires the collector's JSON acknowledgement (`content-type: application/json` with `accepted` and the ack fields); redirects are rejected and a non-JSON/HTML 200 is held and retried, not treated as delivered. |
+| FR-9 | If no governance endpoint is configured, the agent is local-only and must never silently allow or silently audit a sensitive submission: `allow` and `audit` degrade to `warn`. |
+| FR-10 | Policy is configurable locally (default, upload, per-site, per-class, upload scan) and can be merged from managed policy or an optional remote policy URL. Under managed policy, local `policyUrl`/`policyToken` are not accepted as a policy source (provenance); an unreadable managed source fails closed with a warn floor. |
 | FR-11 | The strictest applicable rule wins between site, class and default. |
 | FR-12 | A PII-rewrite hook may be attached by a downstream build; the public build ships no rewriting. |
 | FR-13 | The registry is data: `npm run build` generates the extension's matches from it. |
 | FR-14 | A warned or blocked employee can contest the flag with one click ("Report a false positive"); the request is a metadata-only `exception-request` event in the same stream. |
-| FR-15 | Managed and remote policy are a floor: once an administrative source exists, nothing above it can loosen an action — the strictest value wins per field, and local overrides cannot carve exceptions. |
+| FR-15 | Managed and remote policy are a floor: once an administrative source exists, nothing above it can loosen an action — the strictest value wins per field, and local overrides cannot carve exceptions. A managed-deployment read failure keeps the last known managed policy or imposes a warn floor, and quarantine discard is refused under managed policy. |
 
 ## 4. Non-functional requirements
 

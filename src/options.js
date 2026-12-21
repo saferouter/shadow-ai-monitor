@@ -31,6 +31,24 @@
     return [...out];
   }
 
+  function validateHttps(value, field) {
+    if (!value) return '';
+    let u;
+    try { u = new URL(value); } catch (e) { throw new Error(`${field} must be a valid https:// URL`); }
+    if (u.protocol !== 'https:') throw new Error(`${field} must be a valid https:// URL`);
+    return value;
+  }
+
+  async function revokeStaleAccess(keepOrigins) {
+    if (!chrome.permissions || !chrome.permissions.getAll || !chrome.permissions.remove) return;
+    try {
+      const all = await chrome.permissions.getAll();
+      const keep = new Set(keepOrigins);
+      const stale = (all.origins || []).filter((o) => !keep.has(o));
+      if (stale.length) await chrome.permissions.remove({ origins: stale });
+    } catch (e) { /* permissions API unavailable */ }
+  }
+
   async function requestSiteAccess(urls) {
     const origins = originsFor(urls);
     if (!origins.length || !chrome.permissions || !chrome.permissions.request) return null;
@@ -85,11 +103,8 @@
 
   $('save').addEventListener('click', async () => {
     try {
-      const endpoint = $('endpoint').value.trim();
-      const policyUrl = $('policyUrl').value.trim();
-      for (const [value, field] of [[endpoint, 'Event endpoint'], [policyUrl, 'Remote policy URL']]) {
-        if (value && !/^https:\/\//i.test(value)) throw new Error(`${field} must be an https:// URL`);
-      }
+      const endpoint = validateHttps($('endpoint').value.trim(), 'Event endpoint');
+      const policyUrl = validateHttps($('policyUrl').value.trim(), 'Remote policy URL');
       const overrides = {
         defaultAction: $('defaultAction').value,
         uploadAction: $('uploadAction').value,
@@ -104,6 +119,7 @@
       };
       await chrome.storage.local.set({ policyOverrides: overrides });
       const granted = await requestSiteAccess([endpoint, policyUrl]);
+      await revokeStaleAccess(originsFor([endpoint, policyUrl]));
       status.style.color = '';
       if (granted === true) {
         status.textContent = 'Saved with site access (full mode). Reload open AI tabs to pick it up.';
@@ -142,6 +158,7 @@
 
   $('reset').addEventListener('click', async () => {
     await chrome.storage.local.remove('policyOverrides');
+    await revokeStaleAccess([]);
     await load();
     status.textContent = 'Reset.';
     setTimeout(() => { status.textContent = ''; }, 3000);

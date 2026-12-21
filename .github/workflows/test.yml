@@ -23,9 +23,9 @@ jobs:
         run: |
           curl -fsSL https://raw.githubusercontent.com/saferouter/indian-pii-recognizers/ece148fe6c0ead6ebf1a467c093fb30bf6469867/js/indian-pii.js -o /tmp/indian-pii.js
           diff -u /tmp/indian-pii.js src/pii-classes.js
-      - name: Vendored event contract is current (collector 16caeeb)
+      - name: Vendored event contract is current (shadow-ai-collector e0c1d1f)
         run: |
-          curl -fsSL https://raw.githubusercontent.com/saferouter/collector/16caeebfb3511cce864f2733487e758f69c40e67/spec/event-envelope.schema.json -o /tmp/event-envelope.schema.json
+          curl -fsSL https://raw.githubusercontent.com/saferouter/shadow-ai-collector/e0c1d1f1505c97b21cb000f4fa069ae22e856b0d/spec/event-envelope.schema.json -o /tmp/event-envelope.schema.json
           diff -u /tmp/event-envelope.schema.json tests/fixtures/event-envelope.schema.json
 
   e2e:
@@ -39,8 +39,8 @@ jobs:
       # schema-validator-and-SQLite path, not a stub.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: saferouter/collector
-          ref: 56c1946a21224b9c66fa33937c0198d7aeca595c
+          repository: saferouter/shadow-ai-collector
+          ref: e0c1d1f1505c97b21cb000f4fa069ae22e856b0d
           path: collector
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

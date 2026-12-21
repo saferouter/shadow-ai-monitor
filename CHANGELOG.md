@@ -2,6 +2,51 @@
 
 Format roughly follows Keep a Changelog; dates are the commit dates.
 
+## 0.6.1 — 2026-12-21
+
+Full review follow-up: 1 high/medium batch of correctness, privacy and
+delivery fixes across the extension, plus a coordinated contract update in
+the reference collector (renamed `saferouter/shadow-ai-collector`).
+
+### Changed
+
+- **Delivery requires the collector JSON acknowledgement.** A `200` counts as
+  delivery only with `content-type: application/json` and the ack object
+  (`accepted`, `duplicates`, `invalid`, `storageFailed`, `errors`); redirects
+  are rejected and HTML/empty/captive-portal 200s hold the batch and back off.
+  `storageFailed` holds the batch for retry; `invalid` is a counted partial
+  rejection. Collector `spec/` (README, OpenAPI, conformance suite) updated
+  and pinned in CI alongside the E2E checkout.
+- **Block semantics documented and unified:** text blocking is
+  content-conditional (detected identifier required); file blocking is
+  upload-wide (`uploadAction`/site decision before content), with per-class
+  escalation for file inputs. Local-only `audit` now degrades to `warn` like
+  `allow`.
+- **Registry is catalogue-only:** the unused `policy` field was removed from
+  entries and schema; generated manifest patterns now include subdomains.
+- **Managed-deployment provenance:** under managed policy, local
+  `policyUrl`/`policyToken` are discarded; a managed-storage read failure
+  fails closed with a `warn` floor; quarantine discard is hidden and refused.
+- **File scanning:** line-aware PDF extraction (Flate content streams, TJ
+  kerning; glyph-only extraction reported unscanned), OOXML shared-string
+  index resolution and cell separation, scan-budget charging for files that
+  yield no text.
+- **Content script:** ignores synthetic (`isTrusted: false`) events; window
+  capture listeners with immediate propagation stop; policy cold-start queue;
+  1 MiB paste scan cap; toast host recreated when removed; shadow-DOM file
+  inputs hooked best-effort.
+- **Reporter/background:** endpoint-change handoff is atomic (no old queue to
+  a new endpoint, no lost enqueues), identity-based batch removal,
+  persisted auth/config pause, durability failures surfaced in health,
+  single `mergeStored` on cold start, remote-policy URL+TTL freshness,
+  incremental response caps, fetch timeouts, superseded-refresh discard,
+  `refreshMinutes` honoured, serialized quarantine mutations with idempotent
+  parking, stale remote errors cleared, options URL validation and stale
+  host-permission revocation.
+- **Docs** updated for the collector rename, delivery ack, block semantics,
+  managed provenance, and coverage gaps (shadow DOM, `showOpenFilePicker`,
+  PDF/Office extraction limits, synthetic events).
+
 ## 0.6.0 — 2026-12-20
 
 Two development lines merged: the v0.4.0/v0.5.0 roadmap work (combined-paste

@@ -58,10 +58,18 @@ telemetry it was supposed to receive:
 - **Transient failures (5xx, network)** — exponential backoff, queue kept;
   after repeated failures the batch is dead-lettered and counted (`dropped` in
   the popup), never silently lost.
+- **Non-acknowledgement 200 (non-JSON/HTML body, redirect)** — not delivery.
+  Captive portals, SSO login pages and plain webhooks that return `200` with
+  an arbitrary body are held and retried with backoff. A governed collector
+  must answer `200` with `content-type: application/json` and the
+  acknowledgement object (`accepted`, `duplicates`, `invalid`,
+  `storageFailed`, `errors`), and must not redirect.
 - **4xx (non-retryable)** — the batch is dead-lettered and counted.
 - **Destination change (different origin)** — events queued for the old
-  destination are quarantined and never delivered to the new one; the popup
-  offers an explicit discard (see `EVENT-SCHEMA.md`).
+  destination are quarantined and never delivered to the new one; in an
+  unmanaged deployment the popup offers an explicit discard, while a managed
+  deployment hides and refuses it (held telemetry is retained). See
+  `EVENT-SCHEMA.md`.
 
 ## Priority
 

@@ -63,7 +63,13 @@ export function startStub(cert) {
           events: parsed.events || [parsed],
         });
         res.writeHead(200, { 'content-type': 'application/json', ...cors });
-        res.end(JSON.stringify({ accepted: batches.at(-1).events.length }));
+        res.end(JSON.stringify({
+          accepted: batches.at(-1).events.length,
+          duplicates: 0,
+          invalid: 0,
+          storageFailed: 0,
+          errors: [],
+        }));
       } catch (e) {
         res.writeHead(400, cors).end();
       }
@@ -92,8 +98,12 @@ export const MOCK_PAGE = `<!doctype html><html><body>
 // Launch a persistent context with the real extension loaded. New-headless
 // Chromium (channel 'chromium') supports MV3 service workers and extensions.
 export async function launchWithExtension({ chromium, profileDir }) {
+  // CI installs the exact browser Playwright expects. Locally a cached
+  // Chromium may be a different revision; SAM_CHROMIUM_PATH overrides the
+  // executable without affecting the default path.
+  const executablePath = process.env.SAM_CHROMIUM_PATH || undefined;
   const context = await chromium.launchPersistentContext(profileDir, {
-    channel: 'chromium',
+    ...(executablePath ? { executablePath } : { channel: 'chromium' }),
     headless: true,
     ignoreHTTPSErrors: true,
     args: [
@@ -104,9 +114,87 @@ export async function launchWithExtension({ chromium, profileDir }) {
       '--ignore-certificate-errors',
     ],
   });
+  // Real clipboard access so e2e can produce genuinely trusted paste events
+  // (synthetic ClipboardEvents are ignored by the content script — P1-11).
+  try {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], {
+      origin: 'https://chatgpt.com',
+    });
+  } catch (e) { /* clipboard permission is best-effort */ }
   let worker = context.serviceWorkers().find((w) => w.url().endsWith('src/background.js'));
   if (!worker) worker = await context.waitForEvent('serviceworker', { timeout: 15000 });
   return { context, worker };
+}
+
+// Trusted input helpers. The content script ignores synthetic (isTrusted:
+// false) paste/drop/change events, so e2e drives real user input:
+// - paste: write to the OS clipboard, focus the composer, press Ctrl/Cmd+V.
+// - drop: CDP Input.dispatchDragEvent with a DragData payload (files or
+//   text), which Chromium delivers as a trusted drop.
+export async function pasteTrusted(page, selector, text) {
+  await page.bringToFront();
+  await page.evaluate(async (content) => {
+    await navigator.clipboard.writeText(content);
+  }, text);
+  await page.click(selector);
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+V' : 'Control+V');
+}
+
+// Trusted file selection for an <input type=file>. Playwright's
+// setInputFiles dispatches synthetic change events under our persistent
+// context (isTrusted false), which the content script now rejects (P1-11).
+// CDP DOM.setFileInputFiles makes the browser dispatch trusted input/change
+// events for the real input node.
+export async function setInputFilesTrusted(page, selector, files = []) {
+  const list = Array.isArray(files) ? files : [files];
+  const dir = tmpdir('sam-e2e-files-');
+  const paths = [];
+  for (let i = 0; i < list.length; i++) {
+    const f = list[i];
+    const filePath = f.path
+      ? f.path
+      : path.join(dir, f.name || `file-${i}`);
+    if (!f.path) {
+      if (typeof f.buffer === 'string') fs.writeFileSync(filePath, f.buffer);
+      else fs.writeFileSync(filePath, f.buffer || Buffer.alloc(0));
+    }
+    paths.push(filePath);
+  }
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { root } = await cdp.send('DOM.getDocument');
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+    if (!nodeId) throw new Error(`file input not found: ${selector}`);
+    await cdp.send('DOM.setFileInputFiles', { nodeId, files: paths });
+  } finally {
+    await cdp.detach().catch(() => {});
+    if (!list.some((f) => f.path)) {
+      // The browser has read the selection by now; the temp copies are done.
+      setTimeout(() => fs.rmSync(dir, { recursive: true, force: true }), 5000).unref();
+    }
+  }
+}
+
+export async function dropTrusted(page, selector, { text, filePaths } = {}) {
+  const rect = await page.locator(selector).evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const data = { items: [], files: filePaths || [], dragOperationsMask: 1 };
+    if (typeof text === 'string') data.items.push({ mimeType: 'text/plain', data: text });
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await cdp.send('Input.dispatchDragEvent', {
+        type,
+        x: Math.round(rect.x),
+        y: Math.round(rect.y),
+        data,
+      });
+    }
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
 }
 
 // Configure policy from outside the extension: the service worker has
@@ -169,7 +257,7 @@ export function collectorDir() {
   }
   throw new Error(
     'collector checkout not found: set SAM_COLLECTOR_DIR, or place the ' +
-      'saferouter/collector repo next to this one (CI checks it out there)'
+      'saferouter/shadow-ai-collector repo next to this one (CI checks it out there)'
   );
 }
 

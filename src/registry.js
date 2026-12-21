@@ -4,196 +4,168 @@
     "domain": "chatgpt.com",
     "name": "ChatGPT",
     "tier": 1,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "gemini.google.com",
     "name": "Google Gemini",
     "tier": 1,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "claude.ai",
     "name": "Claude",
     "tier": 1,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "copilot.microsoft.com",
     "name": "Microsoft Copilot",
     "tier": 1,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "www.perplexity.ai",
     "name": "Perplexity",
     "tier": 1,
-    "type": "research-ai",
-    "policy": "monitor"
+    "type": "research-ai"
   },
   {
     "domain": "chat.deepseek.com",
     "name": "DeepSeek",
     "tier": 1,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "grok.com",
     "name": "Grok",
     "tier": 1,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "www.meta.ai",
     "name": "Meta AI",
     "tier": 1,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "chat.mistral.ai",
     "name": "Mistral Le Chat",
     "tier": 1,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "poe.com",
     "name": "Poe",
     "tier": 1,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "www.kimi.com",
     "name": "Kimi",
     "tier": 2,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "chat.qwen.ai",
     "name": "Qwen Chat",
     "tier": 2,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "chat.z.ai",
     "name": "Z.ai / GLM",
     "tier": 2,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "you.com",
     "name": "You.com",
     "tier": 2,
-    "type": "research-ai",
-    "policy": "monitor"
+    "type": "research-ai"
   },
   {
     "domain": "huggingface.co",
     "name": "HuggingChat",
     "tier": 2,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "duck.ai",
     "name": "Duck.ai",
     "tier": 2,
-    "type": "research-ai",
-    "policy": "monitor"
+    "type": "research-ai"
   },
   {
     "domain": "character.ai",
     "name": "Character.AI",
     "tier": 2,
-    "type": "general-chat",
-    "policy": "monitor"
+    "type": "general-chat"
   },
   {
     "domain": "www.chatpdf.com",
     "name": "ChatPDF",
     "tier": 2,
-    "type": "document-ai",
-    "policy": "monitor"
+    "type": "document-ai"
   },
   {
     "domain": "notebooklm.google.com",
     "name": "NotebookLM",
     "tier": 2,
-    "type": "document-ai",
-    "policy": "monitor"
+    "type": "document-ai"
   },
   {
     "domain": "aistudio.google.com",
     "name": "Google AI Studio",
     "tier": 2,
-    "type": "developer-ai",
-    "policy": "monitor"
+    "type": "developer-ai"
   },
   {
     "domain": "www.notion.so",
     "name": "Notion AI",
     "tier": 3,
-    "type": "productivity-ai",
-    "policy": "monitor"
+    "type": "productivity-ai"
   },
   {
     "domain": "www.canva.com",
     "name": "Canva AI",
     "tier": 3,
-    "type": "productivity-ai",
-    "policy": "monitor"
+    "type": "productivity-ai"
   },
   {
     "domain": "gamma.app",
     "name": "Gamma",
     "tier": 3,
-    "type": "productivity-ai",
-    "policy": "monitor"
+    "type": "productivity-ai"
   },
   {
     "domain": "www.blackbox.ai",
     "name": "Blackbox AI",
     "tier": 3,
-    "type": "coding-ai",
-    "policy": "monitor"
+    "type": "coding-ai"
   },
   {
     "domain": "www.cursor.com",
     "name": "Cursor",
     "tier": 3,
-    "type": "coding-ai",
-    "policy": "monitor"
+    "type": "coding-ai"
   },
   {
     "domain": "replit.com",
     "name": "Replit",
     "tier": 3,
-    "type": "coding-ai",
-    "policy": "monitor"
+    "type": "coding-ai"
   },
   {
     "domain": "writesonic.com",
     "name": "Writesonic",
     "tier": 3,
-    "type": "productivity-ai",
-    "policy": "monitor"
+    "type": "productivity-ai"
   },
   {
     "domain": "app.grammarly.com",
     "name": "Grammarly",
     "tier": 3,
-    "type": "productivity-ai",
-    "policy": "monitor"
+    "type": "productivity-ai"
   }
 ];

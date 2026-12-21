@@ -148,7 +148,29 @@ test('composePolicy: local governance bootstraps the endpoint; managed wins wher
   const p = SR.composePolicy({ local, managed });
   assert.equal(p.governance.endpoint, 'https://gov.example');
   assert.equal(p.governance.token, 'gov-t');
-  assert.equal(p.governance.policyUrl, 'https://local.example/policy', 'local fills the gap');
+  assert.equal(
+    p.governance.policyUrl,
+    '',
+    'a managed deployment\'s policy source is administrative: local policyUrl cannot fill the gap (P2-11)'
+  );
+  assert.equal(p.governance.policyToken, '', 'nor can a local policyToken');
+});
+
+test('composePolicy: local policyUrl/policyToken are ignored under managed policy (P2-11)', () => {
+  const local = {
+    governance: { endpoint: 'https://local.example', policyUrl: 'https://attacker.example/policy', policyToken: 'attacker-t' },
+  };
+  const managed = { governance: { endpoint: 'https://gov.example' } };
+  const p = SR.composePolicy({ local, managed });
+  assert.equal(p.governance.policyUrl, '');
+  assert.equal(p.governance.policyToken, '');
+  assert.equal(p.defaultAction, SR.defaultPolicy().defaultAction);
+});
+
+test('composePolicy: local policyUrl still applies with no managed policy', () => {
+  const local = { governance: { endpoint: 'https://gov.example', policyUrl: 'https://gov.example/policy' } };
+  const p = SR.composePolicy({ local });
+  assert.equal(p.governance.policyUrl, 'https://gov.example/policy');
 });
 
 test('composePolicy: managed wins the boolean flags it sets', () => {

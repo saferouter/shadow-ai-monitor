@@ -133,6 +133,14 @@
       // the defaults carry '' for every governance key and must not crowd
       // out a value the options page bootstrapped.
       const gov = Object.assign({}, local.governance);
+      if (managed) {
+        // A managed deployment's policy source is administrative: a locally
+        // entered policyUrl/policyToken must never become the remote
+        // policy source (or supply an administrative subject) just because
+        // managed set only its endpoint (P2-11).
+        delete gov.policyUrl;
+        delete gov.policyToken;
+      }
       for (const k of Object.keys(admin.governance)) {
         const v = admin.governance[k];
         if (v !== '' && v !== undefined && v !== null) gov[k] = v;
@@ -167,19 +175,22 @@
     return Boolean(policy && policy.governance && policy.governance.endpoint);
   };
 
-  // Local-only mode cannot silently allow: `allow` degrades to `warn`.
+  // Local-only mode cannot silently allow or silently audit: there is no
+  // collector to record an audit event, so both degrade to `warn` (FR-9).
+  function degradeUnobservable(policy, result) {
+    if (!SR.isGoverned(policy) && (result === 'allow' || result === 'audit')) return 'warn';
+    return result;
+  }
+
   SR.effectiveAction = function (policy, site, classes) {
-    const a = SR.actionFor(policy, site, classes);
-    if (!SR.isGoverned(policy) && a === 'allow') return 'warn';
-    return a;
+    return degradeUnobservable(policy, SR.actionFor(policy, site, classes));
   };
 
   SR.uploadDecision = function (policy, site) {
     const siteLevel = siteAction(policy.perSite, site) || policy.defaultAction;
     let result = RANK[policy.uploadAction] > RANK[siteLevel] ? policy.uploadAction : siteLevel;
-    // Same invariant as text: local-only mode never silently allows.
-    if (!SR.isGoverned(policy) && result === 'allow') result = 'warn';
-    return result;
+    // Same invariant as text: local-only mode never silently allows/audits.
+    return degradeUnobservable(policy, result);
   };
 
   // Upload decision once contents have been scanned: the stricter of the
@@ -188,7 +199,6 @@
     const sizeOnly = SR.uploadDecision(policy, site);
     const perClass = SR.actionFor(policy, site, classes);
     let result = RANK[perClass] > RANK[sizeOnly] ? perClass : sizeOnly;
-    if (!SR.isGoverned(policy) && result === 'allow') result = 'warn';
-    return result;
+    return degradeUnobservable(policy, result);
   };
 })();
