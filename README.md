@@ -57,7 +57,14 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
 - It does not rewrite or surrogate PII (that is a separate, proprietary engine).
 - It cannot block a whole AI site at the network level (use DNS/firewall for
   that); it blocks submissions in the page.
-- It does not cover mobile apps, desktop apps or unmanaged devices.
+- It does not capture typed text: there is no keystroke or input-field
+  monitoring, by design — only submissions (paste, drop, file input) are
+  observed, and even those leave as per-class counts, never content.
+- It does not cover the surfaces a browser agent cannot reach: mobile apps,
+  desktop apps, IDE integrations, direct API use, the vendor's own browser
+  extensions, embedded surfaces, connectors and server-side flows, or
+  unmanaged devices. `docs/COVERAGE.md` maps each to why the agent cannot
+  see it and the control that covers it instead.
 - It does not store or transmit prompt or file content; contents are read in
   memory only to count identifiers, then discarded.
 - **It runs on Chrome and Edge (Chromium) today.** Firefox and Safari are not
