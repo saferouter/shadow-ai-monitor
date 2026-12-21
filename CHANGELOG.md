@@ -72,9 +72,13 @@ carrying the delta counts (see below).
   so a collector summing events across one submission never double-counts
   identifiers, bytes, or files. The event carries the same `bytes` (the
   submission's file sizes, not a scan metric) and action
-  `blocked`. Collectors: expect at most two `upload` events per
-  submission, and treat the second one as an addendum to the first, not a
-  second submission.
+  `blocked`, and both events carry the same `submissionId` — minted when
+  the submission began, next to each event's own `eventId` — so
+  collectors aggregate, dedupe and correlate by
+  `(deviceId, submissionId)` instead of ordering, which is fragile when
+  uploads happen concurrently. Collectors: expect at most two `upload`
+  events per submission, and treat the second one as an addendum to the
+  first, not a second submission.
 - **The false-positive link can no longer be lost to a slow scan.** The
   decision toast is completed in place once the event exists (final
   counts and the contest link), but a scan longer than the toast's
