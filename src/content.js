@@ -182,12 +182,23 @@
         // An update completes the toast this frame already showed for the
         // same submission. A frame whose toast was gated away (another
         // frame warned for this tab) has nothing to update and stays
-        // silent; a toast the 8-second hide timer already retired is not
-        // brought back — that was the late-warning bug this update path
-        // exists to avoid. An escalation (warn → block) is new
-        // information and always shows.
-        if (!(opts && opts.force) &&
-            (!toastVisible || token == null || shownToastToken !== token)) return false;
+        // silent, and — unless forced — a toast still on screen from
+        // ANOTHER submission is never hijacked (a forced update is an
+        // escalation or a late-found block: those always show). A toast
+        // the 8-second hide timer already retired
+        // comes back only as this submission's own completion — the counts
+        // and the escape hatch a decision toast cannot carry while the
+        // scan is still running (2026-12-22 recheck: a scan longer than
+        // the hide timer meant the false-positive link never appeared) —
+        // and only when its decision toast really went on screen
+        // (opts.resurrect). A bare re-warn is still never resurrected:
+        // that was the late-warning bug this update path exists to avoid.
+        // An escalation (warn → block) is new information and always
+        // shows.
+        if (!(opts && opts.force)) {
+          const ours = token != null && shownToastToken === token;
+          if (!(toastVisible && ours) && !(opts.resurrect && !toastVisible)) return false;
+        }
       } else if (kind !== 'block' && toastHost && now - lastToastAt < 8000) {
         // Throttle repeats, but a block must always be shown.
         return false;
@@ -487,6 +498,9 @@
     // possible); 'budget' and 'pagehide' report the decided action with
     // what is known and never re-toast.
     let reported = false;
+    let reportedAction = null;
+    let snapshotAtReport = null;
+    let lateHandled = false;
     let timer = null;
     let snapshot = null;
     function settle(mode) {
@@ -497,20 +511,25 @@
       // What the scan has counted so far. null when nothing ran: scanning
       // is off, or the scan promise rejected wholesale.
       const snap = snapshot;
+      snapshotAtReport = snap;
       const classes = (snap && snap.classes) || {};
       const names = Object.keys(classes);
       const total = (snap && snap.total) || 0;
       let action = decided;
-      if (mode === 'scan' && total && input && !forcedBlock) {
-        // Per-class escalation is only judged while the scan is the thing
-        // being waited on. Past the budget — or once the page began
-        // leaving — the event is decided with what was known, and a site
-        // that uploads on selection had the file long since.
+      if (total && input && !forcedBlock) {
+        // Found matches are enforced whatever settled this report: a
+        // block-level class already in the snapshot decides the action
+        // here too — gating escalation on a clean full-scan resolution was
+        // how a CSV beside a slow image escaped its block rule when the
+        // budget fired first. (Drops and pasted files have no input to
+        // clear and cannot be withdrawn, so their action stays the
+        // size-only decision and the scan only enriches the report.)
         action = SR.uploadScanDecision(policy, host, names);
         if (action === 'block') {
           try { input.value = ''; } catch (err) { /* detached input */ }
         }
       }
+      reportedAction = action;
       const event = report(type, outcome(action), classes, bytes, snap
         ? {
             scannedBytes: snap.scannedBytes || 0,
@@ -535,8 +554,17 @@
           // An update completes the toast shown for this submission: it
           // carries the final counts and the escape hatch. An escalation
           // to block is new information and always shows; a same-action
-          // refresh only touches a toast still on screen.
-          toast(message, action, ctx, { token, update: true, force: action !== decided });
+          // refresh only touches a toast still on screen — unless this
+          // submission's own decision toast has since retired and the
+          // screen is clear, in which case the completion (the only toast
+          // that carries the false-positive link) is shown once
+          // (showToast's `resurrect`).
+          toast(message, action, ctx, {
+            token,
+            update: true,
+            force: action !== decided,
+            resurrect: toastShown,
+          });
         } else {
           // The decision toast never went on screen: either the gate round
           // trip is still in flight (the callback will read `finalToast`
@@ -547,6 +575,51 @@
         }
       }
       return event;
+    }
+    // The report went out on the budget with what was known; the scan
+    // keeps running past it. A block-level match found after that is still
+    // enforced — the input is cleared — and recorded, as a second and
+    // final event for this submission carrying only the identifiers the
+    // scan found after the report (delta counts: a collector summing
+    // per-class counts across events must not double-count what the first
+    // event already carried). Once: further matches ride on the same
+    // enforcement, not on more events.
+    function escalateLate(snap) {
+      if (!reported || lateHandled || !input || forcedBlock) return;
+      const classes = (snap && snap.classes) || {};
+      if (!(snap && snap.total) ||
+          SR.uploadScanDecision(policy, host, Object.keys(classes)) !== 'block') return;
+      if (reportedAction === 'block') return;
+      lateHandled = true;
+      try { input.value = ''; } catch (err) { /* detached input */ }
+      const before = (snapshotAtReport && snapshotAtReport.classes) || {};
+      const beforeStrong = (snapshotAtReport && snapshotAtReport.strongCounts) || {};
+      const delta = {};
+      let deltaTotal = 0;
+      for (const [klass, n] of Object.entries(classes)) {
+        const added = Number(n) - Number(before[klass] || 0);
+        if (added > 0) { delta[klass] = added; deltaTotal += added; }
+      }
+      const deltaStrong = {};
+      let deltaStrongTotal = 0;
+      for (const [klass, n] of Object.entries(snap.strongCounts || {})) {
+        const added = Number(n) - Number(beforeStrong[klass] || 0);
+        if (added > 0) { deltaStrong[klass] = added; deltaStrongTotal += added; }
+      }
+      const event = report(type, 'blocked', delta, bytes, {
+        scannedBytes: snap.scannedBytes || 0,
+        unscannedFiles: snap.unscannedFiles || 0,
+        strongIdentifiers: deltaStrongTotal,
+        strongClasses: deltaStrong,
+      });
+      if (event) {
+        toast(
+          messageFor('block', deltaTotal, Object.keys(delta)),
+          'block',
+          { action: 'blocked', classes: delta, bytes, eventId: event.eventId, contestable: true },
+          { token, update: true, force: true }
+        );
+      }
     }
     const entry = { settle };
 
@@ -560,10 +633,23 @@
     try {
       timer = setTimeout(() => { timer = null; settle('budget'); }, budgetMs);
     } catch (e) { /* timers unavailable: pagehide still settles the entry */ }
-    SR.scanFiles(files, { onProgress: (snap) => { snapshot = snap; } }).then(
+    SR.scanFiles(files, {
+      onProgress: (snap) => {
+        snapshot = snap;
+        // Found matches are enforced the moment the scan surfaces them: a
+        // block-level class cannot queue behind a slow file still being
+        // read, when the site may submit the moment a file is chosen.
+        if (input && !forcedBlock && snap.total &&
+            SR.uploadScanDecision(policy, host, Object.keys(snap.classes)) === 'block') {
+          try { input.value = ''; } catch (err) { /* detached input */ }
+        }
+        escalateLate(snap);
+      },
+    }).then(
       (scan) => {
         snapshot = scan; // the final aggregate: nothing is pending any more
         settle('scan');
+        escalateLate(scan);
       },
       () => settle('scan') // scan failed: size-only report
     );

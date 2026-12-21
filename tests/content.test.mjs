@@ -718,6 +718,79 @@ test('the upload scan budget reports with what is known and never reports twice'
   assert.equal(page.sent.at(-1).relatedEventId, event.eventId);
 });
 
+test('a block-level match is enforced the moment the scan finds it, budget or not', async () => {
+  // The budget path used to judge escalation only when the scan settled:
+  // a CSV beside a slow image had its block rule skipped when the budget
+  // fired first. The onProgress callback must apply the block to whatever
+  // has been found so far, as soon as it is found.
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+    uploadAction: 'warn',
+    perClass: { pan: 'block' },
+  }), {
+    prelude: `
+      SR.UPLOAD_SCAN_BUDGET_MS = 40;
+      SR.ocrRecognizeImage = () => new Promise((resolve) => setTimeout(() => resolve({ text: '' }), 400));
+    `,
+  });
+  await settle();
+  const csv = 'name,id\nPriya,ABCDE1234F\n';
+  const files = [
+    { name: 'clients.csv', size: csv.length, type: 'text/csv',
+      slice: () => ({ arrayBuffer: async () => new TextEncoder().encode(csv).buffer }) },
+    fakeFile('shot.png', 4096), // the slow OCR: still running inside the budget
+  ];
+  const input = { tagName: 'INPUT', type: 'file', files, value: 'x' };
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  await settle(); // microtasks only: the csv is scanned, the budget has not expired
+  assert.equal(input.value, '', 'the block was applied while the scan is still running');
+  assert.equal(page.sent.length, 0, 'nothing was reported yet — enforcement did not wait for the report');
+  await new Promise((r) => setTimeout(r, 120)); // the budget expires
+  await settle();
+  assert.equal(page.sent.length, 1);
+  assert.equal(page.sent[0].action, 'blocked', 'the report carries the block, not the site-level warn');
+  assert.equal(page.sent[0].unscannedFiles, 1, 'the image the OCR never finished is counted unscanned');
+});
+
+test('a block-level match found after the budget is enforced and recorded once', async () => {
+  // Reported at the budget with nothing known, the scan keeps running.
+  // Its late block match still clears the input and is recorded as a
+  // second and final event carrying only the delta counts.
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+    uploadAction: 'warn',
+    perClass: { pan: 'block' },
+  }), {
+    prelude: `
+      SR.UPLOAD_SCAN_BUDGET_MS = 40;
+      SR.ocrRecognizeImage = () => new Promise((resolve) => setTimeout(() => resolve({ text: 'PAN ABCDE1234F' }), 400));
+    `,
+  });
+  await settle();
+  const input = { tagName: 'INPUT', type: 'file', files: [fakeFile('shot.png', 4096)], value: 'x' };
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  await new Promise((r) => setTimeout(r, 120)); // the budget fires first
+  await settle();
+  assert.equal(page.sent.length, 1);
+  assert.equal(page.sent[0].action, 'warned', 'reported with what was known at the deadline');
+  assert.equal(input.value, 'x', 'nothing to enforce yet');
+  await new Promise((r) => setTimeout(r, 500)); // the OCR resolves with a PAN
+  await settle();
+  assert.equal(input.value, '', 'the late match cleared the selection');
+  assert.equal(page.sent.length, 2, 'the late block is recorded, not swallowed');
+  const late = page.sent[1];
+  assert.equal(late.action, 'blocked');
+  assert.deepEqual({ ...late.classes }, { pan: 1 }, 'the delta counts only — the first event carried none');
+  assert.equal(late.scannedBytes, 4096, 'the same file bytes the first event reported');
+  assert.equal(page.sent.filter((ev) => ev.type === 'upload').length, 2,
+    'exactly one late event: later scan steps ride on the same enforcement');
+  const link = page.created.filter((el) => el.tagName === 'A').at(-1);
+  assert.ok(link, 'the late block toast offers the contest link');
+  link.handlers.click[0]({ preventDefault() {} });
+  await settle();
+  assert.equal(page.sent.at(-1).relatedEventId, late.eventId, 'the contest references the late event');
+});
+
 test('pagehide reports a pending upload with what the scan already knows', async () => {
   const page = makePage(SR.defaultPolicy(), {
     prelude: 'SR.ocrRecognizeImage = () => new Promise(() => {});', // the OCR never finishes
