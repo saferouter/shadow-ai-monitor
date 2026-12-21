@@ -63,10 +63,15 @@ emitters already do:
 - **A submission reports at most two `upload` events** — the settled
   report (budget, `pagehide`, or scan end), plus, only when a block-level
   match was found after that report went out, one final addendum with
-  action `blocked`, the same `bytes`, and **delta per-class counts** (the
-  identifiers found after the first report). A collector summing
-  per-class counts across events of a site must not double-count: the
-  two events' class sums are disjoint by construction. There is no
+  action `blocked`, the same `bytes` (the submission's file sizes, not a
+  scan metric), and **delta amounts**: delta per-class counts, delta
+  `scannedBytes` (bytes scanned after the first report), and
+  `unscannedFiles` 0 — every file the first event could not scan was
+  already claimed by it (pending files are counted conservatively as
+  unscanned), so nothing can become newly unscanned afterwards. A
+  collector summing per-class counts, `scannedBytes`, or
+  `unscannedFiles` across the two events of a submission therefore gets
+  the right totals without double-counting. There is no
   submission id linking them; ordering and the `blocked` action are the
   correlation.
 - Identity strings (`relatedEventId`, `deviceId`, `agentVersion`) must be

@@ -21,8 +21,11 @@ carrying the delta counts (see below).
   scanned ID — the common case — is always read whole, and at least two
   pages of a multi-page document are read, so identifiers hidden behind a
   clean cover page are found. Each finished page is streamed to the
-  content script the moment it is read, so a job that dies mid-document
-  (its liveness timeout, a tab closing) keeps the identifiers of every
+  content script the moment it is read — counted there and surfaced
+  through the upload's progress callback, so a block-level identifier on
+  page 1 is enforced while later pages are still being read, not when the
+  job ends — and a job that dies mid-document (its liveness timeout, a
+  tab closing) keeps the identifiers of every
   page actually read; the final reply only settles coverage bookkeeping,
   and pages the rule never reached keep the file counted in
   `unscannedFiles` with `scannedBytes` scaled to the fraction actually
@@ -55,9 +58,15 @@ carrying the delta counts (see below).
   once, at the budget or earlier; the scan keeps running past it, and a
   block-level match found after the report still clears the input and is
   recorded as a **second and final event for that submission**, carrying
-  only the identifiers found after the first report (delta per-class
-  counts — a collector summing counts across events must not double-count
-  what the first event carried) with the same bytes and action
+  only what the scan found after the first report: delta per-class
+  counts, delta `scannedBytes` (the bytes scanned after the report — the
+  first event already carried the bytes read by then), and
+  `unscannedFiles` 0, because every file the scan had not reached by the
+  report was already claimed by it (pending files are counted
+  conservatively as unscanned, and a file's outcome never changes back) —
+  so a collector summing events across one submission never double-counts
+  identifiers, bytes, or files. The event carries the same `bytes` (the
+  submission's file sizes, not a scan metric) and action
   `blocked`. Collectors: expect at most two `upload` events per
   submission, and treat the second one as an addendum to the first, not a
   second submission.
