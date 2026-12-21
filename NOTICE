@@ -7,3 +7,9 @@ The identifier classes and validators in src/pii-classes.js mirror the
 indian-pii-recognizers package (Apache-2.0), also published by SafeRouter.
 Verhoeff, Luhn and the GSTIN mod-36 check are public algorithms; their
 implementations here are original.
+
+This product bundles the Tesseract.js OCR engine (Apache-2.0) in
+vendor/ocr/ — tesseract.js and tesseract.js-core by the Tesseract.js
+authors, and the English traineddata from tesseract-ocr/tessdata
+(Apache-2.0). See vendor/ocr/VENDOR.md for pinned versions and the
+license files shipped alongside the binaries.

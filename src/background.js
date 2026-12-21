@@ -27,6 +27,15 @@ const QUARANTINE_CAP = 500; // same bound as the live queue
 // composed policy falls back to local + managed — the same rule the
 // stack agent applies to its last-good cache.
 const REMOTE_POLICY_TTL_MS = 24 * 60 * 60 * 1000;
+// The OCR engine lives in an offscreen document (src/offscreen.html), not in
+// a worker spawned from a content script — a content-script worker inherits
+// the host page's CSP and dies on strict sites, and the MV3 service worker
+// cannot create workers at all. This worker only routes jobs to the host.
+const OFFSCREEN_URL = 'src/offscreen.html';
+// The offscreen document holds a loaded WebAssembly engine; once no job has
+// run for a while it is closed to release that memory. Each job re-creates
+// this one-shot alarm, so it fires only after the last job went quiet.
+const OCR_IDLE_ALARM = 'sam-ocr-idle';
 // The policy document is fetched as TEXT and parsed only under this cap:
 // `res.json()` on a hostile/misconfigured endpoint reads the whole body
 // into memory first. Real policy documents are small; 256 KiB bounds a
@@ -554,7 +563,90 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   } catch (e) { return; /* the next alarm or message retries the load */ }
   if (alarm.name === FLUSH_ALARM) await flushNow(false);
   if (alarm.name === POLICY_ALARM) await refreshRemotePolicy({ force: true });
+  if (alarm.name === OCR_IDLE_ALARM) {
+    try {
+      if (await chrome.offscreen.hasDocument()) await chrome.offscreen.closeDocument();
+    } catch (e) { /* the document is gone or already closing */ }
+  }
 });
+
+// --- OCR routing ----------------------------------------------------------
+// Content script → here → offscreen document. The hop through this worker
+// exists because chrome.runtime messaging is JSON-only between a content
+// script and extension contexts; the image arrives as a data URL and the
+// recognized text returns the same way. Neither is retained here.
+
+let creatingOffscreen = null;
+
+async function ensureOffscreen() {
+  if (await chrome.offscreen.hasDocument()) return;
+  // Serialize concurrent creators: two simultaneous first jobs must not
+  // both call createDocument (the second would throw "already exists").
+  if (!creatingOffscreen) {
+    creatingOffscreen = chrome.offscreen.createDocument({
+      url: OFFSCREEN_URL,
+      reasons: ['WORKERS'],
+      justification: 'Runs the on-device OCR engine for submitted images.',
+    }).finally(() => { creatingOffscreen = null; });
+  }
+  await creatingOffscreen;
+}
+
+// A request/response round trip to the offscreen document. No listener
+// answering (host not loaded yet) rejects via chrome.runtime.lastError; a
+// listener that took the message but never answers (host wedged) rejects
+// via the timeout.
+function sendToHost(msg, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('ocr host did not answer')), timeoutMs);
+    try {
+      chrome.runtime.sendMessage(msg, (res) => {
+        clearTimeout(timer);
+        if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+        else resolve(res);
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      reject(e);
+    }
+  });
+}
+
+// createDocument resolves around load, but "loaded" must mean "the host's
+// listener is registered" before the first real job is sent, so the worker
+// pings until the host answers or this gives up.
+async function pingOffscreen() {
+  let lastErr = null;
+  for (let i = 0; i < 20; i++) {
+    try {
+      const res = await sendToHost({ type: 'sam:ocr-ping' }, 1000);
+      if (res && res.ok) return;
+      lastErr = new Error('ocr host not ready');
+    } catch (e) {
+      lastErr = e;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw lastErr || new Error('ocr host never became ready');
+}
+
+function handleOcr(msg, respond) {
+  (async () => {
+    try {
+      await ensureOffscreen();
+      await pingOffscreen();
+      // The client enforces its own timeout; this outer bound only stops
+      // this worker from holding the channel open for a job that already
+      // gave up (the content-side reply to a dead channel is harmless).
+      const res = await sendToHost({ type: 'sam:ocr-run', dataUrl: msg.dataUrl }, 60000);
+      respond(res);
+    } catch (e) {
+      respond({ ok: false, error: String((e && e.message) || e) });
+    } finally {
+      try { await chrome.alarms.create(OCR_IDLE_ALARM, { delayInMinutes: 10 }); } catch (e) { /* best-effort */ }
+    }
+  })();
+}
 
 // Settings saved in the options page (or pushed by an administrator) take
 // effect without a worker restart. Serialized behind `ready` so a change
@@ -667,10 +759,19 @@ function handle(msg, sender, respond) {
     respond({ gated: false });
     return;
   }
+  if (msg && msg.type === 'sam:ocr' && typeof msg.dataUrl === 'string') {
+    handleOcr(msg, respond);
+    return;
+  }
   respond({});
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  // The OCR host owns these message types. This worker must never answer
+  // them: with multiple onMessage listeners the first sendResponse wins,
+  // and a ready-gated {} from here would race (and usually outrun) the
+  // real result coming back from the offscreen document.
+  if (msg && (msg.type === 'sam:ocr-run' || msg.type === 'sam:ocr-ping')) return false;
   ready().then(
     () => {
       try { handle(msg, sender, respond); } catch (e) { respond({}); }

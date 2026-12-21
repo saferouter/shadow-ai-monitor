@@ -10,7 +10,11 @@
 - Text you paste (including files copied to the clipboard), and the files you
   drop or select, **at the moment of submission**, to count identifier classes
   and file sizes. File contents are read only in memory and only up to 5 MB per
-  submission; images, archives and other binaries are measured by size alone.
+  submission. Images are OCR'd on-device at the moment of submission — a
+  Tesseract engine and English language data packaged inside the extension,
+  running in an extension-owned offscreen document — and both the image and
+  the recognized text are discarded after counting. The engine loads nothing
+  from the network. Archives and other binaries are measured by size alone.
 
 The text is processed in the page and discarded. It is never stored and never
 sent anywhere.

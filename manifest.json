@@ -13,8 +13,12 @@
   },
   "permissions": [
     "storage",
-    "alarms"
+    "alarms",
+    "offscreen"
   ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
   "optional_host_permissions": [
     "https://*/*"
   ],
@@ -90,6 +94,7 @@
         "src/policy.js",
         "src/events.js",
         "src/files.js",
+        "src/ocr.js",
         "src/content.js"
       ],
       "run_at": "document_start",

@@ -18,8 +18,12 @@
  * are explicit and recorded: ZIP64 archives are read through their 64-bit
  * EOCD, encrypted entries are never inflated (counted in `skipped`), and
  * files beyond either cap count as unscanned when their kind is one the
- * scan would have read. Images, archives, legacy binary office formats
- * (.doc/.xls/.ppt) and UTF-16 text stay size-only.
+ * scan would have read. Images are OCR'd on-device when the OCR client is
+ * present (see src/ocr.js) under a pixel budget of their own — the byte
+ * budget below is never spent on them; an image the OCR cannot process is
+ * reported as unscanned with `skipped.ocrFailed`, never claimed clean.
+ * Archives, legacy binary office formats (.doc/.xls/.ppt) and UTF-16 text
+ * stay size-only.
  */
 (function () {
   'use strict';
@@ -40,6 +44,16 @@
     'kt', 'swift', 'c', 'h', 'cpp', 'cs', 'go', 'rs', 'sh', 'bash', 'ps1',
     'css', 'scss', 'toml', 'properties', 'srt', 'vtt', 'rtf',
   ]);
+
+  // Raster images the OCR path can plausibly decode. SVG is deliberately
+  // absent: it is a text format (and is matched by MIME below as an
+  // exclusion, since image/svg+xml starts with 'image/'), and rendering it
+  // to pixels would OCR the page the SVG draws while missing text it may
+  // carry as XML — it stays size-only. HEIC/HEIF are images but Chromium
+  // cannot decode them; they count as an OCR failure rather than being
+  // hidden as "not an image", because a submitted photo of a document is
+  // exactly what the scan exists to catch.
+  const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif']);
 
   function extensionOf(name) {
     const m = /\.([A-Za-z0-9]+)$/.exec(String(name || ''));
@@ -62,9 +76,19 @@
       type === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
       ext === 'pptx' || ext === 'pptm'
     ) return 'pptx';
+    if (type === 'image/svg+xml' || ext === 'svg') return null; // text format, not pixels
+    if (type.startsWith('image/') || IMAGE_EXTENSIONS.has(ext)) return 'image';
     if (type.startsWith('text/')) return 'text';
     if (TEXT_EXTENSIONS.has(ext)) return 'text';
-    return null; // images, archives, legacy binary office formats, unknown: size-only
+    return null; // archives, legacy binary office formats, unknown: size-only
+  }
+
+  // The OCR path is live only when the client module was injected. Without
+  // it (an old bundle, a test harness), images fall back to size-only by
+  // design — the same posture as archives — rather than counting every
+  // image as a failure the deployment never promised to handle.
+  function ocrAvailable() {
+    return typeof SR.ocrRecognizeImage === 'function';
   }
 
   // Heuristic binary check: near-random bytes decode to control characters.
@@ -764,6 +788,29 @@
     const result = { kind, charged: 0, scannedBytes: 0, unscanned: false, counts: {}, total: 0, strongCounts: {}, strongTotal: 0, skipped: {} };
     if (!kind || file.size <= 0) return result;
     try {
+      if (kind === 'image') {
+        // The pixel budget lives inside the OCR client (decode guard and
+        // downscale, src/ocr.js); the byte budget is never spent on images.
+        // A resolved job counts as scanned even when the image held no
+        // readable text — OCR ran and found none — while a failed job is
+        // reported unscanned, never claimed clean.
+        let o;
+        try {
+          o = await SR.ocrRecognizeImage(file);
+        } catch (err) {
+          result.scannedBytes = 0;
+          result.unscanned = true;
+          result.skipped = { ocrFailed: 1 };
+          return result;
+        }
+        result.scannedBytes = file.size;
+        const found = SR.countMatches(o && typeof o.text === 'string' ? o.text : '');
+        result.counts = found.counts;
+        result.total = found.total;
+        result.strongCounts = found.strongCounts;
+        result.strongTotal = found.strongTotal;
+        return result;
+      }
       if (kind === 'pdf') {
         if (file.size > limitBytes) { result.unscanned = true; return result; } // large PDFs: size-only
         // Attempted extraction consumes the budget even when it yields no
@@ -842,10 +889,11 @@
   //   unscannedFiles, skipped, kinds } — mirrors countMatches so upload
   // events read like paste events. `unscannedFiles` counts files that were
   // expected to be scannable but were not scanned — yielded nothing
-  // (binary noise, a PDF with no extractable text), sat over the byte
-  // budget, or sat over the file cap — so under-coverage is visible.
-  // `skipped` records the container-level decisions (encrypted entries
-  // never inflated) so a "why" survives next to the count.
+  // (binary noise, a PDF with no extractable text, an image the OCR could
+  // not process), sat over the byte budget, or sat over the file cap — so
+  // under-coverage is visible. `skipped` records the decisions behind a
+  // count (encrypted entries never inflated; images whose OCR failed)
+  // so a "why" survives next to the count.
   SR.scanFiles = async function (files, opts) {
     const limitBytes = Math.max(1, Number(opts && opts.limitBytes) || SR.SCAN_LIMIT);
     const maxFiles = Math.max(1, Number(opts && opts.maxFiles) || SR.MAX_SCAN_FILES);
@@ -866,23 +914,29 @@
     for (const file of list) {
       aggregate.bytes += file.size || 0;
       const kind = kindOf(file); // name/type only — no I/O
-      if (kind === null) {
-        // Images, archives, legacy binary office formats, unknown: never
-        // scanned by design. Not a cap slot (nothing to do) and not an
-        // unscanned count (nothing was expected).
+      if (kind === null || (kind === 'image' && !ocrAvailable())) {
+        // Archives, legacy binary office formats, unknown — and images
+        // when no OCR client is present — are never scanned by design.
+        // Not a cap slot (nothing to do) and not an unscanned count
+        // (nothing was expected).
         recordKind(aggregate.kinds, file.name, 'unscanned');
         continue;
       }
-      if (budget <= 0 || scanned >= maxFiles) {
+      if ((budget <= 0 && kind !== 'image') || scanned >= maxFiles) {
         // Over a cap (byte budget or file count): the file is part of the
         // submission and its size is reported, but it was never attempted.
         // It counts as unscanned — same rule as an over-cap PDF — so the
-        // caps cannot hide coverage loss. kinds stays bounded by maxFiles.
+        // caps cannot hide coverage loss. Images ride a pixel budget of
+        // their own inside the OCR client, so byte-budget exhaustion does
+        // not skip them; the file cap applies to every kind. kinds stays
+        // bounded by maxFiles.
         aggregate.unscannedFiles += 1;
         continue;
       }
       scanned++;
       const one = await scanOne(file, budget);
+      // Images never charge the byte budget: their scanOne leaves `charged`
+      // at 0 (their budget is pixels, inside the OCR client).
       budget -= Math.max(0, Number(one.charged) || 0);
       aggregate.scannedBytes += one.scannedBytes;
       if (one.unscanned) aggregate.unscannedFiles += 1;

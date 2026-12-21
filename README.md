@@ -26,11 +26,15 @@ Apache-2.0.
 - **Scans uploads, not just sizes**: text-like files, PDFs and Office documents
   you drop or select are read on-device (first 5 MB per submission) and
   classified like pastes. DOCX/XLSX/PPTX are unpacked (the document's text
-  parts are inflated under a decompression cap and scanned); images, archives,
+  parts are inflated under a decompression cap and scanned); **images are
+  OCR'd on-device** — the packaged Tesseract engine runs in an
+  extension-owned offscreen document under a pixel budget of its own, and
+  the extracted text is classified like any other submission. Archives,
   legacy binary Office formats (.doc/.xls/.ppt) and UTF-16 text stay
-  size-only, and a PDF with no extractable text or an Office container with no
-  readable parts is reported as unscanned rather than silently covered.
-  Contents are discarded after counting.
+  size-only, and a PDF with no extractable text, an image the OCR cannot
+  process, or an Office container with no readable parts is reported as
+  unscanned rather than silently covered. Contents are discarded after
+  counting.
 - **Reports match quality**: events carry a strong-match count next to the
   totals, so a dashboard can tell a vouched account number from a stray
   10-digit blob.
@@ -173,7 +177,12 @@ src/policy.js            policy model and merge rules
 src/events.js            metadata event envelope
 src/reporter.js          batched, bounded delivery
 src/content.js           paste / drop / file-input watcher
-src/background.js        config, device id, policy refresh, reporter
+src/files.js             upload content extraction (text, PDF, Office)
+src/ocr.js               OCR client: pixel budget, image prep, transport
+src/ocr-host.js          OCR engine host (runs in the offscreen document)
+src/offscreen.html       the extension-owned page that owns the engine
+vendor/ocr/              packaged Tesseract engine + English model (see VENDOR.md)
+src/background.js        config, device id, policy refresh, reporter, OCR routing
 src/options.html|js      settings
 src/popup.html|js        status
 registry/                the AI application catalogue (contribute here)

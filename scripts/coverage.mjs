@@ -18,18 +18,15 @@ const registry = JSON.parse(fs.readFileSync(path.join(root, 'registry/registry.j
 const PATH_ROWS = `
 | Submission path | Reported | Enforcement available | Notes |
 |---|---|---|---|
-| Paste: text | yes | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | counts computed on-device; toast on warn/block; only browser-trusted events are inspected; text beyond 1 MiB is truncated for the scan |
-| Paste: file(s) (screenshot, PDF copied from the desktop) | yes (as \`upload\`) | **upload-wide block** (site/\`uploadAction\` decision) — synchronous, before content is known; the scan only enriches the report afterward | a clipboard can carry text alongside the file: both are reported as separate events |
-| Drag-and-drop: file(s) | yes (as \`drop\`) | **upload-wide block** (site/\`uploadAction\` decision) — a drop cannot be withdrawn once handled; scan only enriches the report | only browser-trusted drops are inspected |
-| Drag-and-drop: text | yes (as \`drop\`) | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | a file drag exposes its local path as text/plain — deliberately not scanned (a filename is not submitted text) |
-| File picker (\`<input type="file">\`) | yes (as \`upload\`) | upload-wide **stop** when the decision is block; the per-class scan can further escalate and clears the input, **best-effort** — sites that upload the moment a file is selected run their own handler first | inputs in shadow DOM (open or closed, via \`chrome.dom.openOrClosedShadowRoot\`) are hooked best-effort, including late-attached roots and content added later (click-time discovery plus a throttled idle sweep; disconnected roots are dropped); the input is cleared after the scan, which stops submit-time upload flows |
+| Paste: file(s) (screenshot, PDF copied from the desktop) | yes (as \`upload\`) | **upload-wide block** (site/\`uploadAction\` decision) — synchronous, before content is known; the scan only enriches the report afterward | a clipboard can carry text alongside the file: both are reported as separate events; pasted images are OCR'd on-device |
+| Drag-and-drop: file(s) | yes (as \`drop\`) | **upload-wide block** (site/\`uploadAction\` decision) — a drop cannot be withdrawn once handled; scan only enriches the report | only browser-trusted drops are inspected; dropped images are OCR'd on-device |
 | Page visit | yes (once per load, when policy enables) | none — audit only | carries no identifier counts by contract |
 `;
 
 const CAPABILITY_ROWS = {
   text: 'covered — paste and dragged text are inspected per class',
   'file-upload': 'covered — drops, file-picker selections, and files pasted from the desktop',
-  'image-upload': 'covered as files — the same drop / file-picker / pasted-file paths',
+  'image-upload': 'covered with on-device OCR — image text is extracted (packaged Tesseract engine, English) and classified like pastes; images the OCR cannot process are reported as unscanned',
   voice: '**not covered** — no audio path is instrumented',
   connectors: '**not covered** — server-side integrations never transit the browser',
 };
@@ -149,6 +146,12 @@ lines.push('  it.');
 lines.push('- **Sub-frames are covered**: the content script runs with');
 lines.push('  `all_frames: true`, so embedded editors inside a registered page');
 lines.push('  are in scope.');
+lines.push('- **OCR covers raster images with the packaged English model.** SVG');
+lines.push('  is deliberately excluded (it is a text format, not pixels), and');
+lines.push('  formats Chromium cannot decode (HEIC) or images over the pixel');
+lines.push('  budget are reported as unscanned — visible, never silently');
+lines.push('  covered. Multilingual images need more language packs; see');
+lines.push('  `vendor/ocr/VENDOR.md`.');
 lines.push('- The extension reports **counts only** — no content, no matched');
 lines.push('  values (see `docs/PRIVACY.md`). Coverage of a path means coverage');
 lines.push('  of its counts, never of its content.');

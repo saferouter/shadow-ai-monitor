@@ -664,3 +664,87 @@ test('a file named __proto__ becomes an own key of kinds, not prototype surgery'
   assert.equal(scan.kinds.__proto__, 'text');
   assert.equal(Object.getPrototypeOf(scan.kinds), Object.prototype, 'the aggregate prototype is untouched');
 });
+
+// ---- OCR images ----------------------------------------------------------
+//
+// This file's process deliberately does NOT load src/ocr.js, so the tests
+// above pin the fallback: with no OCR client, images stay size-only by
+// design and are not counted as misses. These tests inject a stub for the
+// one seam files.js uses (SR.ocrRecognizeImage) and pin the wiring and the
+// coverage semantics around it: a read image is scanned like a document,
+// an image whose OCR failed is reported — never claimed clean — and the
+// image path never spends the text byte budget.
+
+function withOcr(stub, run) {
+  const saved = SR.ocrRecognizeImage;
+  SR.ocrRecognizeImage = stub;
+  return run().finally(() => {
+    if (saved === undefined) delete SR.ocrRecognizeImage;
+    else SR.ocrRecognizeImage = saved;
+  });
+}
+
+const pngFile = (name, size) => file(name, [Buffer.alloc(size, 7)], 'image/png');
+
+test('an image the OCR reads is scanned like a document', async () => {
+  const png = pngFile('scan.png', 64);
+  const scan = await withOcr(async () => ({ text: 'PAN ABCDE1234F' }), () => SR.scanFiles([png]));
+  assert.equal(scan.classes.pan, 1);
+  assert.equal(scan.strongCounts.pan, 1, 'context keywords survive OCR text');
+  assert.equal(scan.scannedBytes, png.size);
+  assert.equal(scan.unscannedFiles, 0);
+  assert.equal(scan.kinds['scan.png'], 'image');
+});
+
+test('OCR ran and found no text: scanned, not unscanned', async () => {
+  // A photograph of a person is a successful scan with zero matches — the
+  // distinction from "could not process" is the whole point.
+  const png = pngFile('photo.png', 64);
+  const scan = await withOcr(async () => ({ text: '' }), () => SR.scanFiles([png]));
+  assert.equal(scan.total, 0);
+  assert.equal(scan.scannedBytes, png.size);
+  assert.equal(scan.unscannedFiles, 0);
+  assert.deepEqual(scan.skipped, {});
+});
+
+test('a failed OCR is reported unscanned, never claimed clean', async () => {
+  const png = pngFile('undecodable.png', 64);
+  const scan = await withOcr(
+    async () => { throw new Error('ocr: no image decoder'); },
+    () => SR.scanFiles([png])
+  );
+  assert.equal(scan.total, 0);
+  assert.equal(scan.scannedBytes, 0);
+  assert.equal(scan.unscannedFiles, 1, 'the image was expected to be scanned');
+  assert.equal(scan.skipped.ocrFailed, 1, 'the reason survives next to the count');
+  assert.equal(scan.kinds['undecodable.png'], 'image');
+});
+
+test('images never spend the text byte budget', async () => {
+  const a = file('a.csv', ['x'.repeat(3 * 1024 * 1024)]);
+  const png = pngFile('shot.png', 2 * 1024 * 1024);
+  const b = file('b.csv', ['y'.repeat(1024 * 1024) + ' PAN ABCDE1234F\n']);
+  const scan = await withOcr(async () => ({ text: 'PAN ABCDE1234F' }), () => SR.scanFiles([a, png, b]));
+  assert.equal(scan.classes.pan, 2, 'the image and the budget-persistent CSV both scanned');
+  assert.equal(scan.scannedBytes, a.size + png.size + b.size, 'every scanned file reports its bytes');
+  assert.equal(scan.unscannedFiles, 0);
+});
+
+test('the file cap applies to images too', async () => {
+  const imgs = [pngFile('a.png', 16), pngFile('b.png', 16), pngFile('c.png', 16)];
+  const scan = await withOcr(async () => ({ text: '' }), () => SR.scanFiles(imgs, { maxFiles: 2 }));
+  assert.equal(Object.keys(scan.kinds).length, 2);
+  assert.equal(scan.unscannedFiles, 1, 'the third image was never attempted and is visible');
+});
+
+test('SVG stays size-only even with an OCR client', async () => {
+  // An SVG is a text format carrying markup, not pixels: rendering it to
+  // OCR the drawn page while ignoring text it carries as XML is the wrong
+  // trade — it was never promised as scannable.
+  const svg = file('vector.svg', [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')], 'image/svg+xml');
+  const scan = await withOcr(async () => ({ text: 'PAN ABCDE1234F' }), () => SR.scanFiles([svg]));
+  assert.equal(scan.total, 0);
+  assert.equal(scan.scannedBytes, 0);
+  assert.equal(scan.unscannedFiles, 0);
+  assert.equal(scan.kinds['vector.svg'], 'unscanned');
+});

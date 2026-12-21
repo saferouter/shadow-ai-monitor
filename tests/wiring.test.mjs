@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -17,10 +18,58 @@ test('manifest loads every module content.js needs', () => {
     'src/policy.js',
     'src/events.js',
     'src/files.js',
+    'src/ocr.js',
     'src/content.js',
   ]) {
     assert.ok(js.includes(need), `${need} missing from manifest content scripts`);
   }
+  // ocr.js must come after files.js only matters for readability — both run
+  // before any event — but it must come BEFORE content.js, which dispatches
+  // the submissions files.js scans.
+  assert.ok(js.indexOf('src/ocr.js') < js.indexOf('src/content.js'), 'ocr.js loaded before content.js');
+});
+
+test('the OCR host is declared and the engine is packaged', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url)));
+  assert.ok(manifest.permissions.includes('offscreen'), 'chrome.offscreen needs the permission');
+  const root = new URL('..', import.meta.url).pathname;
+  const exists = (p) => fs.existsSync(path.join(root, p));
+  // The offscreen host page and every asset it loads must ship in the
+  // package: OCR is deliberately not a network event (see vendor/ocr/VENDOR.md).
+  for (const p of [
+    'src/offscreen.html',
+    'src/ocr-host.js',
+    'vendor/ocr/tesseract.min.js',
+    'vendor/ocr/worker.min.js',
+    'vendor/ocr/tesseract-core-simd-lstm.wasm.js',
+    'vendor/ocr/tesseract-core-simd-lstm.wasm',
+    'vendor/ocr/lang/eng.traineddata.gz',
+  ]) {
+    assert.ok(exists(p), `${p} missing from the package`);
+  }
+  // The host page loads the vendored main script and the host module.
+  const html = fs.readFileSync(path.join(root, 'src/offscreen.html'), 'utf8');
+  assert.ok(html.includes('../vendor/ocr/tesseract.min.js'), 'offscreen.html must load the vendored engine');
+  assert.ok(html.includes('ocr-host.js'), 'offscreen.html must load the host module');
+  // The host loads the pinned core variant by file (verbatim corePath, no
+  // feature detect) and the packaged language data.
+  const host = fs.readFileSync(path.join(root, 'src/ocr-host.js'), 'utf8');
+  assert.ok(host.includes('tesseract-core-simd-lstm.wasm.js'), 'host must pin the vendored core');
+  assert.ok(host.includes("langPath: base + 'lang/'"), 'host must use the packaged language data');
+  assert.ok(host.includes("workerBlobURL: false"), 'a blob worker cannot importScripts chrome-extension:// files');
+});
+
+test('the manifest CSP allows WebAssembly for the extension pages', () => {
+  // Measured, not assumed (see vendor/ocr/VENDOR.md): without this
+  // allowance the engine's wasm compile aborts — silently, so OCR would
+  // fail as a timeout on every image rather than as a visible error.
+  const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url)));
+  const csp = manifest.content_security_policy && manifest.content_security_policy.extension_pages;
+  assert.ok(csp, 'an explicit extension_pages CSP is declared');
+  assert.match(csp, /'wasm-unsafe-eval'/, 'wasm compilation is allowed');
+  assert.match(csp, /script-src 'self'/, 'scripts stay same-origin only');
+  assert.doesNotMatch(csp, /'unsafe-eval'/, 'general eval stays forbidden');
+  assert.doesNotMatch(csp, /https?:/, 'no remote script sources');
 });
 
 test('the manifest runs the content script in all frames', () => {
@@ -61,7 +110,7 @@ test('the managed schema uses only attributes Chrome validates', () => {
 });
 
 test('the loaded modules expose the content-script API', () => {
-  for (const m of ['pii-classes', 'registry', 'policy', 'events', 'files']) {
+  for (const m of ['pii-classes', 'registry', 'policy', 'events', 'files', 'ocr']) {
     require(`../src/${m}.js`);
   }
   const SR = globalThis.SR;
@@ -73,6 +122,9 @@ test('the loaded modules expose the content-script API', () => {
   assert.equal(typeof SR.uploadScanDecision, 'function', 'SR.uploadScanDecision missing');
   assert.equal(typeof SR.scanFiles, 'function', 'SR.scanFiles missing');
   assert.equal(typeof SR.SCAN_LIMIT, 'number', 'SR.SCAN_LIMIT missing');
+  assert.equal(typeof SR.ocrRecognizeImage, 'function', 'SR.ocrRecognizeImage missing');
+  assert.equal(typeof SR.ocrPlanPixels, 'function', 'SR.ocrPlanPixels missing');
+  assert.equal(typeof SR.OCR_TIMEOUT_MS, 'number', 'SR.OCR_TIMEOUT_MS missing');
 });
 
 test('manifest match patterns cover subdomains as well as the apex (P2-7)', () => {

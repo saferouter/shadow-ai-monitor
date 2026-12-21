@@ -12,11 +12,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import zlib from 'node:zlib';
 import { chromium } from 'playwright';
 
 import {
-  MOCK_PAGE, configurePolicy, flush, launchWithExtension, makeCert,
+  EXT_ROOT, MOCK_PAGE, configurePolicy, flush, launchWithExtension, makeCert,
   pasteTrusted, pollFor, setInputFilesTrusted, startStub, tmpdir,
 } from './helpers.mjs';
 
@@ -159,4 +160,60 @@ test('an office document is unpacked and scanned in the real browser', async (t)
   assert.equal(event.action, 'warned');
   assert.equal(event.classes.pan, 1, 'the identifier inside the DOCX was found');
   assert.ok(event.scannedBytes > 0, 'the office text was really scanned');
+});
+
+// The OCR engine must be packaged for this test to run (it is, in
+// vendor/ocr); without it the image would be reported unscanned and the
+// assertions below would fail for the wrong reason.
+const OCR_ASSETS = [
+  'tesseract.min.js',
+  'worker.min.js',
+  'tesseract-core-simd-lstm.wasm.js',
+  'tesseract-core-simd-lstm.wasm',
+  'lang/eng.traineddata.gz',
+];
+const ocrPackaged = OCR_ASSETS.every((f) => fs.existsSync(path.join(EXT_ROOT, 'vendor/ocr', f)));
+
+test('a submitted image is OCR-scanned in the real browser', {
+  skip: ocrPackaged ? false : 'vendored OCR engine not packaged',
+}, async (t) => {
+  const { stub, worker, page } = await start(t, {});
+  // Draw the "document" in the page: canvas-rendered text on white is the
+  // cleanest raster the engine will ever see — if this does not read,
+  // nothing would.
+  const dataUrl = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 520;
+    canvas.height = 200;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 520, 200);
+    ctx.fillStyle = '#000000';
+    ctx.font = 'bold 36px sans-serif';
+    ctx.fillText('PAN ABCDE1234F', 30, 90);
+    ctx.fillText('call 9876543210', 30, 150);
+    return canvas.toDataURL('image/png');
+  });
+  await setInputFilesTrusted(page, '#attachment', {
+    name: 'screenshot.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(String(dataUrl).split(',')[1], 'base64'),
+  });
+
+  // The first job pays engine init (worker + WebAssembly + model load), so
+  // this waits far longer than the other tests.
+  await new Promise((r) => setTimeout(r, 250));
+  await flush(worker);
+  const event = await pollFor(
+    () => allEvents(stub).find((e) => e.type === 'upload'),
+    { tries: 300, ms: 100 }
+  );
+  assert.ok(event, 'the OCR upload event reached the stub endpoint');
+  assert.equal(event.action, 'warned');
+  assert.ok(event.scannedBytes > 0, 'the processed image is reported as scanned');
+  assert.equal(event.unscannedFiles, 0, 'a processed image is not an unscanned one');
+  assert.ok(
+    event.classes.pan >= 1 || event.classes.mobile >= 1,
+    `OCR text produced identifiers (got ${JSON.stringify(event.classes)})`
+  );
 });
