@@ -309,27 +309,28 @@
       }
       joined += pending;
       separatedRun += pending;
+      // Running end of the current run of pieces: re-anchor when this
+      // piece follows a position move (or starts a run), otherwise
+      // accumulate this piece's advance onto it. Each piece adds its
+      // estimated width (about half a font size per character, scaled by
+      // the text matrix). The end survives moves, so consecutive moves
+      // measure the total displacement from the last text.
+      if (pieceEndEst === null || afterBoundary) pieceEndEst = curX;
+      pieceEndEst += pending.length * 0.5 * fontSize * tmScale;
       afterBoundary = false;
       boundaryGap = null;
-      // Running end of the current run of pieces: each piece adds its
-      // estimated advance (about half a font size per character, scaled by
-      // the text matrix). Consecutive shows with no positioning operator
-      // between them accumulate; a move resets it (markBoundary), so the
-      // next piece re-anchors at the new position.
-      if (pieceEndEst === null) pieceEndEst = curX;
-      pieceEndEst += pending.length * 0.5 * fontSize * tmScale;
     };
     // A positioning operator on the same baseline ends the current
     // separated piece: each piece is scanned as its own unit, so columns
     // neither glue together nor merge through an allowed digit separator.
     // The joined variant decides by gap size whether to glue the pieces or
-    // treat the next one as a new column. The position moved, so the
-    // running end resets: the next piece starts a new run at curX.
+    // treat the next one as a new column. The running end survives the
+    // move — appendText re-anchors it when the next piece arrives — so
+    // two moves in a row still measure the gap from the last text.
     const markBoundary = () => {
       if (separatedRun) { separatedPieces.push(separatedRun); separatedRun = ''; }
       afterBoundary = true;
       boundaryGap = pieceEndEst !== null ? curX - pieceEndEst : null;
-      pieceEndEst = null;
     };
     for (const tok of tokens) {
       if (tok.type === 'string') { pending = tok.value; continue; }

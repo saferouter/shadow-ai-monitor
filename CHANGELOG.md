@@ -84,8 +84,10 @@ the reference collector (renamed `saferouter/shadow-ai-collector`).
 - **Recheck follow-up 3 (2026-12-21):** PDF gap-rule refinements: a run of
   pieces shown without a positioning operator between them accumulates its
   estimated width (a later move is not judged against only the last piece),
-  and the gap counts in both directions, so right-to-left columns split
-  like left-to-right ones.
+  the gap counts in both directions, so right-to-left columns split like
+  left-to-right ones, and consecutive moves with no text between them
+  measure the total displacement from the last text, so two moves in a row
+  still split columns.
 
 ## 0.6.0 — 2026-12-20
 

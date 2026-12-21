@@ -454,6 +454,17 @@ test('PDF: number columns drawn right to left do not fuse', async () => {
   assert.equal(scan.total, 0, 'no identifier is invented from RTL columns');
 });
 
+test('PDF: two moves in a row still measure the column gap', async () => {
+  // Consecutive positioning operators with no text between them: the end
+  // position must survive the moves, so the gap is the total displacement
+  // from the last text — not "no gap" because the first move cleared it.
+  // Otherwise two number cells 60 units apart merge into a false mobile.
+  const content = Buffer.from('BT /F1 10 Tf 72 720 Td (98765) Tj 30 0 Td 30 0 Td (43210) Tj ET');
+  const scan = await SR.scanFiles([pdf(content)]);
+  assert.equal(scan.classes.mobile, undefined, 'two moves in a row do not hide the column gap');
+  assert.equal(scan.total, 0, 'no identifier is invented from the merged columns');
+});
+
 test('PDF: opaque glyph-ID extraction is reported unscanned, not covered (P2-10)', async () => {
   // Glyph IDs with no usable text mapping: control bytes, not human text.
   const glyphs = Buffer.from('BT <00010002000300040005000600070008> Tj ET');
