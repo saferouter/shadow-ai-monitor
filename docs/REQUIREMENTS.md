@@ -59,3 +59,7 @@ system they already run.
 - Events posted to a test endpoint match `docs/EVENT-SCHEMA.md`.
 - `npm run build` regenerates `manifest.json` and `src/registry.js` from the
   registry, and `npm test` passes.
+
+---
+
+Maintained by [SafeRouter](https://saferouter.in).

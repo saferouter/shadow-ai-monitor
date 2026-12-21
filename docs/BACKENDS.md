@@ -96,3 +96,7 @@ self-hostable service, not a cloud account:
 Detection classes load as packs (`indian-pii-recognizers` is one). Sinks use
 one interface: `send(batch) -> ok | retry | drop`. Adding a backend should
 not require touching the extension.
+
+---
+
+Maintained by [SafeRouter](https://saferouter.in).

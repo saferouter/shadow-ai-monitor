@@ -168,3 +168,7 @@ a monitored user must not be able to erase held telemetry (a local
 administrator with storage access can still clear extension storage; this
 lockout is about the user-facing control, not a defence against device
 admin).
+
+---
+
+Maintained by [SafeRouter](https://saferouter.in).

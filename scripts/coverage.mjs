@@ -153,6 +153,9 @@ lines.push('- The extension reports **counts only** — no content, no matched')
 lines.push('  values (see `docs/PRIVACY.md`). Coverage of a path means coverage');
 lines.push('  of its counts, never of its content.');
 lines.push('');
+lines.push('---');
+lines.push('');
+lines.push('Maintained by [SafeRouter](https://saferouter.in).');
 
 fs.writeFileSync(path.join(root, 'docs/COVERAGE.md'), lines.join('\n') + '\n');
 console.log('[coverage] docs/COVERAGE.md written from the registry');

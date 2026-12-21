@@ -125,3 +125,7 @@ is plain about it ("this AI service is monitored by your organisation"), the
 popup shows what was reported, and the "Not sensitive? Report a false
 positive" link gives employees a channel — read those contests; they are the
 cheapest signal for tuning policy.
+
+---
+
+Maintained by [SafeRouter](https://saferouter.in).

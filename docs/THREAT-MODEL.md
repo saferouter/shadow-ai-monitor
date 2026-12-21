@@ -107,3 +107,7 @@ covers what those miss — the content of a submission to an allowed site.
   exists so downstream dashboards can weigh shape-only noise.
 - **The collector** (if you run the reference one) holds the metadata
   database; patch it, back it up, and keep it off the public internet.
+
+---
+
+Maintained by [SafeRouter](https://saferouter.in).

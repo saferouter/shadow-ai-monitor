@@ -128,3 +128,7 @@ export them at informational severity; the event itself is never dropped.
   destination change and keeps the queue flowing.
 - Consumers should treat delivery as at-least-once: deduplicate on `eventId`
   (a UUID).
+
+---
+
+Maintained by [SafeRouter](https://saferouter.in).

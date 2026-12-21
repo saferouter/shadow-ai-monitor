@@ -52,3 +52,7 @@ None. The extension contacts only the endpoint configured by the operator.
 ## Contact
 
 contact@saferouter.in
+
+---
+
+Maintained by [SafeRouter](https://saferouter.in).

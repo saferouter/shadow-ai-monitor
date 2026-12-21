@@ -1,11 +1,19 @@
 # Shadow AI Monitor
 
+Shadow AI Monitor is an open-source browser extension that helps organisations
+identify and control sensitive information shared with AI services. Maintained
+by [SafeRouter](https://saferouter.in), it is designed to work locally without
+requiring a large backend infrastructure.
+
 A browser agent that watches AI websites on managed devices and tells you when
 sensitive information is being pasted or uploaded into them. It warns the
 employee, optionally blocks the submission, and reports metadata to whatever
 governance system you run. If you run none, it still warns.
 
-Apache-2.0. Built by [SafeRouter](https://saferouter.in).
+The extension is independently usable. It does not require a SafeRouter account
+or subscription.
+
+Apache-2.0.
 
 ## What it does
 

@@ -3,6 +3,8 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
   const status = $('status');
+  // Branding footer: the installed version, straight from the manifest.
+  $('appVersion').textContent = `Version ${chrome.runtime.getManifest().version}`;
 
   function parseJson(text, field) {
     if (!text.trim()) return {};

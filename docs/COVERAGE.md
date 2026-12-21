@@ -135,3 +135,6 @@ in-browser gap is hand-typed text, listed in the gaps below.
   values (see `docs/PRIVACY.md`). Coverage of a path means coverage
   of its counts, never of its content.
 
+---
+
+Maintained by [SafeRouter](https://saferouter.in).
