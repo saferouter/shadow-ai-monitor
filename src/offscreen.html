@@ -1,6 +1,15 @@
 <!doctype html>
 <!-- Offscreen document: owns the OCR engine (see src/ocr-host.js). Created
-     on demand by the service worker; there is no UI and no other script. -->
+     on demand by the service worker; there is no UI and no other script.
+     pii-classes.js gives the host-side page policy the same recognizer the
+     content script uses, so a scanned PDF page is judged by identifier
+     counts, not guesses. -->
 <title>Shadow AI Monitor — OCR</title>
 <script src="../vendor/ocr/tesseract.min.js"></script>
-<script src="ocr-host.js"></script>
+<script src="pii-classes.js"></script>
+<!-- pdf.js v6 ships only as an ES module; the glue bridges it onto
+     globalThis for the classic host script below (a module executes before
+     the deferred host script, and the host reads the bridge lazily at job
+     time regardless). -->
+<script type="module" src="pdf-glue.mjs"></script>
+<script defer src="ocr-host.js"></script>

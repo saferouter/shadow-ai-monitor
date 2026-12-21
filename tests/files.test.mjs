@@ -336,6 +336,49 @@ test('PDF: non-text streams (images) are skipped without breaking the scan', asy
   assert.equal(scan.unscannedFiles, 1);
 });
 
+// --- scanned (image-only) PDFs through the OCR client --------------------
+//
+// When the OCR client is present (it is NOT in this file by default — the
+// tests below inject a stub and remove it again), a PDF with no
+// extractable text goes to the offscreen host, which renders and reads
+// pages under its policy and reports the pages actually read.
+
+test('PDF: a one-page scanned ID is read whole through the OCR client', async (t) => {
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const imageOp = Buffer.from('q 100 0 0 100 10 10 cm /Im1 Do Q');
+  const f = pdf(imageOp, { noFilter: true });
+  SR.ocrRecognizeScannedPdf = async () => ({ ok: true, text: 'PAN ABCDE1234F', pagesScanned: 1, totalPages: 1 });
+  const scan = await SR.scanFiles([f]);
+  assert.equal(scan.unscannedFiles, 0, 'every page was read: no unscanned count');
+  assert.equal(scan.scannedBytes, f.size);
+  assert.equal(scan.total, 1, 'the PAN on the rendered page was counted');
+  assert.equal(scan.strongTotal, 1);
+});
+
+test('PDF: a partly-read document shrinks coverage visibly and says why', async (t) => {
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const imageOp = Buffer.from('q 100 0 0 100 10 10 cm /Im1 Do Q');
+  const f = pdf(imageOp, { noFilter: true });
+  // The policy stopped at two of eight pages (identifiers on 1, none on 2).
+  SR.ocrRecognizeScannedPdf = async () => ({ ok: true, text: 'PAN ABCDE1234F', pagesScanned: 2, totalPages: 8 });
+  const scan = await SR.scanFiles([f]);
+  assert.equal(scan.unscannedFiles, 1, 'six unread pages keep the file visibly unscanned');
+  assert.equal(scan.scannedBytes, Math.round((f.size * 2) / 8), 'coverage is the fraction actually read');
+  assert.deepEqual(scan.skipped, { pdfPagesUnread: 6 });
+  assert.equal(scan.total, 1, 'what the two pages held was still counted');
+});
+
+test('PDF: a failed scanned-PDF job is a counted ocr failure, never silent', async (t) => {
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const imageOp = Buffer.from('q 100 0 0 100 10 10 cm /Im1 Do Q');
+  SR.ocrRecognizeScannedPdf = async () => { throw new Error('pdf: open: encrypted'); };
+  const scan = await SR.scanFiles([pdf(imageOp, { noFilter: true })]);
+  assert.equal(scan.unscannedFiles, 1);
+  assert.equal(scan.scannedBytes, 0);
+  assert.deepEqual(scan.skipped, { ocrFailed: 1 });
+  assert.equal(scan.total, 0);
+});
+
 test('PDF: kerned text split across TJ/Tj chunks is joined without spaces (P2-10)', async () => {
   const tj = Buffer.from('BT [(PAN ) -12 (ABCDE) 8 (1234F)] TJ ET');
   const scan = await SR.scanFiles([pdf(tj)]);

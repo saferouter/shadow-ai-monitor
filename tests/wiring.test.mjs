@@ -39,17 +39,23 @@ test('the OCR host is declared and the engine is packaged', () => {
   for (const p of [
     'src/offscreen.html',
     'src/ocr-host.js',
+    'src/pdf-glue.mjs',
+    'src/pii-classes.js',
     'vendor/ocr/tesseract.min.js',
     'vendor/ocr/worker.min.js',
     'vendor/ocr/tesseract-core-simd-lstm.wasm.js',
     'vendor/ocr/tesseract-core-simd-lstm.wasm',
     'vendor/ocr/lang/eng.traineddata.gz',
+    'vendor/ocr/pdf/pdf.min.mjs',
+    'vendor/ocr/pdf/pdf.worker.min.mjs',
   ]) {
     assert.ok(exists(p), `${p} missing from the package`);
   }
   // The host page loads the vendored main script and the host module.
   const html = fs.readFileSync(path.join(root, 'src/offscreen.html'), 'utf8');
   assert.ok(html.includes('../vendor/ocr/tesseract.min.js'), 'offscreen.html must load the vendored engine');
+  assert.ok(html.includes('pii-classes.js'), 'offscreen.html must load the shared recognizer');
+  assert.ok(html.includes('pdf-glue.mjs'), 'offscreen.html must load the pdf.js bridge');
   assert.ok(html.includes('ocr-host.js'), 'offscreen.html must load the host module');
   // The host loads the pinned core variant by file (verbatim corePath, no
   // feature detect) and the packaged language data.

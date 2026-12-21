@@ -654,7 +654,7 @@ function armOcrIdleAlarm() {
     .catch(() => { /* best-effort */ });
 }
 
-function handleOcr(msg, respond) {
+function handleOcr(msg, respond, hostMsg) {
   (async () => {
     try {
       ocrJobsRunning += 1;
@@ -664,7 +664,7 @@ function handleOcr(msg, respond) {
       // The client enforces its own timeout; this outer bound only stops
       // this worker from holding the channel open for a job that already
       // gave up (the content-side reply to a dead channel is harmless).
-      const res = await sendToHost({ type: 'sam:ocr-run', dataUrl: msg.dataUrl }, 60000);
+      const res = await sendToHost(hostMsg, 60000);
       respond(res);
     } catch (e) {
       respond({ ok: false, error: String((e && e.message) || e) });
@@ -790,7 +790,14 @@ function handle(msg, sender, respond) {
     return;
   }
   if (msg && msg.type === 'sam:ocr' && typeof msg.dataUrl === 'string') {
-    handleOcr(msg, respond);
+    handleOcr(msg, respond, { type: 'sam:ocr-run', dataUrl: msg.dataUrl });
+    return;
+  }
+  if (msg && msg.type === 'sam:ocr-pdf' && typeof msg.pdf === 'string') {
+    // A scanned PDF crosses to the offscreen document whole (base64) and
+    // is rendered and read there page by page under the host's page
+    // policy; the worker only ferries it and keeps the idle alarm honest.
+    handleOcr(msg, respond, { type: 'sam:ocr-pdf', pdf: msg.pdf });
     return;
   }
   respond({});

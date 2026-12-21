@@ -32,6 +32,24 @@
   // createWorker() that never settles.
   const JOB_DEADLINE_MS = 30000;
 
+  // Scanned (image-only) PDFs are read here, where the renderer lives.
+  // Pages are judged by identifier counts — the same recognizer the
+  // content script uses, loaded with pii-classes.js into this document —
+  // under the policy the 2026-12-21 review discussion chose: page 1
+  // decides whether a page 2 exists to read; two consecutive pages with
+  // identifiers commit, reading the whole document when it is short and
+  // stopping at three pages when it is longer; a page that finds nothing
+  // stops the job there. A one-page scanned ID — the common case — is
+  // always read whole.
+  const PDF_COMMIT_MAX_PAGES = 5;  // at or below this, a committed scan reads every page
+  const PDF_PARTIAL_MAX_PAGES = 3; // above it, a committed scan stops here
+  // Rendered pages carry the same pixel guard images get in the content
+  // script (SR.OCR_MAX_PIXELS there; the offscreen document has its own
+  // copy, since ocr.js is a content script): the render scale never
+  // produces more pixels than this, so a poster-sized page cannot
+  // materialize a bitmap the engine would choke on.
+  const PDF_PAGE_MAX_PIXELS = 16 * 1024 * 1024;
+
   let workerPromise = null;
 
   // Overridable so tests can exercise the deadline without waiting 30 s
@@ -108,7 +126,10 @@
     let deadlineTimer = null;
     const deadline = new Promise((_, reject) => {
       deadlineTimer = setTimeout(
-        () => reject(new Error('ocr: engine deadline exceeded')),
+        // Marked so a PDF job can tell the engine's protection apart from
+        // the renderer's own failures: the deadline tears the engine down,
+        // a page that will not parse or render does not.
+        () => reject(Object.assign(new Error('ocr: engine deadline exceeded'), { deadline: true })),
         jobDeadlineMs()
       );
     });
@@ -116,6 +137,7 @@
     let enginePromise = null;
     try {
       enginePromise = engine(); // this job's engine, captured before any await
+      if (msg.type === 'sam:ocr-pdf') return await runPdfJob(msg, deadline, enginePromise);
       const worker = await Promise.race([enginePromise, deadline]);
       const { data } = await Promise.race([worker.recognize(msg.dataUrl), deadline]);
       return {
@@ -137,6 +159,133 @@
     }
   }
 
+  // The message pipe serializes to JSON, so the PDF crosses as base64 —
+  // the same encoding the image path uses for bitmaps (dataURLs).
+  function base64ToBytes(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  // One pdf.js step. A failure of the RENDERER — a corrupt file, an
+  // encrypted one, a page that will not draw — is the file's failure, not
+  // the engine's: it is marked and answered as a failed job while the
+  // engine stays up for the next one. The deadline is the engine's
+  // protection and keeps the job-killing semantics (marked `deadline` by
+  // runJob, rethrown here untouched).
+  async function pdfStep(promise, deadline, what) {
+    try {
+      return await Promise.race([promise, deadline]);
+    } catch (e) {
+      if (e && e.deadline) throw e;
+      const err = new Error('pdf: ' + what + ': ' + String((e && e.message) || e));
+      err.pdfFailure = true;
+      throw err;
+    }
+  }
+
+  async function runPdfJob(msg, deadline, enginePromise) {
+    const started = Date.now();
+    // Init failure or a deadline during init ends this job the same way an
+    // image job's would (runJob's catch disposes the instance).
+    const worker = await Promise.race([enginePromise, deadline]);
+    try {
+      const pdfjs = globalThis.pdfjsLib;
+      if (!pdfjs || typeof pdfjs.getDocument !== 'function') {
+        const err = new Error('pdf: renderer unavailable');
+        err.pdfFailure = true;
+        throw err;
+      }
+      let bytes;
+      try {
+        bytes = base64ToBytes(msg.pdf);
+      } catch (e) {
+        const err = new Error('pdf: undecodable payload');
+        err.pdfFailure = true;
+        throw err;
+      }
+      const doc = await pdfStep(
+        pdfjs.getDocument({ data: bytes, isEvalSupported: false, disableFontFace: true }).promise,
+        deadline,
+        'open'
+      );
+      try {
+        const total = doc.numPages | 0;
+        if (total <= 0) {
+          const err = new Error('pdf: no pages');
+          err.pdfFailure = true;
+          throw err;
+        }
+        const pageText = async (n) => {
+          const page = await pdfStep(doc.getPage(n), deadline, 'page ' + n);
+          const base = page.getViewport({ scale: 1 });
+          const area = Math.max(1, base.width) * Math.max(1, base.height);
+          const scale = Math.min(2, Math.sqrt(PDF_PAGE_MAX_PIXELS / area));
+          const viewport = page.getViewport({ scale });
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.floor(viewport.width));
+          canvas.height = Math.max(1, Math.floor(viewport.height));
+          let ctx;
+          try {
+            ctx = canvas.getContext('2d');
+          } catch (e) {
+            throw new Error('2d context unavailable');
+          }
+          // intent 'print' is not about paper: display-intent rendering is
+          // scheduled through window.requestAnimationFrame, and an offscreen
+          // document never produces frames, so a display-intent render would
+          // hang forever here (the render loop's first tick never runs).
+          // Print intent drives the same rasterization from microtasks
+          // instead — identical pixels for the image-only pages this job
+          // reads — and keeps the render bounded without a compositor.
+          await pdfStep(page.render({ canvasContext: ctx, viewport, intent: 'print' }).promise, deadline, 'render ' + n);
+          return canvas.toDataURL('image/png');
+        };
+        const ocrPage = async (n) => {
+          // NOT pdfStep: a recognize failure or a deadline here is the
+          // engine's failure and must reach runJob's teardown.
+          const { data } = await Promise.race([worker.recognize(await pageText(n)), deadline]);
+          return typeof data.text === 'string' ? data.text : '';
+        };
+        const hits = (t) => {
+          try {
+            return !!(SR && typeof SR.countMatches === 'function' && SR.countMatches(t).total > 0);
+          } catch (e) { return false; }
+        };
+        let text = await ocrPage(1);
+        let pagesScanned = 1;
+        if (hits(text) && total > 1) {
+          const second = await ocrPage(2);
+          text += '\n' + second;
+          pagesScanned = 2;
+          if (hits(second)) {
+            // Committed: the document showed identifiers on two consecutive
+            // pages. A short one is read whole; a long one stops at three
+            // pages — more would routinely blow the upload's overall scan
+            // budget anyway, and the unread remainder is reported, not
+            // silently covered.
+            if (total <= PDF_COMMIT_MAX_PAGES) {
+              for (let n = 3; n <= total; n++) {
+                text += '\n' + (await ocrPage(n));
+                pagesScanned = n;
+              }
+            } else if (total > PDF_PARTIAL_MAX_PAGES) {
+              text += '\n' + (await ocrPage(PDF_PARTIAL_MAX_PAGES));
+              pagesScanned = PDF_PARTIAL_MAX_PAGES;
+            }
+          }
+        }
+        return { ok: true, text, pagesScanned, totalPages: total, ms: Date.now() - started };
+      } finally {
+        try { doc.destroy(); } catch (e) { /* already gone */ }
+      }
+    } catch (e) {
+      if (e && e.pdfFailure) return { ok: false, error: String(e.message || e) };
+      throw e; // engine failure or deadline: runJob's teardown handles it
+    }
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     // Only the extension itself talks to this page, and only about OCR.
     if (!msg || !sender || sender.id !== chrome.runtime.id) return false;
@@ -145,6 +294,16 @@
       return; // answered synchronously
     }
     if (msg.type === 'sam:ocr-run' && typeof msg.dataUrl === 'string') {
+      new Promise((resolve, reject) => {
+        queue.push({ msg, resolve, reject });
+        pump();
+      }).then(respond, (e) => respond({ ok: false, error: String((e && e.message) || e) }));
+      return true; // response arrives asynchronously
+    }
+    if (msg.type === 'sam:ocr-pdf' && typeof msg.pdf === 'string') {
+      // The same shared queue: pages and images contend for one engine, so
+      // a scanned PDF waits behind an image job (and vice versa) instead of
+      // racing it.
       new Promise((resolve, reject) => {
         queue.push({ msg, resolve, reject });
         pump();

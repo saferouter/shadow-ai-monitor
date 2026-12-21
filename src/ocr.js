@@ -398,4 +398,31 @@
       ));
     });
   };
+
+  // The message pipe serializes to JSON, so file bytes travel as base64 —
+  // the same encoding the image path already uses for bitmaps (dataURLs).
+  // String.fromCharCode across megabytes would blow the argument limit,
+  // so the buffer is sliced.
+  function bytesToBase64(bytes) {
+    let bin = '';
+    const CHUNK = 0x8000;
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(bytes.length, i + CHUNK)));
+    }
+    return btoa(bin);
+  }
+
+  // A scanned (image-only) PDF crosses to the offscreen host ONCE and is
+  // read there page by page under the host's page policy (src/ocr-host.js):
+  // the content script has neither the renderer nor the engine. Resolves
+  // { ok, text, pagesScanned, totalPages }; a rejection — or a failed
+  // reply — is a counted, visible unscanned file, never a silent "clean"
+  // verdict.
+  SR.ocrRecognizeScannedPdf = function (file) {
+    return enqueue(async () => {
+      const buf = await file.arrayBuffer();
+      const pdf = bytesToBase64(new Uint8Array(buf));
+      return checkReply(await sendMessage({ type: 'sam:ocr-pdf', pdf }, SR.OCR_TIMEOUT_MS));
+    });
+  };
 })();

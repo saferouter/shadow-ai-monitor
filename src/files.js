@@ -91,6 +91,14 @@
     return typeof SR.ocrRecognizeImage === 'function';
   }
 
+  // The scanned-PDF path is live only when the client offers it — the same
+  // posture as images: an old bundle or a test harness without the OCR
+  // client falls back to size-only reporting rather than counting every
+  // scanned PDF as a failure the deployment never promised to handle.
+  function pdfOcrAvailable() {
+    return typeof SR.ocrRecognizeScannedPdf === 'function';
+  }
+
   // Heuristic binary check: near-random bytes decode to control characters.
   function looksBinary(text) {
     const n = Math.min(text.length, 8192);
@@ -819,9 +827,43 @@
         const buffer = await file.arrayBuffer();
         const extracted = await pdfText(buffer, { stream: 8 * 1024 * 1024, total: 16 * 1024 * 1024 });
         if (!extracted.joined && !extracted.separated) {
-          // Image-only, scanned or encrypted PDF: no text was extracted, so
-          // nothing was scanned — claiming the file's bytes here would
-          // overstate coverage on the dashboard.
+          // Image-only, scanned or (usually) encrypted PDF: no text
+          // operators to extract. With the OCR client, the file goes to the
+          // offscreen host once and its pages are rendered and read there
+          // under the page policy (page 1 decides whether a page 2 exists;
+          // two hitting pages commit short documents wholly and stop long
+          // ones at three). Without one — an old bundle or a test harness —
+          // the old posture stands: reported unscanned rather than claimed.
+          if (pdfOcrAvailable()) {
+            let o;
+            try {
+              o = await SR.ocrRecognizeScannedPdf(file);
+            } catch (err) {
+              result.scannedBytes = 0;
+              result.unscanned = true;
+              result.skipped = { ocrFailed: 1 };
+              return result;
+            }
+            const pagesScanned = Math.max(0, Number(o && o.pagesScanned) || 0);
+            const totalPages = Math.max(pagesScanned, Number(o && o.totalPages) || 0);
+            if (totalPages > pagesScanned) {
+              // Pages the policy never read are real content we did not
+              // look at: the file stays visibly unscanned, coverage shrinks
+              // to the fraction actually read, and the count of unread
+              // pages survives next to the numbers.
+              result.unscanned = true;
+              result.skipped = { pdfPagesUnread: totalPages - pagesScanned };
+            }
+            result.scannedBytes = totalPages > 0
+              ? Math.round((file.size * pagesScanned) / totalPages)
+              : 0;
+            const found = SR.countMatches(o && typeof o.text === 'string' ? o.text : '');
+            result.counts = found.counts;
+            result.total = found.total;
+            result.strongCounts = found.strongCounts;
+            result.strongTotal = found.strongTotal;
+            return result;
+          }
           result.unscanned = true;
           return result;
         }

@@ -21,6 +21,39 @@ import {
   pasteTrusted, pollFor, setInputFilesTrusted, startStub, tmpdir,
 } from './helpers.mjs';
 
+// A real image-only ("scanned") PDF, built here so the e2e exercises the
+// vendored pdf.js renderer exactly as a scanner-produced document would
+// arrive: one page whose only content is an embedded DeviceGray raster.
+// The raster is drawn at 2 device pixels per PDF point, which is also the
+// render scale the host picks, so the OCR engine reads the pixels 1:1.
+function scannedPdf(gray, width, height) {
+  const image = zlib.deflateSync(gray);
+  const content = Buffer.from('q 550 0 0 210 0 0 cm /Im0 Do Q\n');
+  const parts = [];
+  const offsets = [];
+  let pos = 0;
+  const add = (buf) => { parts.push(buf); pos += buf.length; };
+  add(Buffer.from('%PDF-1.4\n'));
+  offsets[1] = pos; add(Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'));
+  offsets[2] = pos; add(Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n'));
+  offsets[3] = pos;
+  add(Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 550 210] '
+    + '/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n'));
+  offsets[4] = pos;
+  add(Buffer.from(`4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} `
+    + `/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${image.length} >>\nstream\n`));
+  add(image);
+  add(Buffer.from('\nendstream\nendobj\n'));
+  offsets[5] = pos;
+  add(Buffer.from(`5 0 obj\n<< /Length ${content.length} >>\nstream\n${content}endstream\nendobj\n`));
+  const xrefAt = pos;
+  let xref = 'xref\n0 6\n0000000000 65535 f \n';
+  for (let i = 1; i <= 5; i++) xref += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  xref += `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+  add(Buffer.from(xref));
+  return Buffer.concat(parts);
+}
+
 const cert = makeCert(tmpdir('sam-e2e-cert-'));
 
 // One browser per test (fresh profile = clean storage), stub per test.
@@ -185,6 +218,8 @@ const OCR_ASSETS = [
   'lang/eng.traineddata.gz',
 ];
 const ocrPackaged = OCR_ASSETS.every((f) => fs.existsSync(path.join(EXT_ROOT, 'vendor/ocr', f)));
+const PDF_ASSETS = ['pdf/pdf.min.mjs', 'pdf/pdf.worker.min.mjs'];
+const pdfPackaged = PDF_ASSETS.every((f) => fs.existsSync(path.join(EXT_ROOT, 'vendor/ocr', f)));
 
 test('a submitted image is OCR-scanned in the real browser', {
   skip: ocrPackaged ? false : 'vendored OCR engine not packaged',
@@ -228,6 +263,55 @@ test('a submitted image is OCR-scanned in the real browser', {
     event.classes.pan >= 1 || event.classes.mobile >= 1,
     `OCR text produced identifiers (got ${JSON.stringify(event.classes)})`
   );
+});
+
+test('a submitted scanned PDF is rendered and read page by page', {
+  skip: ocrPackaged && pdfPackaged ? false : 'vendored OCR engine or pdf.js renderer not packaged',
+}, async (t) => {
+  const { stub, worker, page } = await start(t, {});
+  // The "scan": canvas-rendered text, exported as a grayscale raster.
+  const grayB64 = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1100;
+    canvas.height = 420;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 1100, 420);
+    ctx.fillStyle = '#000000';
+    ctx.font = 'bold 80px sans-serif';
+    ctx.fillText('PAN ABCDE1234F', 60, 180);
+    ctx.fillText('call 9876543210', 60, 330);
+    const d = ctx.getImageData(0, 0, 1100, 420).data;
+    const gray = new Uint8Array(1100 * 420);
+    for (let i = 0, j = 0; i < d.length; i += 4, j++) gray[j] = d[i];
+    let s = '';
+    for (let i = 0; i < gray.length; i += 0x8000) {
+      s += String.fromCharCode.apply(null, gray.subarray(i, i + 0x8000));
+    }
+    return btoa(s);
+  });
+
+  // Wrap that raster in a REAL image-only PDF — one page, one image
+  // XObject, no text operators anywhere, a proper xref table — exactly
+  // what a desktop scanner produces. pdf.js must parse and render it; the
+  // OCR engine then reads what it drew.
+  const pdfBytes = scannedPdf(Buffer.from(grayB64, 'base64'), 1100, 420);
+  await setInputFilesTrusted(page, '#attachment', {
+    name: 'scan.pdf',
+    mimeType: 'application/pdf',
+    buffer: pdfBytes,
+  });
+
+  await new Promise((r) => setTimeout(r, 250));
+  await flush(worker);
+  const event = await pollFor(
+    () => allEvents(stub).find((e) => e.type === 'upload' && e.classes && e.classes.pan >= 1),
+    { tries: 300, ms: 100 }
+  );
+  assert.ok(event, 'the rendered page was OCR-read and its identifiers reported');
+  assert.equal(event.action, 'warned');
+  assert.ok(event.scannedBytes > 0, 'the read page counts as scanned bytes');
+  assert.equal(event.unscannedFiles, 0, 'a one-page document is read whole');
 });
 
 test('a camera-sized image is downscaled at decode time and still scanned', {

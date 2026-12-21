@@ -19,8 +19,11 @@ const hostSource = fs.readFileSync(path.join(root, 'src/ocr-host.js'), 'utf8');
 
 // A controllable fake engine: `ready` is resolved by the test (init can
 // take time or be slow), `recognize` hands each call's settle functions
-// back so the test decides success, failure, or a hang.
-function makeEngine() {
+// back so the test decides success, failure, or a hang. `autoText` makes
+// recognize settle ITSELF on a microtask with the page text the callback
+// returns for that call index — the scanned-PDF policy tests need a page
+// loop that runs to completion without the test interleaving.
+function makeEngine(autoText) {
   const engine = { terminated: false, recognizeCalls: [] };
   engine.ready = new Promise((resolve) => { engine.resolveReady = resolve; });
   // The real API resolves recognize() with { data: { text, confidence } };
@@ -31,6 +34,10 @@ function makeEngine() {
       resolve: (payload) => resolve({ data: payload }),
       reject,
     });
+    if (autoText) {
+      const i = engine.recognizeCalls.length - 1;
+      Promise.resolve().then(() => engine.recognizeCalls[i].resolve({ text: autoText(i), confidence: 1 }));
+    }
   });
   engine.terminate = () => { engine.terminated = true; };
   return engine;
@@ -44,12 +51,13 @@ function makeEngine() {
 // times out. `deadlineMs` arms the sandbox-visible deadline override the
 // same way the host reads it (globalThis inside its own document); the
 // 30 s default would turn every pinned failure into a minute-long wait.
-function makeHost({ deadlineMs, firstInitSlow } = {}) {
+function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
   const state = { engines: [], listeners: [] };
   const sandbox = {
     console,
     setTimeout,
     clearTimeout,
+    atob, // node's decoder, for the base64 the PDF path receives
     SAM_OCR_JOB_DEADLINE_MS: deadlineMs, // absent/undefined → the 30 s default
     chrome: {
       runtime: {
@@ -62,14 +70,64 @@ function makeHost({ deadlineMs, firstInitSlow } = {}) {
     },
     Tesseract: {
       createWorker: () => {
-        const engine = makeEngine();
+        const engine = makeEngine(autoText);
         state.engines.push(engine);
         if (!(firstInitSlow && state.engines.length === 1)) engine.resolveReady(engine);
         return engine.ready;
       },
     },
   };
+  if (pdf) {
+    // The offscreen page's DOM (only canvas is used) and the vendored
+    // renderer, faked; pii-classes.js is loaded for real so the page
+    // policy judges text with the production recognizer.
+    sandbox.document = {
+      createElement: (tag) => {
+        if (tag !== 'canvas') throw new Error('unexpected element: ' + tag);
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => ({}),
+          toDataURL: () => 'data:image/png;base64,AAAA',
+        };
+      },
+    };
+    state.pdf = {
+      pages: [],
+      rendered: 0,
+      destroyed: false,
+      getDocument: () => ({
+        promise: pdf.openError
+          ? Promise.reject(new Error(pdf.openError))
+          : Promise.resolve({
+              numPages: pdf.numPages,
+              destroy: () => { state.pdf.destroyed = true; },
+              getPage: (n) => {
+                state.pdf.pages.push(n);
+                if (pdf.pageError) return Promise.reject(new Error(pdf.pageError));
+                return Promise.resolve({
+                  getViewport: ({ scale }) => ({ width: 612 * scale, height: 792 * scale }),
+                  render: () => {
+                    state.pdf.rendered += 1;
+                    if (pdf.renderHang) return { promise: new Promise(() => {}) };
+                    if (pdf.renderError) return { promise: Promise.reject(new Error(pdf.renderError)) };
+                    return { promise: Promise.resolve() };
+                  },
+                });
+              },
+            }),
+      }),
+    };
+    sandbox.pdfjsLib = state.pdf;
+  }
   vm.createContext(sandbox);
+  if (pdf) {
+    vm.runInContext(
+      fs.readFileSync(path.join(root, 'src/pii-classes.js'), 'utf8'),
+      sandbox,
+      { filename: 'src/pii-classes.js' }
+    );
+  }
   vm.runInContext(hostSource, sandbox, { filename: 'src/ocr-host.js' });
   assert.equal(state.listeners.length, 1, 'the host registers exactly one listener');
   const send = (msg) => new Promise((resolve, reject) => {
@@ -183,4 +241,117 @@ test('a queued job\'s deadline starts when its job starts, not when it was sent'
   call.resolve({ text: 'late but fine', confidence: null });
   const rb = await b;
   assert.equal(rb.text, 'late but fine');
+});
+
+// --- scanned (image-only) PDFs -------------------------------------------
+//
+// The file crosses once (base64), the renderer runs HERE, and pages are
+// read under the review's policy: page 1 decides whether a page 2 exists;
+// two consecutive hitting pages commit — whole document at ≤ 5 pages,
+// stop at three above — and a page that finds nothing stops the job.
+
+const PDF_B64 = Buffer.from('%PDF-1.4 fake bytes').toString('base64');
+const PAN = 'PAN ABCDE1234F';
+const CLEAN = 'no identifiers on this page';
+
+test('a one-page scanned ID is read whole and the document is released', async () => {
+  const { state, send } = makeHost({ pdf: { numPages: 1 }, autoText: (i) => (i === 0 ? PAN : '') });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.pagesScanned, 1);
+  assert.equal(resp.totalPages, 1);
+  assert.match(resp.text, /ABCDE1234F/);
+  assert.deepEqual(state.pdf.pages, [1], 'only page 1 was requested');
+  assert.equal(state.pdf.rendered, 1);
+  assert.equal(state.pdf.destroyed, true, 'the parsed document does not outlive the job');
+  assert.equal(state.engines[0].terminated, false);
+});
+
+test('a long document whose first page is clean is not read past it', async () => {
+  const { state, send } = makeHost({ pdf: { numPages: 8 }, autoText: () => CLEAN });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.pagesScanned, 1);
+  assert.equal(resp.totalPages, 8, 'the client learns the document was only partly read');
+  assert.deepEqual(state.pdf.pages, [1]);
+});
+
+test('identifiers on page 1 buy exactly one more page', async () => {
+  const { state, send } = makeHost({
+    pdf: { numPages: 8 },
+    autoText: (i) => (i === 0 ? PAN : CLEAN),
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.pagesScanned, 2, 'page 2 was read and found nothing');
+  assert.deepEqual(state.pdf.pages, [1, 2]);
+});
+
+test('two hitting pages commit a short document wholly', async () => {
+  const { state, send } = makeHost({ pdf: { numPages: 4 }, autoText: () => PAN });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.pagesScanned, 4);
+  assert.deepEqual(state.pdf.pages, [1, 2, 3, 4]);
+});
+
+test('the commit boundary: five pages read whole, six stop at three', async () => {
+  const atFive = makeHost({ pdf: { numPages: 5 }, autoText: () => PAN });
+  const five = await atFive.send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  assert.equal(five.pagesScanned, 5, 'at the boundary the whole document is read');
+  assert.deepEqual(atFive.state.pdf.pages, [1, 2, 3, 4, 5]);
+
+  const atSix = makeHost({ pdf: { numPages: 6 }, autoText: () => PAN });
+  const six = await atSix.send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  assert.equal(six.pagesScanned, 3, 'a longer document stops at three pages');
+  assert.deepEqual(atSix.state.pdf.pages, [1, 2, 3]);
+});
+
+test('a page that will not render answers the job without killing the engine', async () => {
+  const { state, send } = makeHost({
+    pdf: { numPages: 3, renderError: 'cannot render' },
+    autoText: () => PAN,
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  assert.equal(resp.ok, false);
+  assert.match(resp.error, /^pdf: render/);
+  assert.equal(state.engines[0].terminated, false, 'the renderer failed, not the engine');
+  // The very next job reuses that engine instead of paying for a rebuild.
+  const img = send({ type: 'sam:ocr-run', dataUrl: 'data:image/png;base64,AAAA' });
+  await settle();
+  assert.equal(state.engines.length, 1, 'no engine was rebuilt for the next job');
+  const r = await img;
+  assert.equal(r.ok, true, 'the engine still serves jobs');
+});
+
+test('a document that refuses to open answers without disposing the engine', async () => {
+  const { state, send } = makeHost({ pdf: { numPages: 0, openError: 'encrypted' }, autoText: () => PAN });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  assert.equal(resp.ok, false);
+  assert.match(resp.error, /^pdf: open/);
+  assert.equal(state.engines[0].terminated, false);
+  assert.deepEqual(state.pdf.pages, []);
+});
+
+test('without the renderer the job fails plainly and the engine is untouched', async () => {
+  const { state, send } = makeHost({ autoText: () => PAN });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  assert.equal(resp.ok, false);
+  assert.match(resp.error, /renderer unavailable/);
+  assert.equal(state.engines.length, 1, 'the shared engine singleton was built');
+  assert.equal(state.engines[0].terminated, false, 'and the failure did not tear it down');
+});
+
+test('the deadline still tears the engine down when a render hangs', async () => {
+  // The renderer failing is not the engine's fault; the deadline firing
+  // is the engine's protection and keeps its teeth: a job wedged inside
+  // pdf.js cannot leave the shared worker occupied forever.
+  const { state, send } = makeHost({
+    deadlineMs: 40,
+    pdf: { numPages: 3, renderHang: true },
+    autoText: () => PAN,
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  assert.match(resp.error, /deadline exceeded/);
+  assert.equal(state.engines[0].terminated, true);
 });
