@@ -389,8 +389,9 @@ test('PDF: neighbouring number columns never fuse into one number', async () => 
   // The digit patterns allow separators between digits, so a space-joined
   // "98765 43210" (and the glued "9876543210") both match a mobile. Under
   // a block rule that false positive can clear a file input wrongly: each
-  // positioned piece is its own unit, and the joined variant does not glue
-  // digit-to-digit across a positioning boundary.
+  // positioned piece is its own unit, and the joined variant only glues
+  // pieces within about one font size of each other — a 60-unit column gap
+  // is far wider, so the two numbers never fuse.
   const cols = Buffer.from('BT 72 720 Td (98765) Tj 60 0 Td (43210) Tj ET');
   const scan = await SR.scanFiles([pdf(cols)]);
   assert.equal(scan.classes.mobile, undefined, 'two number columns are not one mobile');
@@ -406,6 +407,27 @@ test('PDF: neighbouring number columns never fuse into one number', async () => 
   const one = Buffer.from('BT 72 720 Td (call 9876543210) Tj 60 0 Td (office) Tj ET');
   const oneScan = await SR.scanFiles([pdf(one)]);
   assert.equal(oneScan.classes.mobile, 1, 'a real mobile in one column is found');
+});
+
+test('PDF: numbers placed one digit at a time are still one number', async () => {
+  // Generators that position each character separately (one Td per glyph)
+  // must not shred identifiers into per-digit units: the pieces sit about
+  // one character width apart — well inside one font size — so the joined
+  // variant glues them. Under a block rule a shredded mobile/Aadhaar would
+  // never fire, while the PDF still reports as scanned.
+  const perTd = (s) => s.split('').map((c) => `(${c}) Tj 5 0 Td `).join('');
+
+  const mobile = Buffer.from(`BT /F1 10 Tf 72 720 Td ${perTd('9876543210')}ET`);
+  const mScan = await SR.scanFiles([pdf(mobile)]);
+  assert.equal(mScan.classes.mobile, 1, 'a mobile placed one digit per Td matches');
+
+  const aadhaar = Buffer.from(`BT /F1 10 Tf 72 720 Td ${perTd('234567890124')}ET`);
+  const aScan = await SR.scanFiles([pdf(aadhaar)]);
+  assert.equal(aScan.classes.aadhaar, 1, 'an Aadhaar placed one digit per Td matches');
+
+  const pan = Buffer.from(`BT /F1 10 Tf 72 720 Td ${perTd('ABCDE1234F')}ET`);
+  const pScan = await SR.scanFiles([pdf(pan)]);
+  assert.equal(pScan.classes.pan, 1, 'a PAN placed one character per Td matches');
 });
 
 test('PDF: opaque glyph-ID extraction is reported unscanned, not covered (P2-10)', async () => {

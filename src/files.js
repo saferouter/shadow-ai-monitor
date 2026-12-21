@@ -147,12 +147,12 @@
   // to a city, and two neighbouring number columns must not fuse into a
   // false number (the digit patterns allow separators between digits, so
   // even a space would merge 98765 + 43210 into a mobile). The joined
-  // variant still glues pieces — except at a digit-to-digit boundary, where
-  // the uncrossable unit sentinel goes in instead — so piecewise glyph
-  // positioning of one identifier still matches. Both variants are scanned
-  // and the higher per-class count is taken. A text-positioning operator
-  // ends the line. Extraction that produced only opaque glyph bytes is
-  // rejected as no text, so the scan is reported unscanned rather than
+  // variant decides by gap size: pieces within about one font size of each
+  // other are one run (identifiers placed a glyph or a kerning step at a
+  // time still match), wider gaps are separate columns. Both variants are
+  // scanned and the higher per-class count is taken. A text-positioning
+  // operator ends the line. Extraction that produced only opaque glyph bytes
+  // is rejected as no text, so the scan is reported unscanned rather than
   // claiming coverage (P2-10).
   async function pdfText(buffer, caps) {
     const bytes = new Uint8Array(buffer);
@@ -278,35 +278,50 @@
     const nums = [];
     let lastTmY = null;
     let afterBoundary = false; // a same-baseline positioning op precedes the next text
+    let boundaryGap = null; // x from the previous piece's estimated end to the next piece's start
+    let pieceEndEst = null; // estimated baseline x where the last shown piece ends
+    let curX = 0; // running x of the text position: Td/TD deltas accumulate, Tm sets it
+    let tmScale = 1; // |a| of the text matrix, scaling positions and the size estimate
+    let fontSize = 10; // nominal until a Tf operator says otherwise (real PDFs set it)
     const flushLine = () => {
       if (joined) joinedLines.push(joined);
       if (separatedRun) separatedPieces.push(separatedRun);
       joined = '';
       separatedRun = '';
       afterBoundary = false;
+      boundaryGap = null;
+      pieceEndEst = null;
     };
     const appendText = () => {
       if (pending === null) return;
-      if (afterBoundary && joined && /\d$/.test(joined) && /^\d/.test(pending)) {
-        // Digit-to-digit across a positioning boundary: two number columns
-        // must never fuse into one number (the digit patterns allow
-        // separators between digits). End the joined line here so the
-        // uncrossable unit sentinel goes between them; a number genuinely
-        // split across pieces is still covered when the split is kerning
-        // inside one show run.
+      if (afterBoundary && joined && boundaryGap !== null && boundaryGap > fontSize * tmScale) {
+        // The next piece starts more than about one font size past where
+        // the previous piece is estimated to end: a new column, not a
+        // continuation. End the joined line here so the uncrossable unit
+        // sentinel goes between them — two number columns never fuse into
+        // one number. Pieces closer than that (glyph-by-glyph positioning,
+        // kerning steps) stay joined, so numbers split across pieces still
+        // match. The gap is an estimate: glyph widths are not read.
         joinedLines.push(joined);
         joined = '';
       }
       joined += pending;
       separatedRun += pending;
       afterBoundary = false;
+      boundaryGap = null;
+      // Estimate where this piece ends on the baseline: about half a font
+      // size per character, scaled by the text matrix.
+      pieceEndEst = curX + pending.length * 0.5 * fontSize * tmScale;
     };
     // A positioning operator on the same baseline ends the current
     // separated piece: each piece is scanned as its own unit, so columns
     // neither glue together nor merge through an allowed digit separator.
+    // The joined variant decides by gap size whether to glue the pieces or
+    // treat the next one as a new column.
     const markBoundary = () => {
       if (separatedRun) { separatedPieces.push(separatedRun); separatedRun = ''; }
       afterBoundary = true;
+      boundaryGap = pieceEndEst !== null ? curX - pieceEndEst : null;
     };
     for (const tok of tokens) {
       if (tok.type === 'string') { pending = tok.value; continue; }
@@ -316,6 +331,9 @@
       const op = tok.value;
       if (op === 'Tj' || op === 'TJ') {
         appendText();
+      } else if (op === 'Tf') {
+        const size = nums.length ? nums[nums.length - 1] : 0;
+        if (size > 0) fontSize = size;
       } else if (op === "'" || op === '"') {
         // Move to the next line, then show the string.
         flushLine();
@@ -325,9 +343,18 @@
         // Vertical movement starts a new line; horizontal movement on the
         // same baseline positions a new piece, which both variants record.
         const ty = nums.length >= 2 ? nums[nums.length - 1] : 0;
+        const tx = nums.length >= 2 ? nums[nums.length - 2] : 0;
+        curX += tx * tmScale;
         if (ty !== 0) { flushLine(); lastTmY = null; }
         else markBoundary();
       } else if (op === 'Tm') {
+        // The text matrix sets the position absolutely and scales the text
+        // space: |a| scales both the Td deltas and the font-size estimate.
+        if (nums.length >= 6) {
+          const a = nums[nums.length - 6];
+          tmScale = Math.abs(a) || 1;
+          curX = nums[nums.length - 2];
+        }
         // The last operand is the text-matrix y position: same y means the
         // same baseline (piecewise positioning), a new y means a new line.
         const y = nums.length >= 6 ? nums[nums.length - 1] : null;
@@ -342,6 +369,7 @@
       } else if (op === 'T*' || op === 'BT' || op === 'ET') {
         flushLine();
         lastTmY = null;
+        if (op === 'BT') { curX = 0; tmScale = 1; }
       }
       nums.length = 0;
       pending = null;
