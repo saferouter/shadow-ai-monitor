@@ -206,14 +206,9 @@ async function openExtensionPage(ctx, worker, file) {
   const page = await ctx.newPage();
   await page.goto(`chrome-extension://${id}/${file}`);
   if (file === 'src/options.html') {
-    // options.js load() awaits chrome.storage.local.get before populating its
-    // fields; a later write of ours could be overwritten by that load. Wait
-    // for a storage read issued after navigation to settle (FIFO) plus a
-    // turn of the event loop so load() has written its values.
-    await page.evaluate(async () => {
-      await chrome.storage.local.get('policyOverrides');
-      await new Promise((r) => setTimeout(r, 50));
-    });
+    // options.js load() asynchronously populates every field from storage;
+    // fill only after it finishes or a late load overwrites the test input.
+    await page.waitForFunction(() => window.__samOptionsLoaded === true, null, { timeout: 10000 });
   }
   return page;
 }

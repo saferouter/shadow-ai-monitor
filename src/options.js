@@ -99,6 +99,7 @@
     $('uploadScan').checked = p.uploadScan !== false;
     $('perSite').value = Object.keys(p.perSite).length ? JSON.stringify(p.perSite, null, 2) : '';
     $('perClass').value = Object.keys(p.perClass).length ? JSON.stringify(p.perClass, null, 2) : '';
+    window.__samOptionsLoaded = true;
   }
 
   $('save').addEventListener('click', async () => {
