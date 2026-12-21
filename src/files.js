@@ -294,11 +294,13 @@
     };
     const appendText = () => {
       if (pending === null) return;
-      if (afterBoundary && joined && boundaryGap !== null && boundaryGap > fontSize * tmScale) {
-        // The next piece starts more than about one font size past where
-        // the previous piece is estimated to end: a new column, not a
+      if (afterBoundary && joined && boundaryGap !== null
+          && Math.abs(boundaryGap) > fontSize * tmScale) {
+        // The next piece starts more than about one font size away from
+        // where the previous piece is estimated to end — to the right, or
+        // to the left in a right-to-left layout: a new column, not a
         // continuation. End the joined line here so the uncrossable unit
-        // sentinel goes between them — two number columns never fuse into
+        // sentinel goes between them; two number columns never fuse into
         // one number. Pieces closer than that (glyph-by-glyph positioning,
         // kerning steps) stay joined, so numbers split across pieces still
         // match. The gap is an estimate: glyph widths are not read.
@@ -309,19 +311,25 @@
       separatedRun += pending;
       afterBoundary = false;
       boundaryGap = null;
-      // Estimate where this piece ends on the baseline: about half a font
-      // size per character, scaled by the text matrix.
-      pieceEndEst = curX + pending.length * 0.5 * fontSize * tmScale;
+      // Running end of the current run of pieces: each piece adds its
+      // estimated advance (about half a font size per character, scaled by
+      // the text matrix). Consecutive shows with no positioning operator
+      // between them accumulate; a move resets it (markBoundary), so the
+      // next piece re-anchors at the new position.
+      if (pieceEndEst === null) pieceEndEst = curX;
+      pieceEndEst += pending.length * 0.5 * fontSize * tmScale;
     };
     // A positioning operator on the same baseline ends the current
     // separated piece: each piece is scanned as its own unit, so columns
     // neither glue together nor merge through an allowed digit separator.
     // The joined variant decides by gap size whether to glue the pieces or
-    // treat the next one as a new column.
+    // treat the next one as a new column. The position moved, so the
+    // running end resets: the next piece starts a new run at curX.
     const markBoundary = () => {
       if (separatedRun) { separatedPieces.push(separatedRun); separatedRun = ''; }
       afterBoundary = true;
       boundaryGap = pieceEndEst !== null ? curX - pieceEndEst : null;
+      pieceEndEst = null;
     };
     for (const tok of tokens) {
       if (tok.type === 'string') { pending = tok.value; continue; }

@@ -81,6 +81,11 @@ the reference collector (renamed `saferouter/shadow-ai-collector`).
   shadow roots are discovered when the user clicks through them
   (`composedPath()`), so the upload control is hooked before a file can be
   picked without shortening the sweep interval.
+- **Recheck follow-up 3 (2026-12-21):** PDF gap-rule refinements: a run of
+  pieces shown without a positioning operator between them accumulates its
+  estimated width (a later move is not judged against only the last piece),
+  and the gap counts in both directions, so right-to-left columns split
+  like left-to-right ones.
 
 ## 0.6.0 — 2026-12-20
 

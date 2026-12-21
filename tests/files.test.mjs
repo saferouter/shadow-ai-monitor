@@ -349,7 +349,9 @@ test('PDF: kerned text split across TJ/Tj chunks is joined without spaces (P2-10
 test('PDF: text positioned piece by piece on one baseline is joined', async () => {
   // Many generators emit one Td/Tm per glyph or word with zero vertical
   // movement; flushing on every positioning operator split identifiers.
-  const td = Buffer.from('BT 72 720 Td (PAN ABCDE) Tj 30 0 Td (1234F) Tj ET');
+  // The move advances by the piece's estimated width (9 chars x 0.5 x 10pt),
+  // so the pieces sit end to end as a real generator lays them out.
+  const td = Buffer.from('BT 72 720 Td (PAN ABCDE) Tj 45 0 Td (1234F) Tj ET');
   const tdScan = await SR.scanFiles([pdf(td)]);
   assert.equal(tdScan.classes.pan, 1, 'Td with ty=0 continues the line');
 
@@ -380,7 +382,9 @@ test('PDF: separately positioned table columns are also scanned separated, recov
   assert.equal(mailScan.classes.email, 1, 'an email followed by another column still matches');
 
   // Piecewise glyph positioning is still recovered by the joined variant.
-  const glyphs = Buffer.from('BT 72 720 Td (ABC) Tj 10 0 Td (DE1234) Tj 10 0 Td (F) Tj ET');
+  // Each move matches the piece's estimated advance (3 and 6 chars x 0.5
+  // x 10pt), so the pieces sit end to end.
+  const glyphs = Buffer.from('BT 72 720 Td (ABC) Tj 15 0 Td (DE1234) Tj 30 0 Td (F) Tj ET');
   const glyphScan = await SR.scanFiles([pdf(glyphs)]);
   assert.equal(glyphScan.classes.pan, 1, 'glyph-by-glyph positioning still matches via the joined text');
 });
@@ -428,6 +432,26 @@ test('PDF: numbers placed one digit at a time are still one number', async () =>
   const pan = Buffer.from(`BT /F1 10 Tf 72 720 Td ${perTd('ABCDE1234F')}ET`);
   const pScan = await SR.scanFiles([pdf(pan)]);
   assert.equal(pScan.classes.pan, 1, 'a PAN placed one character per Td matches');
+});
+
+test('PDF: pieces shown without a move between them accumulate their widths', async () => {
+  // (ABCD) Tj (E) Tj with no positioning operator between: the run's
+  // estimated end must count all five characters, not just the last one —
+  // otherwise the next move is judged against a gap that isn't there and
+  // splits the PAN.
+  const content = Buffer.from('BT /F1 10 Tf 72 720 Td (ABCD) Tj (E) Tj 30 0 Td (1234F) Tj ET');
+  const scan = await SR.scanFiles([pdf(content)]);
+  assert.equal(scan.classes.pan, 1, 'the run accumulates across consecutive shows');
+});
+
+test('PDF: number columns drawn right to left do not fuse', async () => {
+  // An RTL layout places the next column to the left, so the gap is a
+  // large negative number. The magnitude counts in both directions: two
+  // number cells far apart are separate columns, never one number.
+  const content = Buffer.from('BT /F1 10 Tf 72 720 Td (98765) Tj -60 0 Td (43210) Tj ET');
+  const scan = await SR.scanFiles([pdf(content)]);
+  assert.equal(scan.classes.mobile, undefined, 'RTL number columns are not one mobile');
+  assert.equal(scan.total, 0, 'no identifier is invented from RTL columns');
 });
 
 test('PDF: opaque glyph-ID extraction is reported unscanned, not covered (P2-10)', async () => {
