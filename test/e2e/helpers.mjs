@@ -250,13 +250,16 @@ export function tmpdir(prefix) {
 // so a thin HTTPS proxy pipes bytes to it; nothing is stubbed.
 //
 // The collector checkout is resolved in order: SAM_COLLECTOR_DIR, then the
-// sibling `collector` directory (local dev and the CI job, which checks it
-// out next to this repo at a pinned SHA). A missing checkout is stated
-// plainly, not guessed around.
+// sibling `shadow-ai-collector` directory (the repo's name; `collector`
+// stays as a compatibility fallback for older checkouts — local dev and
+// the CI job, which checks it out next to this repo at a pinned SHA). A
+// missing checkout is stated plainly, not guessed around.
 export function collectorDir() {
   const candidates = [
     process.env.SAM_COLLECTOR_DIR,
+    path.resolve(EXT_ROOT, '..', 'shadow-ai-collector'),
     path.resolve(EXT_ROOT, '..', 'collector'),
+    path.resolve(EXT_ROOT, 'shadow-ai-collector'),
     path.resolve(EXT_ROOT, 'collector'),
   ].filter(Boolean);
   for (const dir of candidates) {

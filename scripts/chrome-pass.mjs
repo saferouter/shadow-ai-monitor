@@ -33,7 +33,10 @@ import path from 'node:path';
 // Roots: this repo and the collector repo, relative to this script.
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const EXT = process.env.SAM_EXT_DIR || ROOT;
-const COLLECTOR_DIR = process.env.SAM_COLLECTOR_DIR || path.resolve(ROOT, '../collector');
+const COLLECTOR_DIR = process.env.SAM_COLLECTOR_DIR ||
+  [path.resolve(ROOT, '../shadow-ai-collector'), path.resolve(ROOT, '../collector')]
+    .find((dir) => fs.existsSync(path.join(dir, 'server.js'))) ||
+  path.resolve(ROOT, '../shadow-ai-collector');
 const WORK = process.env.SAM_PASS_WORK || '/tmp/sam-chrome-pass';
 const HEADLESS = !process.argv.includes('--headed');
 
