@@ -119,6 +119,11 @@ test('every emitted event type is accepted and stored by the real collector, and
   // The upload was scanned on-device and says so with contract-valid fields.
   assert.ok(seen.upload[0].scannedBytes > 0, 'upload scan coverage stored');
   assert.ok(seen.upload[0].unscannedFiles !== undefined);
+  // The real collector stores the submission identifier: every upload of
+  // this run names its submission, so its events can be grouped there.
+  assert.ok(seen.upload.every((e) => typeof e.submissionId === 'string' && e.submissionId.length > 0), 'uploads carry submissionId through the real collector');
+  assert.ok(seen.drop.every((e) => typeof e.submissionId === 'string' && e.submissionId.length > 0), 'drops carry submissionId too');
+  assert.ok(seen.paste.every((e) => e.submissionId === undefined), 'pastes carry none');
 
   // The contest references the paste it contests, with the counts OBJECT —
   // the exact shapes the review found broken.

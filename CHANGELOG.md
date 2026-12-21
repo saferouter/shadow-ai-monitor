@@ -84,7 +84,13 @@ carrying the delta counts (see below).
   `(deviceId, submissionId)` instead of ordering, which is fragile when
   uploads happen concurrently. Collectors: expect at most two `upload`
   events per submission, and treat the second one as an addendum to the
-  first, not a second submission.
+  first, not a second submission. The reference collector (pinned at
+  `e63fc92`) validates, stores and indexes the field — a partial index
+  on `(deviceId, submission_id)` — and carries it in `/api/events` and
+  the CSV export; older collectors keep working (unknown fields are
+  dropped, not rejected), and a stricter collector that rejects unknown
+  fields can still ingest these events because every field the reporter
+  emits is a named property of the contract schema (pinned by test).
 - **The false-positive link can no longer be lost to a slow scan.** The
   decision toast is completed in place once the event exists (final
   counts and the contest link), but a scan longer than the toast's

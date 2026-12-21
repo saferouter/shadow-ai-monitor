@@ -111,6 +111,9 @@ test('every envelope the reporter builds satisfies the vendored contract schema'
     SR.buildEvent({ site: 'chatgpt.com', type: 'paste', action: 'warned', classes: { pan: 2, email: 1 }, strongIdentifiers: 2, bytes: 1024 }),
     // Upload with the scan fields (valid on upload by contract).
     SR.buildEvent({ site: 'docs.google.com', type: 'upload', action: 'audited', classes: {}, bytes: 5000, scannedBytes: 4000, unscannedFiles: 1 }),
+    // The late-block addendum: delta amounts under the same submissionId
+    // the settled report carried.
+    SR.buildEvent({ site: 'docs.google.com', type: 'upload', action: 'blocked', classes: { pan: 1 }, strongClasses: { pan: 1 }, bytes: 5000, scannedBytes: 1000, unscannedFiles: 0, submissionId: '11111111-1111-4111-8111-111111111111' }),
     // A visit: no identifiers by contract.
     SR.buildEvent({ site: 'chatgpt.com', type: 'visit', action: 'allowed', classes: {}, bytes: 0 }),
     // An appeal: carries the event it contests.
@@ -120,6 +123,29 @@ test('every envelope the reporter builds satisfies the vendored contract schema'
   ];
   for (const envelope of envelopes) {
     assert.deepEqual(contractProblems(envelope), [], `envelope ${envelope.eventId}: ${contractProblems(envelope).join('; ')}`);
+  }
+});
+
+test('a stricter collector that rejects unknown fields can still ingest every envelope', () => {
+  // The reference collector drops unknown fields; a hand-stricter one may
+  // reject them instead. That is only survivable if every field the
+  // reporter can emit is a NAMED property of the contract schema — so
+  // validate the same envelopes against the schema with the envelope-level
+  // additionalProperties flipped to false. If buildEvent grows a field the
+  // schema does not name, this test fails before any collector does.
+  const strict = { ...schema, additionalProperties: false };
+  const envelopes = [
+    SR.buildEvent({ site: 'chatgpt.com', type: 'paste', action: 'warned', classes: { pan: 1 }, bytes: 10 }),
+    SR.buildEvent({ site: 'chatgpt.com', type: 'upload', action: 'blocked', classes: { pan: 1 }, strongClasses: { pan: 1 }, bytes: 4096, scannedBytes: 4096, unscannedFiles: 0, submissionId: '22222222-2222-4222-8222-222222222222' }),
+    SR.buildEvent({ site: 'chatgpt.com', type: 'drop', action: 'allowed', classes: {}, bytes: 8, submissionId: '33333333-3333-4333-8333-333333333333' }),
+    SR.buildEvent({ site: 'chatgpt.com', type: 'visit', action: 'allowed', classes: {}, bytes: 0 }),
+    SR.buildEvent({ site: 'chatgpt.com', type: 'exception-request', action: 'blocked', classes: {}, bytes: 0, relatedEventId: 'ev-1' }),
+    SR.buildEvent({ site: 'chatgpt.com', type: 'paste', action: 'blocked', classes: { aadhaar: 1 }, bytes: 32, subject: { user: 'R. Rao', email: 'r.rao@example.com' } }),
+  ];
+  for (const envelope of envelopes) {
+    const problems = [];
+    validate(envelope, strict, 'envelope', problems);
+    assert.deepEqual(problems, [], `strict envelope ${envelope.eventId}: ${problems.join('; ')}`);
   }
 });
 
