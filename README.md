@@ -54,7 +54,7 @@ Apache-2.0. Built by [SafeRouter](https://saferouter.in).
 
 ## What it does not do
 
-- **PII entered by typing is never logged by this monitor.** There is no
+- **PII entered via typing is never logged by this monitor.** There is no
   keystroke or input-field monitoring, by design: only submissions (paste,
   drop, file input) are observed, and even those leave the device as
   per-class counts, never content.
