@@ -8,6 +8,22 @@ Recheck (2026-12-21) of the OCR feature branch (`686118d`): the upload
 path and the OCR pipeline now report and enforce without unbounded waits,
 and every submission produces exactly one final event.
 
+### Added
+
+- **Scanned (image-only) PDFs are read on-device.** A PDF from which no
+  text can be extracted is no longer given up as unscanned: the offscreen
+  document renders its pages with the vendored pdf.js and OCRs them with
+  the same engine images use, under an evidence-driven page policy — page
+  1 decides whether a page 2 exists to read; two consecutive pages with
+  identifiers commit, reading the whole document when it is five pages or
+  fewer and the first three pages of a longer one; a page that finds
+  nothing stops there. A one-page scanned ID — the common case — is always
+  read whole. Pages the policy never read are reported, never silently
+  covered: the file stays counted in `unscannedFiles` and `scannedBytes`
+  scales to the fraction actually read. Encrypted PDFs remain
+  unrenderable and unscanned. pdf.js 6.5.438 is vendored with checksums
+  (`vendor/ocr/VENDOR.md`); nothing is fetched at runtime.
+
 ### Fixed
 
 - **Uploads are not held hostage by their scan (recheck item 1).** The scan

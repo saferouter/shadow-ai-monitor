@@ -100,9 +100,16 @@ Apache-2.0.
   periodic sweep for roots attached after their host, and
   `chrome.dom.openOrClosedShadowRoot`; inputs never attached to the page
   are not seen.
-- **PDF scanning is best-effort text extraction.** FlateDecode content-stream
-  text is read; image-only/scanned, encrypted or glyph-ID-only PDFs cannot be
-  read and are reported in `unscannedFiles` rather than claimed as scanned.
+- **PDF scanning is best-effort text extraction plus on-device OCR for
+  scans.** FlateDecode content-stream text is read. An image-only/scanned
+  PDF is then rendered page by page with the vendored pdf.js in the
+  offscreen document and OCR'd under a page policy: page 1 decides whether
+  a page 2 exists to read; two consecutive pages with identifiers commit —
+  the whole document when it is five pages or fewer, the first three pages
+  when it is longer. Pages the policy never read keep the file counted in
+  `unscannedFiles` with coverage scaled to the pages actually read.
+  Encrypted or glyph-ID-only PDFs cannot be read and stay reported as
+  unscanned rather than claimed as scanned.
 
 ## Install (development)
 
