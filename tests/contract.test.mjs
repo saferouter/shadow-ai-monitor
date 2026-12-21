@@ -14,8 +14,8 @@
  *
  * The schema validator below is a deliberately small subset of
  * JSON Schema (type, enum, required, properties, additionalProperties,
- * min/maxLength, min/maxProperties, minimum) — exactly the keywords
- * the contract schema uses, and no runtime dependency.
+ * min/maxLength, min/maxProperties, minimum/maximum) — exactly the
+ * keywords the contract schema uses, and no runtime dependency.
  */
 
 import test from 'node:test';
@@ -91,6 +91,7 @@ function validate(value, node, where, problems) {
     case 'integer': {
       if (!Number.isInteger(value)) { problems.push(`${where}: expected an integer, got ${JSON.stringify(value)}`); return; }
       if (node.minimum !== undefined && value < node.minimum) problems.push(`${where}: below the minimum ${node.minimum}`);
+      if (node.maximum !== undefined && value > node.maximum) problems.push(`${where}: above the maximum ${node.maximum}`);
       return;
     }
     default:
