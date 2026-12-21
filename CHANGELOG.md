@@ -70,7 +70,13 @@ carrying the delta counts (see below).
   report was already claimed by it (pending files are counted
   conservatively as unscanned, and a file's outcome never changes back) —
   so a collector summing events across one submission never double-counts
-  identifiers, bytes, or files. The event carries the same `bytes` (the
+  identifiers, bytes, or files — except that `unscannedFiles` sums to an
+  upper bound, not an exact total: a file the settled report counted
+  unscanned because its scan was still running can finish scanned
+  afterwards, and the addendum never corrects the count downwards.
+  That is deliberate — under-coverage must stay visible, and
+  over-counting unscanned work is the safe direction. The event carries
+  the same `bytes` (the
   submission's file sizes, not a scan metric) and action
   `blocked`, and both events carry the same `submissionId` — minted when
   the submission began, next to each event's own `eventId` — so
