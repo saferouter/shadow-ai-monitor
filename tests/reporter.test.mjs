@@ -1207,3 +1207,70 @@ test('a token rotation that happened while the worker was asleep clears an auth 
   const next = await r2.flush();
   assert.equal(next.paused, 'auth', 'it can actually retry now (and pauses again if still rejected)');
 });
+
+
+// 2026-12-21 recheck 2: redirecting portals / network failures pause, not drop.
+test('network and redirect failures pause with the queue kept instead of dead-lettering', async () => {
+  let calls = 0;
+  let mode = 'network';
+  const r = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    maxAttempts: 2,
+    baseDelayMs: 0,
+    persist: () => {},
+    fetchImpl: async () => {
+      calls += 1;
+      if (mode === 'ok') return ack(1);
+      if (mode === 'redirect') throw new TypeError('Failed to fetch: redirect blocked');
+      if (mode === '302') return { ok: false, status: 302 };
+      throw new TypeError('Failed to fetch');
+    },
+  });
+  await r.enqueue(event(1));
+  await r.flush();
+  const paused = await r.flush({ force: true });
+  assert.equal(paused.paused, 'network');
+  assert.match(paused.error, /unreachable or redirecting/);
+  assert.equal(r.size(), 1, 'the event is kept through the portal outage');
+  assert.equal(r.droppedTotal(), 0, 'nothing dead-lettered');
+  assert.equal(r.paused(), 'network');
+  assert.equal(calls, 2);
+
+  // A forced retry that keeps failing stays paused, not dropped.
+  const forced = await r.flush({ force: true });
+  assert.equal(forced.paused, 'network');
+  assert.equal(r.size(), 1);
+  assert.equal(r.droppedTotal(), 0);
+
+  mode = 'ok';
+  const recovered = await r.flush({ force: true });
+  assert.equal(recovered.sent, 1, 'recovery delivers the retained batch');
+  assert.equal(r.paused(), null);
+
+  // A 3xx response that fetch did not throw on is treated the same way.
+  let calls2 = 0;
+  const r2 = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    maxAttempts: 2,
+    baseDelayMs: 0,
+    persist: () => {},
+    fetchImpl: async () => { calls2 += 1; return { ok: false, status: 302 }; },
+  });
+  await r2.enqueue(event(2));
+  await r2.flush();
+  const second = await r2.flush({ force: true });
+  assert.equal(second.paused, 'network');
+  assert.equal(r2.size(), 1);
+  assert.equal(r2.droppedTotal(), 0);
+  assert.equal(calls2, 2);
+
+  // The network pause survives a reporter restart.
+  const saved = [];
+  const r3 = SR.createReporter({
+    endpoint: 'https://gov.example/events',
+    persist: (q, meta) => saved.push({ q, meta }),
+  });
+  r3.mergeStored({ eventQueue: [event(3)], reporterMeta: { paused: 'network', destination: 'https://gov.example/events', dropped: 0 } });
+  await r3.configure({ endpoint: 'https://gov.example/events', token: '' });
+  assert.equal(r3.paused(), 'network');
+});

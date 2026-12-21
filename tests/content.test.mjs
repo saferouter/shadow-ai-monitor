@@ -506,8 +506,8 @@ test('a shadow root attached after insertion and content added to it later are o
   };
   host.shadowRoot = root;
   page.elements.push(host);
-  const sweep = page.intervals.find((i) => i.ms === 2000);
-  assert.ok(sweep, 'the periodic shadow-root sweep is installed');
+  const sweep = page.intervals.find((i) => i.ms === 10000);
+  assert.ok(sweep, 'the throttled periodic shadow-root sweep is installed');
   sweep.fn();
   assert.ok(root.handlers.change && root.handlers.change.length === 1, 'late root change listener attached');
   assert.equal(page.observers.length, 2, 'the late root also gets a mutation observer');
@@ -532,6 +532,56 @@ test('a shadow root attached after insertion and content added to it later are o
   await settle();
   const ev = page.sent.find((e) => e.type === 'upload');
   assert.ok(ev, 'file selection in the nested late-attached shadow root is reported');
+});
+
+test('the shadow sweep drops disconnected roots and re-adopts them when reconnected', async () => {
+  const page = makePage(SR.defaultPolicy());
+  await settle();
+  const host = makeElement('div');
+  let queries = 0;
+  const root = {
+    children: [],
+    handlers: {},
+    addEventListener(type, fn) { (root.handlers[type] = root.handlers[type] || []).push(fn); },
+    querySelectorAll: () => { queries += 1; return []; },
+  };
+  host.shadowRoot = root;
+  page.elements.push(host);
+  const sweep = page.intervals.find((i) => i.ms === 10000);
+  sweep.fn();
+  assert.ok(root.handlers.change && root.handlers.change.length === 1, 'root hooked on first sweep');
+  const before = queries;
+  sweep.fn();
+  assert.ok(queries > before, 'a connected root is still swept');
+
+  // Host leaves the page: the next sweep prunes it and stops querying it.
+  host.isConnected = false;
+  const queriesBeforePrune = queries;
+  sweep.fn();
+  assert.equal(queries, queriesBeforePrune, 'a disconnected root is no longer swept');
+
+  // Host re-enters: the listener is still attached once, observer restored.
+  host.isConnected = true;
+  sweep.fn();
+  assert.ok(queries > queriesBeforePrune, 'the reconnected root is swept again');
+  assert.equal(root.handlers.change.length, 1, 'listener is not duplicated on re-adoption');
+});
+
+test('a startup stop is blocked but offers no false-positive contest link', async () => {
+  const policy = SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+    perClass: { mobile: 'block' },
+  });
+  const page = makePage(policy);
+  // Fire before either the cache read or the policy reply.
+  page.fire('paste', pasteEvent({ getData: () => 'reach me at 9876543210' }));
+  await settle();
+  const ev = page.sent.find((e) => e.type === 'paste');
+  assert.ok(ev);
+  assert.equal(ev.action, 'blocked', 'the startup stop is recorded as blocked');
+  const toast = page.created.filter((el) => el.textContent).at(-1);
+  assert.match(toast.textContent, /try again/i);
+  assert.ok(!page.created.some((el) => el.tagName === 'A'), 'no "report a false positive" link for a startup stop');
 });
 
 test('oversized pastes are bounded before scanning and encoding (P3-5)', async () => {

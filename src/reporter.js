@@ -110,7 +110,7 @@
     let configureTail = Promise.resolve();
     let headAttempts = 0; // consecutive failures of the current head batch
     let nextAttemptAt = 0; // epoch ms; flush defers until then
-    let paused = null; // 'auth' | 'config' while a 401/403/404 is unresolved
+    let paused = null; // 'auth' | 'config' | 'ack' | 'network' | 'quarantine'
     let dropped = 0; // events dead-lettered (never accepted, never resent)
     let droppedOverflow = 0; // events lost to the queue cap
     let rejected = 0; // events the collector refused per-event on a 200 (contract mismatch)
@@ -318,7 +318,7 @@
           // though the queue and endpoint agree again.
           paused = null;
         }
-        if (midLifeMoved && (paused === 'config' || paused === 'ack')) {
+        if (midLifeMoved && (paused === 'config' || paused === 'ack' || paused === 'network')) {
           // The endpoint itself changed, so a pause that judged the old
           // endpoint's response no longer applies.
           paused = null;
@@ -385,7 +385,7 @@
       if (meta) {
         if (Number.isFinite(meta.nextAttemptAt)) nextAttemptAt = meta.nextAttemptAt;
         if (Number.isFinite(meta.headAttempts)) headAttempts = Math.max(0, meta.headAttempts | 0);
-        if (meta.paused === 'auth' || meta.paused === 'config' || meta.paused === 'quarantine' || meta.paused === 'ack') {
+        if (meta.paused === 'auth' || meta.paused === 'config' || meta.paused === 'quarantine' || meta.paused === 'ack' || meta.paused === 'network') {
           paused = meta.paused;
         }
         if (typeof meta.tokenFingerprint === 'string' && meta.tokenFingerprint) {
@@ -455,6 +455,9 @@
       }
       if (paused === 'ack') {
         return 'reporting paused: the governance endpoint is not returning the collector JSON acknowledgement — check the endpoint configuration';
+      }
+      if (paused === 'network') {
+        return 'reporting paused: the governance endpoint is unreachable or redirecting (network or captive portal) — the queue is kept and retried hourly';
       }
       return paused === 'config'
         ? 'reporting paused: governance endpoint not found (404) — check the endpoint configuration'
@@ -604,6 +607,16 @@
         });
         if (!res.ok) {
           const status = res.status;
+          if (status >= 300 && status < 400) {
+            // Redirects/captive portals are not delivery; keep the queue and
+            // pause after the retry budget instead of dead-lettering events.
+            return await retryOrDrop(
+              batch,
+              `governance endpoint ${status}: redirect not followed`,
+              retryAfterMs(res),
+              { pauseAtLimit: true, pause: 'network' }
+            );
+          }
           if (PAUSE_STATUS.has(status)) {
             // The collector judged the configuration, not the events: the
             // queue is kept and reporting pauses. The hourly schedule
@@ -729,7 +742,16 @@
           persistError: saved.error,
         };
       } catch (e) {
-        return await retryOrDrop(batch, String((e && e.message) || e));
+        // Network failures, redirects rejected by fetch (redirect: 'error'),
+        // DNS/TLS/captive-portal interception and timeouts are not bad
+        // events: retry with backoff and, at the budget, pause with the
+        // queue intact rather than dropping compliance telemetry.
+        return await retryOrDrop(
+          batch,
+          String((e && e.message) || e),
+          0,
+          { pauseAtLimit: true, pause: 'network' }
+        );
       } finally {
         inFlight = false;
         inFlightBatch = null;

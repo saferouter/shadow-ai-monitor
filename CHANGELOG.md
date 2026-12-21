@@ -15,7 +15,8 @@ the reference collector (renamed `saferouter/shadow-ai-collector`).
   (`accepted`, `duplicates`, `invalid`, `storageFailed`, `errors`); redirects
   are rejected and HTML/empty/captive-portal 200s hold the batch and back off.
   After the retry budget a non-acknowledging endpoint pauses reporting (`ack`)
-  and keeps the queue instead of dead-lettering events during an outage.
+  and keeps the queue instead of dead-lettering events during an outage;
+  network failures and redirects pause (`network`) the same way.
   `storageFailed` holds the batch for retry; `invalid` is a counted partial
   rejection. Collector `spec/` (README, OpenAPI, conformance suite) updated
   and pinned in CI alongside the E2E checkout.
@@ -63,6 +64,15 @@ the reference collector (renamed `saferouter/shadow-ai-collector`).
   was asleep clears the persisted auth pause via a stored token
   fingerprint; the reporter now actually enforces the JSON `content-type`
   acknowledgement.
+- **Recheck follow-up (2026-12-21):** network failures and redirects (captive
+  portals/SSO interceptions) retry and then pause with the queue kept instead
+  of being dead-lettered; PDFs are scanned in both joined and
+  column-separated variants with the higher per-class count kept, so table
+  columns neither hide a PAN/email nor split piecewise-positioned glyphs;
+  the shadow-root sweep is throttled to idle 10-second passes and prunes
+  disconnected roots; startup stops no longer offer the false-positive
+  contest link (distinguishing them by reason needs a collector schema
+  field).
 
 ## 0.6.0 — 2026-12-20
 

@@ -164,7 +164,7 @@
       toastBox.replaceChildren(msg);
       toastBox.style.borderColor = kind === 'block' ? '#ef4444' : '#f59e0b';
       toastBox.style.display = 'block';
-      if (ctx && ctx.eventId && SR.isGoverned(policy)) {
+      if (ctx && ctx.eventId && ctx.contestable !== false && SR.isGoverned(policy)) {
         // The escape hatch only exists when a governance stream is listening
         // to receive the contest — in local-only mode nothing would be sent —
         // AND when the flagged event actually reported: the collector
@@ -312,6 +312,7 @@
         classes: counts,
         bytes,
         eventId: event && event.eventId,
+        contestable: false,
       });
     } else if (action !== 'allow' && action !== 'audit') {
       toast(messageFor(action, total, names), action, {
@@ -398,6 +399,7 @@
           classes: classes || {},
           bytes,
           eventId: event && event.eventId,
+          contestable: !forcedBlock,
         });
       }
       return event;
@@ -495,8 +497,14 @@
   // the document (change is not composed). Discover shadow hosts as they
   // appear (open or closed via chrome.dom, where available), observe each
   // root for content added later, and listen on each root directly (P2-9).
-  const shadowHooked = new WeakSet();
-  const shadowRoots = [];
+  // Three sets: the change listener is attached once per root; the root
+  // mutation observer is attached and can be disconnected/re-attached when a
+  // host leaves and re-enters the page; active roots are the sweep scopes.
+  const shadowListened = new WeakSet();
+  const shadowObserved = new WeakSet();
+  const shadowTracked = new WeakSet();
+  const shadowObservers = new WeakMap();
+  const shadowRoots = []; // active entries: { root, host }
 
   function shadowRootOf(el) {
     let root = null;
@@ -517,20 +525,34 @@
     }
   }
 
-  function hookShadowRoot(root) {
-    if (!root || shadowHooked.has(root)) return;
-    shadowHooked.add(root);
-    shadowRoots.push(root);
-    try { root.addEventListener('change', onFileInputChange, true); } catch (e) { /* ignore */ }
-    try {
-      if (typeof MutationObserver === 'function') {
-        const observer = new MutationObserver(handleMutations);
-        observer.observe(root, { childList: true, subtree: true });
-      }
-    } catch (e) { /* observer unavailable */ }
-    try {
-      for (const child of Array.from(root.children || [])) inspectNode(child);
-    } catch (e) { /* ignore */ }
+  function hookShadowRoot(root, host) {
+    if (!root) return;
+    let inspectChildren = false;
+    if (!shadowListened.has(root)) {
+      shadowListened.add(root);
+      inspectChildren = true;
+      try { root.addEventListener('change', onFileInputChange, true); } catch (e) { /* ignore */ }
+    }
+    if (!shadowObserved.has(root)) {
+      shadowObserved.add(root);
+      inspectChildren = true;
+      try {
+        if (typeof MutationObserver === 'function') {
+          const observer = new MutationObserver(handleMutations);
+          observer.observe(root, { childList: true, subtree: true });
+          shadowObservers.set(root, observer);
+        }
+      } catch (e) { /* observer unavailable */ }
+    }
+    if (!shadowTracked.has(root)) {
+      shadowTracked.add(root);
+      shadowRoots.push({ root, host: host || null });
+    }
+    if (inspectChildren) {
+      try {
+        for (const child of Array.from(root.children || [])) inspectNode(child);
+      } catch (e) { /* ignore */ }
+    }
   }
 
   function inspectNode(node) {
@@ -539,33 +561,65 @@
     while (stack.length) {
       const el = stack.pop();
       const root = shadowRootOf(el);
-      if (root) hookShadowRoot(root);
+      if (root) hookShadowRoot(root, el);
       try {
         for (const child of Array.from(el.children || [])) stack.push(child);
       } catch (e) { /* ignore */ }
     }
   }
 
+  // Drop roots whose host left the page so long-lived tabs do not retain
+  // removed components (and keep sweeping their scopes). The listener stays
+  // attached in case the host is re-attached; the observer is re-created on
+  // the next sweep then.
+  function pruneShadowRoots() {
+    for (let i = shadowRoots.length - 1; i >= 0; i--) {
+      const entry = shadowRoots[i];
+      if (!entry.host || entry.host.isConnected === false) {
+        shadowRoots.splice(i, 1);
+        shadowTracked.delete(entry.root);
+        const observer = shadowObservers.get(entry.root);
+        if (observer && typeof observer.disconnect === 'function') {
+          try { observer.disconnect(); } catch (e) { /* ignore */ }
+        }
+        shadowObservers.delete(entry.root);
+        shadowObserved.delete(entry.root);
+      }
+    }
+  }
+
   // A shadow root attached to an element AFTER that element was inserted
   // produces no mutation record on the document, so MutationObserver alone
-  // misses it. Periodically re-check element hosts (in the document and
-  // inside roots already hooked) to discover late-attached roots. Inputs
+  // misses it. Re-check element hosts (in the document and inside roots
+  // already hooked) less often and during idle time when available. Inputs
   // never attached to the document cannot be discovered by any content
   // script and remain a documented limit.
+  const SHADOW_SWEEP_MS = 10000;
   function sweepShadowRoots() {
     try {
+      pruneShadowRoots();
       const scopes = [document];
-      for (const root of shadowRoots) scopes.push(root);
+      for (const entry of shadowRoots) scopes.push(entry.root);
       for (const scope of scopes) {
         if (!scope || typeof scope.querySelectorAll !== 'function') continue;
         let els;
         try { els = Array.from(scope.querySelectorAll('*')); } catch (e) { continue; }
         for (const el of els) {
           const root = shadowRootOf(el);
-          if (root && !shadowHooked.has(root)) hookShadowRoot(root);
+          if (root) hookShadowRoot(root, el);
         }
       }
     } catch (e) { /* never break the page */ }
+  }
+
+  function sweepShadowRootsIdle() {
+    if (typeof requestIdleCallback === 'function') {
+      try {
+        requestIdleCallback(() => sweepShadowRoots(), { timeout: 2000 });
+        return;
+      } catch (e) { /* fall through to a direct sweep */ }
+    }
+    sweepShadowRoots();
   }
 
   window.addEventListener('paste', onPaste, true);
@@ -583,5 +637,5 @@
   hydratePolicy();
   refreshPolicy();
   setInterval(refreshPolicy, 5 * 60 * 1000);
-  setInterval(sweepShadowRoots, 2000);
+  setInterval(sweepShadowRootsIdle, SHADOW_SWEEP_MS);
 })();

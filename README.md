@@ -142,7 +142,8 @@ acknowledgement** (`200`, `content-type: application/json`, an object with
 `accepted` and the ack fields) works: a collector, an internal API, a SIEM
 ingest that speaks the acknowledgement. A plain webhook returning an
 arbitrary `200` (or redirecting to an SSO/captive-portal page) is not a valid
-governed collector — the batch is held and retried. There is no SafeRouter
+governed collector — the batch is held and retried, and paused with the queue
+kept rather than dropped if the endpoint keeps failing. There is no SafeRouter
 dependency in this repo.
 
 ## Layout

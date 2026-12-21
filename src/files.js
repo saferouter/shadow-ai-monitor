@@ -142,14 +142,19 @@
   // content-stream text operators. Not a full PDF parser — enough to find
   // identifiers in text-based PDFs. Adjacent show operators on one line are
   // concatenated directly (kerned text split across TJ/Tj chunks must not
-  // gain spaces); a text-positioning operator ends the line with an
-  // uncrossable sentinel. Extraction that produced only opaque glyph bytes
-  // is rejected as no text, so the scan is reported unscanned rather than
-  // claiming coverage (P2-10).
+  // gain spaces), while pieces positioned separately on the same baseline
+  // are also collected with a separator between them: table columns must not
+  // glue a PAN to a city, and piecewise glyph positioning must not split an
+  // identifier. Both variants are scanned and the higher per-class count is
+  // taken. A text-positioning operator ends the line with an uncrossable
+  // sentinel. Extraction that produced only opaque glyph bytes is rejected
+  // as no text, so the scan is reported unscanned rather than claiming
+  // coverage (P2-10).
   async function pdfText(buffer, caps) {
     const bytes = new Uint8Array(buffer);
     const raw = latin1(bytes);
-    const units = [];
+    const joinedUnits = [];
+    const separatedUnits = [];
     let total = 0;
     const streamRe = /stream\r?\n/g;
     let m;
@@ -175,10 +180,14 @@
       }
       if (!content) continue;
       total += content.length;
-      const lines = pdfContentLines(content);
-      for (const line of lines) if (line.trim()) units.push(line);
+      const { joined, separated } = pdfContentLines(content);
+      for (const line of joined) if (line.trim()) joinedUnits.push(line);
+      for (const line of separated) if (line.trim()) separatedUnits.push(line);
     }
-    return cleanPdfUnits(units);
+    return {
+      joined: cleanPdfUnits(joinedUnits),
+      separated: cleanPdfUnits(separatedUnits),
+    };
   }
 
   // Parse the subset of content-stream syntax needed to follow text-showing
@@ -257,12 +266,31 @@
       }
     }
 
-    const lines = [];
-    let current = '';
+    const joinedLines = [];
+    const separatedLines = [];
+    let joined = '';
+    let separated = '';
     let pending = null;
     const nums = [];
     let lastTmY = null;
-    const flushLine = () => { if (current) { lines.push(current); current = ''; } };
+    const flushLine = () => {
+      if (joined) joinedLines.push(joined);
+      if (separated) separatedLines.push(separated);
+      joined = '';
+      separated = '';
+    };
+    const appendText = () => {
+      if (pending === null) return;
+      joined += pending;
+      separated += pending;
+    };
+    // Between separately positioned pieces on the same baseline the
+    // separated variant gets a space so columns do not fuse; the joined
+    // variant stays glued so glyph-by-glyph positioning still matches.
+    const markBoundary = () => {
+      if (!separated || /\s$/.test(separated)) return;
+      separated += ' ';
+    };
     for (const tok of tokens) {
       if (tok.type === 'string') { pending = tok.value; continue; }
       if (tok.type === 'array') { pending = tok.strings.join(''); continue; }
@@ -270,24 +298,25 @@
       if (tok.type === 'other') continue;
       const op = tok.value;
       if (op === 'Tj' || op === 'TJ') {
-        if (pending !== null) current += pending;
+        appendText();
       } else if (op === "'" || op === '"') {
         // Move to the next line, then show the string.
         flushLine();
         lastTmY = null;
-        if (pending !== null) current += pending;
+        appendText();
       } else if (op === 'Td' || op === 'TD') {
         // Vertical movement starts a new line; horizontal movement on the
-        // same baseline is how many generators position each word or glyph
-        // separately, so it continues the current line.
+        // same baseline positions a new piece, which both variants record.
         const ty = nums.length >= 2 ? nums[nums.length - 1] : 0;
         if (ty !== 0) { flushLine(); lastTmY = null; }
+        else markBoundary();
       } else if (op === 'Tm') {
         // The last operand is the text-matrix y position: same y means the
         // same baseline (piecewise positioning), a new y means a new line.
         const y = nums.length >= 6 ? nums[nums.length - 1] : null;
         if (y !== null) {
           if (lastTmY === null || Math.abs(y - lastTmY) > 0.5) flushLine();
+          else markBoundary();
           lastTmY = y;
         } else {
           flushLine();
@@ -301,7 +330,7 @@
       pending = null;
     }
     flushLine();
-    return lines;
+    return { joined: joinedLines, separated: separatedLines };
   }
 
   function readPdfLiteralString(s, start) {
@@ -647,6 +676,35 @@
     return { text: units.join('\u0000'), skipped };
   }
 
+  // Scan both PDF variants (joined and column-separated) and take the higher
+  // count for each class, so neither piecewise glyph positioning nor separate
+  // table columns hide an identifier. Strong counts follow the chosen variant.
+  function mergeCounts(a, b) {
+    const counts = {};
+    const strongCounts = {};
+    const classes = new Set([
+      ...Object.keys((a && a.counts) || {}),
+      ...Object.keys((b && b.counts) || {}),
+    ]);
+    for (const cls of classes) {
+      const ac = Number((a && a.counts && a.counts[cls]) || 0);
+      const bc = Number((b && b.counts && b.counts[cls]) || 0);
+      const as = Number((a && a.strongCounts && a.strongCounts[cls]) || 0);
+      const bs = Number((b && b.strongCounts && b.strongCounts[cls]) || 0);
+      const chooseB = bc > ac || (bc === ac && bs > as);
+      const count = chooseB ? bc : ac;
+      if (count <= 0) continue;
+      counts[cls] = count;
+      const strong = chooseB ? bs : as;
+      if (strong > 0) strongCounts[cls] = Math.min(strong, count);
+    }
+    let total = 0;
+    let strongTotal = 0;
+    for (const k of Object.keys(counts)) total += counts[k];
+    for (const k of Object.keys(strongCounts)) strongTotal += strongCounts[k];
+    return { counts, total, strongCounts, strongTotal };
+  }
+
   async function scanOne(file, limitBytes) {
     const kind = kindOf(file);
     const result = { kind, charged: 0, scannedBytes: 0, unscanned: false, counts: {}, total: 0, strongCounts: {}, strongTotal: 0, skipped: {} };
@@ -658,8 +716,8 @@
         // text: reloading/decompressing an eligible file is real work (P1-10).
         result.charged = file.size;
         const buffer = await file.arrayBuffer();
-        const text = await pdfText(buffer, { stream: 8 * 1024 * 1024, total: 16 * 1024 * 1024 });
-        if (!text) {
+        const extracted = await pdfText(buffer, { stream: 8 * 1024 * 1024, total: 16 * 1024 * 1024 });
+        if (!extracted.joined && !extracted.separated) {
           // Image-only, scanned or encrypted PDF: no text was extracted, so
           // nothing was scanned — claiming the file's bytes here would
           // overstate coverage on the dashboard.
@@ -667,7 +725,13 @@
           return result;
         }
         result.scannedBytes = file.size;
-        const found = SR.countMatches(text);
+        const joinedFound = extracted.joined ? SR.countMatches(extracted.joined) : null;
+        const separatedFound = extracted.separated && extracted.separated !== extracted.joined
+          ? SR.countMatches(extracted.separated)
+          : null;
+        const found = joinedFound && separatedFound
+          ? mergeCounts(joinedFound, separatedFound)
+          : (joinedFound || separatedFound || { counts: {}, total: 0, strongCounts: {}, strongTotal: 0 });
         result.counts = found.counts;
         result.total = found.total;
         result.strongCounts = found.strongCounts;

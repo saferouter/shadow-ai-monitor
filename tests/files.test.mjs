@@ -366,6 +366,25 @@ test('PDF: text positioned piece by piece on one baseline is joined', async () =
   assert.equal(lineScan.classes.pan, undefined, 'lines are still separated');
 });
 
+test('PDF: separately positioned table columns are also scanned separated, recovering matches', async () => {
+  // A PAN in one column and a city in the next are on the same baseline;
+  // gluing them produces ABCDE1234FMumbai, which no longer matches. The
+  // separated variant recovers the PAN (and the count is not doubled).
+  const cols = Buffer.from('BT 72 720 Td (PAN ABCDE1234F) Tj 180 0 Td (Mumbai) Tj ET');
+  const pan = await SR.scanFiles([pdf(cols)]);
+  assert.equal(pan.classes.pan, 1, 'the column boundary does not hide the PAN');
+  assert.equal(pan.total, 1, 'joined and separated matches are merged per class, not summed');
+
+  const mail = Buffer.from('BT 1 0 0 1 72 720 Tm (mail x@y.com) Tj 1 0 0 1 200 720 Tm (Pune) Tj ET');
+  const mailScan = await SR.scanFiles([pdf(mail)]);
+  assert.equal(mailScan.classes.email, 1, 'an email followed by another column still matches');
+
+  // Piecewise glyph positioning is still recovered by the joined variant.
+  const glyphs = Buffer.from('BT 72 720 Td (ABC) Tj 10 0 Td (DE1234) Tj 10 0 Td (F) Tj ET');
+  const glyphScan = await SR.scanFiles([pdf(glyphs)]);
+  assert.equal(glyphScan.classes.pan, 1, 'glyph-by-glyph positioning still matches via the joined text');
+});
+
 test('PDF: opaque glyph-ID extraction is reported unscanned, not covered (P2-10)', async () => {
   // Glyph IDs with no usable text mapping: control bytes, not human text.
   const glyphs = Buffer.from('BT <00010002000300040005000600070008> Tj ET');

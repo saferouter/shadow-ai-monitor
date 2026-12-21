@@ -18,7 +18,7 @@ input hooks), and a one-shot visit report. Only browser-trusted events
 | Paste: file(s) (screenshot, PDF copied from the desktop) | yes (as `upload`) | **upload-wide block** (site/`uploadAction` decision) — synchronous, before content is known; the scan only enriches the report afterward | a clipboard can carry text alongside the file: both are reported as separate events |
 | Drag-and-drop: file(s) | yes (as `drop`) | **upload-wide block** (site/`uploadAction` decision) — a drop cannot be withdrawn once handled; scan only enriches the report | only browser-trusted drops are inspected |
 | Drag-and-drop: text | yes (as `drop`) | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | a file drag exposes its local path as text/plain — deliberately not scanned (a filename is not submitted text) |
-| File picker (`<input type="file">`) | yes (as `upload`) | upload-wide **stop** when the decision is block; the per-class scan can further escalate and clears the input, **best-effort** — sites that upload the moment a file is selected run their own handler first | inputs in shadow DOM (open or closed, via `chrome.dom.openOrClosedShadowRoot`) are hooked best-effort, including late-attached roots and content added later; the input is cleared after the scan, which stops submit-time upload flows |
+| File picker (`<input type="file">`) | yes (as `upload`) | upload-wide **stop** when the decision is block; the per-class scan can further escalate and clears the input, **best-effort** — sites that upload the moment a file is selected run their own handler first | inputs in shadow DOM (open or closed, via `chrome.dom.openOrClosedShadowRoot`) are hooked best-effort, including late-attached roots and content added later (throttled idle sweep drops disconnected roots); the input is cleared after the scan, which stops submit-time upload flows |
 | Page visit | yes (once per load, when policy enables) | none — audit only | carries no identifier counts by contract |
 
 ## Per-application coverage
@@ -80,7 +80,7 @@ app actually has maps onto the paths above.
   A site that calls `showOpenFilePicker()` or uploads a file it built
   in script without an `<input type="file">`, drop or paste event is
   not intercepted. Shadow-DOM inputs are hooked best-effort via
-  `MutationObserver`, a periodic sweep for late-attached roots and
+  `MutationObserver`, a throttled idle sweep for late-attached roots and
   `chrome.dom.openOrClosedShadowRoot` (closed roots where that API is
   unavailable, and inputs never attached to the page, are missed).
 - **PDF scanning is best-effort text extraction.** FlateDecode
