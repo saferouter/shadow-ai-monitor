@@ -65,7 +65,9 @@ Apache-2.0.
   local-only mode, where
   `allow` and `audit` degrade to `warn`. A governed collector must return the
   v1 JSON acknowledgement; a plain `200` with an HTML/empty body is held and
-  retried, not treated as delivery.
+  retried, not treated as delivery. A daily liveness ping rides the same
+  envelope as an optional field on a zero-event batch, so a collector that
+  does not know it sees a normal no-op.
 - **Ignores synthetic events**: only browser-trusted paste, drop and
   file-input events are inspected; page scripts dispatching synthetic events
   cannot inject telemetry or trigger blocks (see "What it does not do").

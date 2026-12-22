@@ -76,8 +76,8 @@
       // Quarantined events were queued for a previous reporting destination
       // and are held — never sent — until a person discards them here.
       chrome.storage.local.get(
-        ['eventQueue', 'reporterHealth', 'eventQueue:quarantined', 'quarantineStats', 'deliveryMode'],
-        ({ eventQueue, reporterHealth, 'eventQueue:quarantined': quarantine, quarantineStats, deliveryMode }) => {
+        ['eventQueue', 'reporterHealth', 'eventQueue:quarantined', 'quarantineStats', 'deliveryMode', 'heartbeatHealth'],
+        ({ eventQueue, reporterHealth, 'eventQueue:quarantined': quarantine, quarantineStats, deliveryMode, heartbeatHealth }) => {
           const depth = (eventQueue || []).length;
           if (governed) {
             $('queue').textContent = depth
@@ -150,7 +150,31 @@
             $('accessRow').style.display = 'none';
           }
 
-          const flush = $('flush');
+          // Daily liveness ping: a failed one means the collector (or the
+      // network) is not hearing from this profile even when nothing is
+      // being pasted. Shown only in governed mode.
+      const heartbeatRow = $('heartbeatRow');
+      if (governed) {
+        heartbeatRow.style.display = 'flex';
+        const el = $('heartbeat');
+        if (!heartbeatHealth) {
+          el.textContent = 'not yet';
+          el.className = '';
+          el.title = 'The first liveness ping runs shortly after installation, then daily.';
+        } else if (heartbeatHealth.ok) {
+          el.textContent = `ok · ${new Date(heartbeatHealth.at).toLocaleTimeString()}`;
+          el.className = 'ok';
+          el.title = 'The collector answered the last liveness ping.';
+        } else {
+          el.textContent = 'failed';
+          el.className = 'bad';
+          el.title = heartbeatHealth.error || 'The last liveness ping got no usable answer.';
+        }
+      } else {
+        heartbeatRow.style.display = 'none';
+      }
+
+      const flush = $('flush');
           if (reporterHealth && reporterHealth.lastFlushAt) {
             const when = new Date(reporterHealth.lastFlushAt);
             const paused = reporterHealth.paused;

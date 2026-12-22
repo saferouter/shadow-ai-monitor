@@ -135,6 +135,13 @@ the two other OSS projects solving the same problem:
 - **Daily update check.** A `sam-update-check` alarm calls
   `chrome.runtime.requestUpdateCheck()` so a running browser picks up a
   self-hosted release within a day instead of waiting for a restart.
+- **Daily liveness heartbeat.** Once a day, and only when no event batch was
+  delivered in the last 25 hours, the agent posts a zero-event batch with an
+  optional `heartbeat` envelope field (device id, agent version, timestamp).
+  It is not an event: every v1 collector already accepts an empty batch as a
+  no-op and ignores unknown envelope fields, so it works against any backend;
+  one that knows the field records last-seen even when nothing is pasted. The
+  popup shows the last ping's outcome.
 - **Deployment guide completed** with packing a self-hosted build (pinned
   key, stable id), hosting `updates.xml`, the `override_update_url` policy
   gotcha, rollback, end-to-end verification and browser support.

@@ -20,6 +20,15 @@ const POLICY_ALARM = 'sam-policy';
 // daily nudge makes a running browser ask for the new version instead of
 // waiting for a restart (docs/DEPLOYMENT.md §7).
 const UPDATE_ALARM = 'sam-update-check';
+// A daily liveness ping, not an event: an empty batch with an optional
+// `heartbeat` envelope field. Every v1 collector already accepts an empty
+// events array as a no-op and ignores unknown envelope fields, so a backend
+// that does not know the field stores nothing and still acknowledges.
+const HEARTBEAT_ALARM = 'sam-heartbeat';
+const HEARTBEAT_TIMEOUT_MS = 15000;
+// An event batch delivered within this window already proved liveness (and
+// refreshed the collector's last-seen); the ping is then skipped.
+const HEARTBEAT_SKIP_AFTER_MS = 25 * 60 * 60 * 1000;
 // Events stranded by a reporting-destination change. They belong to the
 // previous organization's collector and are never sent anywhere until a
 // person explicitly discards them (see the popup).
@@ -181,28 +190,37 @@ function ensureEnrollment() {
   return enrollmentAttempt;
 }
 
-async function enrollDevice({ url, fingerprint, destination }) {
-  const token = policy.governance.enrollmentToken;
-  await recordEnrollment({ state: 'pending', error: '', fingerprint, destination });
+// fetch() bounded by a timeout: the rejection names the limit, and the
+// request is aborted when the runtime supports it.
+async function fetchBounded(url, init, ms) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   let timer;
   try {
     const timeout = new Promise((resolve, reject) => {
       timer = setTimeout(() => {
         if (controller) controller.abort();
-        reject(new Error(`enrollment timed out after ${ENROLL_TIMEOUT_MS}ms`));
-      }, ENROLL_TIMEOUT_MS);
+        reject(new Error(`request timed out after ${ms}ms`));
+      }, ms);
     });
-    const res = await Promise.race([
-      fetch(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-        body: JSON.stringify({ schemaVersion: 1, platform: 'browser', deviceId, agentVersion: SR.VERSION }),
-        redirect: 'error',
-        signal: controller ? controller.signal : undefined,
-      }),
+    return await Promise.race([
+      fetch(url, Object.assign({}, init, controller ? { signal: controller.signal } : {})),
       timeout,
     ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function enrollDevice({ url, fingerprint, destination }) {
+  const token = policy.governance.enrollmentToken;
+  await recordEnrollment({ state: 'pending', error: '', fingerprint, destination });
+  try {
+    const res = await fetchBounded(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ schemaVersion: 1, platform: 'browser', deviceId, agentVersion: SR.VERSION }),
+      redirect: 'error',
+    }, ENROLL_TIMEOUT_MS);
     if (!res.ok) {
       // 401/403 is the device (or token) being refused: retrying the same
       // token would defeat revocation. 404/400 judge the configuration.
@@ -234,8 +252,6 @@ async function enrollDevice({ url, fingerprint, destination }) {
     await rebuild();
   } catch (e) {
     await recordEnrollment({ state: 'failed', error: String((e && e.message) || e), fingerprint, destination });
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -249,6 +265,58 @@ async function pruneEnrollment() {
   }
   if (enrollmentHealth.destination && enrollmentHealth.destination !== destination) {
     await recordEnrollment({ state: 'none', error: '', fingerprint: '', destination: '' });
+  }
+}
+
+// --- heartbeat ------------------------------------------------------------
+// A liveness ping, not an event: a zero-event batch carrying an optional
+// `heartbeat` envelope field. Every v1 collector already treats an empty
+// events array as a valid no-op and drops unknown envelope fields, so a
+// backend that has never heard of the field stores nothing and answers the
+// normal acknowledgement. Nothing here can be rejected, and no content is
+// involved: device id, agent version, timestamp.
+
+async function recordHeartbeat(result) {
+  try {
+    await chrome.storage.local.set({
+      heartbeatHealth: Object.assign({ at: new Date().toISOString() }, result),
+    });
+  } catch (e) { /* diagnostics are best-effort */ }
+}
+
+async function sendHeartbeat() {
+  if (!policy.governance.endpoint) return; // local-only: nothing to ping
+  if (enrollmentHolds(policy)) return; // no credential yet: the ping would be unauthenticated
+  if (reporter.paused() === 'quarantine') return; // events belong to another destination right now
+  // A recently delivered event batch already proved liveness (and refreshed
+  // the collector's last-seen); do not stack an empty POST on top of it.
+  try {
+    const { reporterHealth } = await chrome.storage.local.get('reporterHealth');
+    if (reporterHealth && reporterHealth.lastFlushOk && reporterHealth.lastFlushAt &&
+        Date.now() - Date.parse(reporterHealth.lastFlushAt) < HEARTBEAT_SKIP_AFTER_MS) {
+      return;
+    }
+  } catch (e) { /* send it: a redundant ping is cheaper than none */ }
+  const token = credentialFor(policy) || policy.governance.token;
+  try {
+    const res = await fetchBounded(policy.governance.endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      headers: Object.assign(
+        { 'content-type': 'application/json' },
+        token ? { authorization: `Bearer ${token}` } : {}
+      ),
+      body: JSON.stringify({
+        schemaVersion: 1,
+        events: [],
+        heartbeat: { deviceId, agentVersion: SR.VERSION, ts: new Date().toISOString() },
+      }),
+    }, HEARTBEAT_TIMEOUT_MS);
+    await recordHeartbeat(res.ok
+      ? { ok: true, status: res.status }
+      : { ok: false, status: res.status, error: `endpoint answered ${res.status}` });
+  } catch (e) {
+    await recordHeartbeat({ ok: false, error: String((e && e.message) || e) });
   }
 }
 
@@ -293,6 +361,9 @@ async function ensureAlarms() {
     }
     if (!(await chrome.alarms.get(UPDATE_ALARM))) {
       await chrome.alarms.create(UPDATE_ALARM, { periodInMinutes: 24 * 60, delayInMinutes: 60 });
+    }
+    if (!(await chrome.alarms.get(HEARTBEAT_ALARM))) {
+      await chrome.alarms.create(HEARTBEAT_ALARM, { periodInMinutes: 24 * 60, delayInMinutes: 5 });
     }
   } catch (e) { /* alarms are best-effort */ }
 }
@@ -775,6 +846,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
       }
     } catch (e) { /* update checks are best-effort */ }
   }
+  if (alarm.name === HEARTBEAT_ALARM) await sendHeartbeat();
   if (alarm.name === OCR_IDLE_ALARM) {
     // A job running right now disarmed this alarm (or tried to); if the
     // clear failed, the document outliving its idle timer for ten more

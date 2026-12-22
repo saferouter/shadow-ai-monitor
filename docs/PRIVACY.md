@@ -31,8 +31,12 @@ That is all. Uninstalling the extension removes it.
 Only if a governance endpoint is configured (by you or your organisation):
 metadata events containing the site, app name, submission type, action taken,
 per-class identifier **counts**, byte size, device id, agent version and
-timestamp. No prompt, file or matched text, and no browsing history (visit
-reporting is off by default).
+timestamp. At most once a day, when no event batch was delivered in the
+previous day, the agent also sends a liveness ping: an empty batch carrying
+only the device id, agent version and timestamp. It contains no counts and no
+content, and a collector that does not understand it ignores it. No prompt,
+file or matched text, and no browsing history (visit reporting is off by
+default).
 
 If no endpoint is configured, nothing leaves the device.
 

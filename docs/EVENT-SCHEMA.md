@@ -43,6 +43,28 @@ text, and a change adding one would be rejected.
 | `deviceId` | Random id generated once per browser profile. |
 | `subject` | Only when an administrator set an identity via managed policy or the remote document: `{ "user": "...", "email": "..." }`, truncated to 200/254 characters. Absent otherwise — a local override can never set it, and local-only mode never carries an identity. |
 
+## Heartbeat (optional envelope field)
+
+An agent that is alive but has nothing to report sends a zero-event batch
+once a day:
+
+```json
+{ "schemaVersion": 1, "events": [],
+  "heartbeat": { "deviceId": "3f0c…", "agentVersion": "0.6.1", "ts": "2026-12-22T09:00:00Z" } }
+```
+
+It is not an event. It never appears in `events`, carries no identifier
+counts, and is never stored as one. A collector that knows the field records
+liveness (device id, version, time); one that does not ignores the unknown
+field and answers the normal acknowledgement for an empty batch, which the
+v1 contract already defines as a valid no-op. That is the compatibility
+rule: a heartbeat must never be a new event type, a required field, or
+something a collector can reject.
+
+The agent skips the ping when an event batch was delivered in the last day
+(that already proved liveness), sends nothing in local-only mode, and holds
+it while waiting for an enrollment credential.
+
 ## Per-type semantics
 
 The envelope is one shape for five event kinds; what each kind means is

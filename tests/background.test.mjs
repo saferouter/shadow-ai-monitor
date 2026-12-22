@@ -210,6 +210,7 @@ test('alarms are not reset on a plain cold wake', async () => {
       'sam-flush': { name: 'sam-flush', periodInMinutes: 1 },
       'sam-policy': { name: 'sam-policy', periodInMinutes: 15 },
       'sam-update-check': { name: 'sam-update-check', periodInMinutes: 24 * 60 },
+      'sam-heartbeat': { name: 'sam-heartbeat', periodInMinutes: 24 * 60 },
     },
   });
   await w.settle();
@@ -221,7 +222,7 @@ test('missing alarms are created; a changed period is updated', async () => {
   await fresh.settle();
   assert.deepEqual(
     fresh.state.createdAlarms.map((a) => a.name).sort(),
-    ['sam-flush', 'sam-policy', 'sam-update-check'],
+    ['sam-flush', 'sam-heartbeat', 'sam-policy', 'sam-update-check'],
     'all alarms created once'
   );
 
@@ -231,6 +232,7 @@ test('missing alarms are created; a changed period is updated', async () => {
       'sam-flush': { name: 'sam-flush', periodInMinutes: 1 },
       'sam-policy': { name: 'sam-policy', periodInMinutes: 5 },
       'sam-update-check': { name: 'sam-update-check', periodInMinutes: 24 * 60 },
+      'sam-heartbeat': { name: 'sam-heartbeat', periodInMinutes: 24 * 60 },
     },
   });
   await stale.settle();
@@ -963,4 +965,85 @@ test('a shared token keeps events flowing while enrollment is failing', async ()
   assert.equal(posts.length, 1);
   assert.equal(posts[0].opts.headers.authorization, 'Bearer shared-1', 'migration keeps the shared token working');
   assert.equal(w.state.local.eventQueue.length, 0);
+});
+
+// --- heartbeat ------------------------------------------------------------
+
+test('the heartbeat alarm sends a zero-event batch with liveness metadata only', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events', token: 'shared-1' } },
+    fetch: async () => ({ ok: true, status: 200, headers: jsonHeaders, json: async () => ack }),
+  });
+  await w.settle();
+  await w.listeners.alarm[0]({ name: 'sam-heartbeat' });
+  await w.settle();
+
+  const posts = w.state.fetches.filter((f) => f.url === 'https://gov.example/events');
+  assert.equal(posts.length, 1, 'one ping');
+  const body = JSON.parse(posts[0].opts.body);
+  assert.deepEqual(body.events, [], 'no events ride a heartbeat');
+  assert.equal(body.heartbeat.deviceId, w.state.local.deviceId);
+  assert.equal(body.heartbeat.agentVersion, w.SR.VERSION);
+  assert.ok(body.heartbeat.ts, 'timestamped');
+  assert.equal(posts[0].opts.headers.authorization, 'Bearer shared-1');
+  assert.equal(w.state.local.heartbeatHealth.ok, true);
+  assert.equal((w.state.local.eventQueue || []).length, 0, 'nothing enters the event queue');
+});
+
+test('the heartbeat is skipped in local-only mode and while enrollment holds the queue', async () => {
+  const local = makeWorker({});
+  await local.settle();
+  await local.listeners.alarm[0]({ name: 'sam-heartbeat' });
+  await local.settle();
+  assert.equal(local.state.fetches.length, 0, 'no endpoint, no ping');
+
+  const held = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events', enrollmentToken: 'enroll-1' } },
+    fetch: async (url) => (url.endsWith('/enroll') ? { ok: false, status: 500 } : { ok: true, status: 200 }),
+  });
+  await held.settle();
+  await held.settle();
+  await held.listeners.alarm[0]({ name: 'sam-heartbeat' });
+  await held.settle();
+  assert.equal(
+    held.state.fetches.filter((f) => f.url === 'https://gov.example/events').length,
+    0,
+    'no unauthenticated ping while waiting for a credential'
+  );
+});
+
+test('the heartbeat is skipped when an event batch was delivered recently', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events' } },
+    stored: { reporterHealth: { lastFlushOk: true, lastFlushAt: new Date().toISOString() } },
+    fetch: async () => ({ ok: true, status: 200 }),
+  });
+  await w.settle();
+  await w.listeners.alarm[0]({ name: 'sam-heartbeat' });
+  await w.settle();
+  assert.equal(w.state.fetches.length, 0, 'a delivered batch already proved liveness');
+});
+
+test('the heartbeat uses the enrolled device credential and records a failure', async () => {
+  const first = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events', enrollmentToken: 'enroll-1' } },
+    fetch: async (url) => (url.endsWith('/enroll') ? jsonRes({ credential: 'cred-1' }) : jsonRes(ack)),
+  });
+  await first.settle();
+  await first.settle();
+  const credential = { ...first.state.local.deviceCredential };
+
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events', enrollmentToken: 'enroll-1' } },
+    stored: { deviceCredential: credential },
+    fetch: async () => ({ ok: false, status: 503 }),
+  });
+  await w.settle();
+  await w.listeners.alarm[0]({ name: 'sam-heartbeat' });
+  await w.settle();
+  const posts = w.state.fetches.filter((f) => f.url === 'https://gov.example/events');
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].opts.headers.authorization, 'Bearer cred-1');
+  assert.equal(w.state.local.heartbeatHealth.ok, false);
+  assert.match(w.state.local.heartbeatHealth.error, /503/);
 });

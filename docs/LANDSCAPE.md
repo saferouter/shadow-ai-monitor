@@ -261,11 +261,13 @@ once a project has a community, not before.
 4. **Detector hygiene pass**: measured false-positive rates and documented
    exclusions per noisy class.
 5. **Heartbeat event** so silence is distinguishable from clean.
-6. **Decide** on warn-mode override counting and submit-time typed-text
-   capture.
-7. **Firefox portability**, blocked mainly on a non-`offscreen` OCR path.
+6. ~~**Decide** on warn-mode override counting and submit-time typed-text
+   capture.~~ *Declined 2026-12-22: no warn-mode override mechanism and no
+   typed-text checking.*
+7. ~~**Firefox portability**, blocked mainly on a non-`offscreen` OCR path.~~
+   *Declined 2026-12-22: not planned for now.*
 
-Status 2026-12-22: items 1-4 landed (see `CHANGELOG.md`); 5-7 remain.
+Status 2026-12-22: items 1-5 landed; 6-7 declined (see `CHANGELOG.md`).
 
 ## What is already ahead
 
