@@ -4,6 +4,8 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-22
+
 Recheck (2026-12-21) of the OCR feature branch (`686118d`): the upload
 path and the OCR pipeline now report and enforce without unbounded waits.
 A submission produces exactly one settled report — plus, only when a
