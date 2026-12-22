@@ -94,16 +94,17 @@ let deviceCredential = null;
 let enrollmentHealth = { state: 'none', error: '', at: '', fingerprint: '', destination: '' };
 let enrollmentAttempt = null;
 
-function isHttps(url) {
-  try { return new URL(url).protocol === 'https:'; } catch (e) { return false; }
+function isEndpointUrl(url) {
+  return SR.isEndpointUrl(url);
 }
 
-// Only HTTPS endpoints are ever used; anything else is treated as unset so
-// local-only behaviour (always warn) applies.
+// Only endpoint URLs are ever used (HTTPS, or http on a loopback host for
+// local development); anything else is treated as unset so local-only
+// behaviour (always warn) applies.
 function sanitize(p) {
-  if (p.governance.endpoint && !isHttps(p.governance.endpoint)) p.governance.endpoint = '';
-  if (p.governance.policyUrl && !isHttps(p.governance.policyUrl)) p.governance.policyUrl = '';
-  if (p.governance.enrollmentUrl && !isHttps(p.governance.enrollmentUrl)) p.governance.enrollmentUrl = '';
+  if (p.governance.endpoint && !isEndpointUrl(p.governance.endpoint)) p.governance.endpoint = '';
+  if (p.governance.policyUrl && !isEndpointUrl(p.governance.policyUrl)) p.governance.policyUrl = '';
+  if (p.governance.enrollmentUrl && !isEndpointUrl(p.governance.enrollmentUrl)) p.governance.enrollmentUrl = '';
   return p;
 }
 
@@ -505,7 +506,7 @@ async function rebuild() {
 async function recordDeliveryMode() {
   const patterns = new Set();
   for (const u of [policy.governance.endpoint, policy.governance.policyUrl]) {
-    if (u && isHttps(u)) {
+    if (u && isEndpointUrl(u)) {
       try { patterns.add(new URL(u).origin + '/*'); } catch (e) { /* sanitize() validated this */ }
     }
   }
@@ -628,7 +629,7 @@ async function rebuildBase() {
 // cache, failed refresh) and the posture fell back to local + managed.
 function describeRemoteState(error) {
   const url = policy.governance.policyUrl;
-  if (!url || !isHttps(url)) return { state: 'none' };
+  if (!url || !isEndpointUrl(url)) return { state: 'none' };
   const at = remotePolicy ? remotePolicy.at : null;
   const fresh = Boolean(remotePolicy && remotePolicy.url === url &&
     Date.now() - remotePolicy.at < REMOTE_POLICY_TTL_MS);
@@ -682,7 +683,7 @@ async function readBodyLimited(res, cap) {
 async function refreshRemotePolicy(opts) {
   const force = Boolean(opts && opts.force);
   const url = policy.governance.policyUrl;
-  if (!url || !isHttps(url)) {
+  if (!url || !isEndpointUrl(url)) {
     policyRefreshSeq += 1;
     if (policyAbort) { try { policyAbort.abort(); } catch (e) { /* ignore */ } policyAbort = null; }
     remotePolicyError = '';

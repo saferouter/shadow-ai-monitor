@@ -1,0 +1,17 @@
+name = "shadow-ai-collector"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# Set the bearer the agent will send:
+#   npx wrangler secret put COLLECTOR_TOKEN
+#
+# Optional durable sink and alerting:
+#   npx wrangler secret put LOG_INGEST_URL
+#   npx wrangler secret put LOG_INGEST_TOKEN
+#   npx wrangler secret put SLACK_WEBHOOK_URL
+#
+# Optional dedupe (best effort, no atomic set-if-absent in KV):
+#   npx wrangler kv namespace create DEDUPE_KV
+# [[kv_namespaces]]
+# binding = "DEDUPE_KV"
+# id = "<your-kv-namespace-id>"

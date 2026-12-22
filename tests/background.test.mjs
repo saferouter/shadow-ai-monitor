@@ -1047,3 +1047,19 @@ test('the heartbeat uses the enrolled device credential and records a failure', 
   assert.equal(w.state.local.heartbeatHealth.ok, false);
   assert.match(w.state.local.heartbeatHealth.error, /503/);
 });
+
+test('a loopback http endpoint is kept; a public http one is treated as unset', async () => {
+  const local = makeWorker({
+    managed: { governance: { endpoint: 'http://127.0.0.1:8787/events', token: 't' } },
+  });
+  await local.settle();
+  const localResp = await local.send({ type: 'sam:policy-request' });
+  assert.equal(localResp.policy.governance.endpoint, 'http://127.0.0.1:8787/events', 'loopback http is allowed for development');
+
+  const publicHttp = makeWorker({
+    managed: { governance: { endpoint: 'http://collector.example/events', token: 't' } },
+  });
+  await publicHttp.settle();
+  const publicResp = await publicHttp.send({ type: 'sam:policy-request' });
+  assert.equal(publicResp.policy.governance.endpoint, '', 'cleartext off the machine is refused');
+});

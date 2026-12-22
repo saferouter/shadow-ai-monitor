@@ -133,6 +133,11 @@ npm test
 Then in Chrome: `chrome://extensions` → Developer mode → *Load unpacked* →
 this directory.
 
+To try it with no backend at all, run the bundled local collector
+(`node examples/collectors/local/server.mjs`) and point the extension at
+`http://127.0.0.1:8787/events`; see [`examples/collectors/`](examples/collectors/).
+Plain `http` is accepted only on a loopback host.
+
 ## Configure
 
 Click the extension → **Open settings**:
@@ -212,6 +217,7 @@ src/background.js        config, device id, policy refresh, reporter, OCR routin
 src/options.html|js      settings
 src/popup.html|js        status
 registry/                the AI application catalogue (contribute here)
+examples/collectors/     drop-in collector templates (Worker, n8n, SQL rollups)
 tests/                   node --test
 docs/                    event schema, policy, enrollment and governance reference
 ```

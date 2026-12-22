@@ -1,0 +1,69 @@
+{
+  "name": "Shadow AI Monitor Receiver",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shadow-ai-events",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Webhook Receiver",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: Array.isArray($json.body.events) ? $json.body.events.length : 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "name": "Acknowledge Batch",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "body.events",
+        "options": {}
+      },
+      "name": "Split Out Events",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.type }}",
+              "operation": "equal",
+              "value2": "exception-request"
+            }
+          ]
+        }
+      },
+      "name": "Is Exception Request?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [920, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Receiver": {
+      "main": [[{ "node": "Acknowledge Batch", "type": "main", "index": 0 }]]
+    },
+    "Acknowledge Batch": {
+      "main": [[{ "node": "Split Out Events", "type": "main", "index": 0 }]]
+    },
+    "Split Out Events": {
+      "main": [[{ "node": "Is Exception Request?", "type": "main", "index": 0 }]]
+    }
+  }
+}

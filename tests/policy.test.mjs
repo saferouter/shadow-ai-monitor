@@ -213,3 +213,15 @@ test('composePolicy: managed identity wins over a remote one', () => {
   const remoteOnly = SR.composePolicy({ remote: { subject: { email: 'ops@corp.example' } } });
   assert.deepEqual(remoteOnly.subject, { user: '', email: 'ops@corp.example' });
 });
+
+test('endpoint URLs are https anywhere, http only on loopback', () => {
+  assert.equal(SR.isEndpointUrl('https://collector.corp.example/events'), true);
+  assert.equal(SR.isEndpointUrl('http://localhost:8787/events'), true, 'local development');
+  assert.equal(SR.isEndpointUrl('http://127.0.0.1:8787/events'), true);
+  assert.equal(SR.isEndpointUrl('http://[::1]:8787/events'), true);
+  assert.equal(SR.isEndpointUrl('http://collector.corp.example/events'), false, 'cleartext off the machine is refused');
+  assert.equal(SR.isEndpointUrl('http://localhost.evil.example/events'), false, 'the host is the loopback name, not a prefix');
+  assert.equal(SR.isEndpointUrl('ftp://localhost/events'), false);
+  assert.equal(SR.isEndpointUrl('not a url'), false);
+  assert.equal(SR.isEndpointUrl(''), false);
+});

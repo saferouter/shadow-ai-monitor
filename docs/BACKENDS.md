@@ -102,6 +102,10 @@ Detection classes load as packs (`indian-pii-recognizers` is one). Sinks use
 one interface: `send(batch) -> ok | retry | drop`. Adding a backend should
 not require touching the extension.
 
+Drop-in collector templates (Cloudflare Worker, n8n, SQL rollups) live in
+[`examples/collectors/`](../examples/collectors/); they all answer the v1
+acknowledgement and treat the daily heartbeat batch as a no-op.
+
 ---
 
 Maintained by [SafeRouter](https://saferouter.in).

@@ -24,7 +24,7 @@ remote policy document is merged on top. The defaults:
 | `uploadAction` | action for file drops and file inputs |
 | `uploadScan` | `true` (default) reads text-like files and PDFs at submission (first 5 MB per submission, on-device) to classify them like pastes; `false` reverts uploads to size-only. Covers dropped, selected and pasted files. |
 | `reportVisits` | `true` sends one event per page load (default `false`) |
-| `governance.endpoint` | any HTTPS collector; empty = local-only |
+| `governance.endpoint` | any HTTPS collector; empty = local-only. Plain http is accepted only on a loopback host (`localhost`, `127.0.0.1`) for local development |
 | `governance.token` | bearer token for the endpoint |
 | `governance.enrollmentToken` | exchanged once for this browser profile's own device credential — never used as an event bearer (`docs/ENROLLMENT.md`) |
 | `governance.enrollmentUrl` | optional; defaults to the endpoint origin + `/enroll` |

@@ -33,11 +33,11 @@
     return [...out];
   }
 
-  function validateHttps(value, field) {
+  function validateEndpoint(value, field) {
     if (!value) return '';
-    let u;
-    try { u = new URL(value); } catch (e) { throw new Error(`${field} must be a valid https:// URL`); }
-    if (u.protocol !== 'https:') throw new Error(`${field} must be a valid https:// URL`);
+    if (!window.SR.isEndpointUrl(value)) {
+      throw new Error(`${field} must be https:// (plain http is accepted only on localhost for development)`);
+    }
     return value;
   }
 
@@ -108,9 +108,9 @@
 
   $('save').addEventListener('click', async () => {
     try {
-      const endpoint = validateHttps($('endpoint').value.trim(), 'Event endpoint');
-      const enrollmentUrl = validateHttps($('enrollmentUrl').value.trim(), 'Enrollment URL');
-      const policyUrl = validateHttps($('policyUrl').value.trim(), 'Remote policy URL');
+      const endpoint = validateEndpoint($('endpoint').value.trim(), 'Event endpoint');
+      const enrollmentUrl = validateEndpoint($('enrollmentUrl').value.trim(), 'Enrollment URL');
+      const policyUrl = validateEndpoint($('policyUrl').value.trim(), 'Remote policy URL');
       const overrides = {
         defaultAction: $('defaultAction').value,
         uploadAction: $('uploadAction').value,

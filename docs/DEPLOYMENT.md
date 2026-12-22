@@ -102,8 +102,9 @@ SAM_TOKEN=change-me node server.js   # http://localhost:8787
 ```
 
 Point `governance.endpoint` at `https://<collector-host>/events` (put real
-TLS in front — a reverse proxy is enough). The extension only ever speaks
-HTTPS to the collector; it will refuse an `http://` endpoint.
+TLS in front — a reverse proxy is enough). The extension refuses an
+`http://` endpoint except on loopback (`localhost`, `127.0.0.1`), which is
+accepted for local development only.
 
 The endpoint must speak the v1 ingest contract: accept
 `POST { schemaVersion, events: [...] }` with a bearer token and answer `200`

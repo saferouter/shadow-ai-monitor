@@ -14,6 +14,23 @@
   SR.ACTIONS = Object.freeze(['allow', 'audit', 'warn', 'block']);
   const RANK = Object.freeze({ allow: 0, audit: 1, warn: 2, block: 3 });
 
+  // Endpoint URLs are HTTPS, with one narrow development exception: plain
+  // http is accepted only for a loopback host. Nothing sent there leaves the
+  // machine, and requiring a trusted TLS certificate just to try the agent
+  // locally is friction with no security value. Every other http origin is
+  // refused (treated as unset). Shared by the worker and the options page so
+  // the two can never disagree about what is accepted.
+  const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+  SR.isEndpointUrl = function (value) {
+    try {
+      const u = new URL(String(value));
+      if (u.protocol === 'https:') return true;
+      return u.protocol === 'http:' && LOOPBACK_HOSTS.has(u.hostname);
+    } catch (e) {
+      return false;
+    }
+  };
+
   SR.defaultPolicy = function () {
     return {
       schemaVersion: 1,

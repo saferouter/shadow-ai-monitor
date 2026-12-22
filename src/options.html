@@ -48,7 +48,7 @@
     <legend>Governance system (optional)</legend>
     <label for="endpoint">Event endpoint</label>
     <input id="endpoint" type="url" placeholder="https://governance.example.com/ai/events">
-    <div class="hint">Any HTTPS endpoint that accepts the JSON envelope in <code>docs/EVENT-SCHEMA.md</code>. Empty = local-only mode: the agent warns but reports nowhere.</div>
+    <div class="hint">Any endpoint that accepts the JSON envelope in <code>docs/EVENT-SCHEMA.md</code>. Must be <code>https://</code>; plain <code>http://</code> is accepted only on <code>localhost</code>/<code>127.0.0.1</code> for local development. Empty = local-only mode: the agent warns but reports nowhere.</div>
     <label for="token">Bearer token</label>
     <input id="token" type="password" autocomplete="off" placeholder="optional">
     <label for="enrollmentToken">Enrollment token</label>

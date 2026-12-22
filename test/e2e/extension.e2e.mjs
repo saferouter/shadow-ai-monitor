@@ -20,6 +20,7 @@ import {
   EXT_ROOT, MOCK_PAGE, configurePolicy, flush, launchWithExtension, makeCert,
   pasteTrusted, pollFor, setInputFilesTrusted, startStub, tmpdir,
 } from './helpers.mjs';
+import { createLocalCollector } from '../../examples/collectors/local/server.mjs';
 
 // A real image-only ("scanned") PDF, built here so the e2e exercises the
 // vendored pdf.js renderer exactly as a scanner-produced document would
@@ -415,4 +416,41 @@ test('an image whose header reports over the pixel guard is refused without deco
   assert.equal(event.scannedBytes, 0, 'nothing was scanned');
   assert.equal(event.unscannedFiles, 1, 'the oversized image is visible as unscanned');
   assert.equal(event.totalIdentifiers, 0, 'an unscanned image is never a clean one');
+});
+
+// The exact path examples/collectors/README.md documents: a local collector on
+// loopback http (the one place cleartext is accepted) and an extension pointed
+// at it with no token. This is the "try it in two minutes" promise, tested.
+test('the local quick start works end to end: loopback http collector, no token', async (t) => {
+  const dir = tmpdir('sam-e2e-local-');
+  const out = path.join(dir, 'events.ndjson');
+  const { server } = createLocalCollector({ out, log: () => {} });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const profile = tmpdir('sam-e2e-local-profile-');
+  const { context, worker } = await launchWithExtension({ chromium, profileDir: profile });
+  t.after(async () => {
+    await context.close();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+
+  await configurePolicy(worker, {
+    governance: { endpoint: `http://127.0.0.1:${server.address().port}/events` },
+  });
+  const page = await context.newPage();
+  await page.route('https://chatgpt.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: MOCK_PAGE }));
+  await page.goto('https://chatgpt.com/', { waitUntil: 'load' });
+  await pasteTrusted(page, '#composer', 'PAN ABCDE1234F');
+  await flush(worker);
+
+  const stored = await pollFor(() => {
+    if (!fs.existsSync(out)) return undefined;
+    const lines = fs.readFileSync(out, 'utf8').trim().split('\n').filter(Boolean);
+    return lines.length ? lines.map((l) => JSON.parse(l)) : undefined;
+  }, { tries: 100, ms: 100 });
+  assert.ok(stored, 'the event reached the local collector over loopback http');
+  assert.equal(stored[0].site, 'chatgpt.com');
+  assert.deepEqual(stored[0].classes, { pan: 1 });
 });

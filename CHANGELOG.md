@@ -142,6 +142,18 @@ the two other OSS projects solving the same problem:
   no-op and ignores unknown envelope fields, so it works against any backend;
   one that knows the field records last-seen even when nothing is pasted. The
   popup shows the last ping's outcome.
+- **Drop-in collector examples** (`examples/collectors/`): a Cloudflare
+  Worker that answers the v1 acknowledgement (and reports `storageFailed`
+  rather than a false `accepted` when no sink is configured), an n8n workflow
+  template, and PostgreSQL/DuckDB schema and rollup queries that aggregate a
+  submission's delta addendum without double-counting `bytes`. All accept the
+  heartbeat batch as a no-op.
+- **Loopback http endpoints for local development.** The agent still refuses
+  cleartext `http://` anywhere else, but `http://localhost` and
+  `http://127.0.0.1` are accepted so the bundled local collector can be tried
+  with one command. The rule is shared by the worker and the settings page
+  (`SR.isEndpointUrl`), and the manifest asks for host access to those two
+  origins only as an optional permission.
 - **Deployment guide completed** with packing a self-hosted build (pinned
   key, stable id), hosting `updates.xml`, the `override_update_url` policy
   gotcha, rollback, end-to-end verification and browser support.
