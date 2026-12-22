@@ -33,6 +33,7 @@ function makeWorker(opts = {}) {
     offscreenCloses: 0,
     hostMessages: [],
     pendingHostCbs: [],
+    updateChecks: 0,
   };
   const listeners = { message: [], alarm: [], installed: [], startup: [], changed: [], permissionsRemoved: [] };
   let uuids = 0;
@@ -108,6 +109,11 @@ function makeWorker(opts = {}) {
         onInstalled: { addListener: (f) => listeners.installed.push(f) },
         onStartup: { addListener: (f) => listeners.startup.push(f) },
         onMessage: { addListener: (f) => listeners.message.push(f) },
+        requestUpdateCheck: (cb) => {
+          state.updateChecks += 1;
+          if (cb) cb({ status: 'no_update' });
+          return Promise.resolve({ status: 'no_update' });
+        },
         // Outbound only: the worker talks to the offscreen OCR host. The
         // test controls the host's replies (or withholds them).
         sendMessage: (msg, cb) => {
@@ -203,6 +209,7 @@ test('alarms are not reset on a plain cold wake', async () => {
     alarms: {
       'sam-flush': { name: 'sam-flush', periodInMinutes: 1 },
       'sam-policy': { name: 'sam-policy', periodInMinutes: 15 },
+      'sam-update-check': { name: 'sam-update-check', periodInMinutes: 24 * 60 },
     },
   });
   await w.settle();
@@ -214,8 +221,8 @@ test('missing alarms are created; a changed period is updated', async () => {
   await fresh.settle();
   assert.deepEqual(
     fresh.state.createdAlarms.map((a) => a.name).sort(),
-    ['sam-flush', 'sam-policy'],
-    'both alarms created once'
+    ['sam-flush', 'sam-policy', 'sam-update-check'],
+    'all alarms created once'
   );
 
   const stale = makeWorker({
@@ -223,6 +230,7 @@ test('missing alarms are created; a changed period is updated', async () => {
     alarms: {
       'sam-flush': { name: 'sam-flush', periodInMinutes: 1 },
       'sam-policy': { name: 'sam-policy', periodInMinutes: 5 },
+      'sam-update-check': { name: 'sam-update-check', periodInMinutes: 24 * 60 },
     },
   });
   await stale.settle();
@@ -231,6 +239,16 @@ test('missing alarms are created; a changed period is updated', async () => {
     ['sam-policy'],
     'only the alarm whose period changed is recreated; the flush alarm keeps its schedule'
   );
+});
+
+test('the daily update alarm asks the browser to check for a new version', async () => {
+  const w = makeWorker({ managed: { governance: { endpoint: 'https://gov.example' } } });
+  await w.settle();
+  const updateAlarm = w.state.createdAlarms.find((a) => a.name === 'sam-update-check');
+  assert.equal(updateAlarm.periodInMinutes, 24 * 60, 'the check runs daily');
+  assert.equal(w.state.updateChecks, 0, 'not before the alarm fires');
+  await w.listeners.alarm[0]({ name: 'sam-update-check' });
+  assert.equal(w.state.updateChecks, 1, 'the alarm nudges the browser update check');
 });
 
 test('the flush alarm drains the queue once the worker is ready', async () => {
@@ -669,13 +687,14 @@ test('a changed policy URL fetches immediately even after a recent attempt again
 
 test('the composed policy is cached for content scripts without tokens', async () => {
   const w = makeWorker({
-    managed: { governance: { endpoint: 'https://gov.example/events', token: 'admin-secret' }, defaultAction: 'block' },
+    managed: { governance: { endpoint: 'https://gov.example/events', token: 'admin-secret', enrollmentToken: 'enroll-secret' }, defaultAction: 'block' },
   });
   await w.settle();
   const cached = w.state.local.policyCache;
   assert.ok(cached && cached.policy, 'a policy cache is written');
   assert.equal(cached.policy.defaultAction, 'block');
   assert.equal(cached.policy.governance.token, '', 'tokens never enter the content cache');
+  assert.equal(cached.policy.governance.enrollmentToken, '', 'the enrollment token never enters the content cache');
   assert.equal(cached.policy.governance.endpoint, 'https://gov.example/events');
 });
 
@@ -781,4 +800,167 @@ test('an idle alarm when the document is idle still closes it', async () => {
   await w.listeners.alarm[0]({ name: 'sam-ocr-idle' });
   await w.settle();
   assert.equal(w.state.offscreenCloses, 1, 'the idle teardown still works with no job running');
+});
+
+// --- device enrollment (docs/ENROLLMENT.md) -------------------------------
+
+const ack = { accepted: 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] };
+const jsonRes = (obj, status = 200) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  headers: jsonHeaders,
+  json: async () => obj,
+  text: async () => JSON.stringify(obj),
+});
+const enrollCalls = (w) => w.state.fetches.filter((f) => f.url.endsWith('/enroll'));
+const eventCalls = (w, url) => w.state.fetches.filter((f) => f.url === url);
+
+test('an enrollment token is exchanged once for a device credential, which authenticates events', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events', enrollmentToken: 'enroll-1' } },
+    fetch: async (url) => (url.endsWith('/enroll')
+      ? jsonRes({ schemaVersion: 1, credential: 'device-cred-1' })
+      : jsonRes(ack)),
+  });
+  await w.settle();
+  await w.settle();
+
+  assert.equal(w.state.local.deviceCredential.credential, 'device-cred-1');
+  assert.equal(w.state.local.deviceCredential.destination, 'https://gov.example/events');
+  assert.equal(w.state.local.enrollmentHealth.state, 'enrolled');
+
+  await w.send({ type: 'sam:event', event: pasteEvent('e1') });
+  await w.settle();
+
+  const posts = eventCalls(w, 'https://gov.example/events');
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].opts.headers.authorization, 'Bearer device-cred-1', 'the device credential is the event bearer');
+
+  const enrolls = enrollCalls(w);
+  assert.equal(enrolls.length, 1, 'enrolled once, not per event');
+  assert.equal(enrolls[0].opts.headers.authorization, 'Bearer enroll-1', 'the enrollment token only authenticates /enroll');
+  const body = JSON.parse(enrolls[0].opts.body);
+  assert.equal(body.platform, 'browser');
+  assert.equal(body.deviceId, w.state.local.deviceId);
+});
+
+test('a refused enrollment token is not retried until it changes', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events', enrollmentToken: 'enroll-1' } },
+    fetch: async (url) => (url.endsWith('/enroll')
+      ? { ok: false, status: 401, headers: jsonHeaders }
+      : jsonRes(ack)),
+  });
+  await w.settle();
+  await w.settle();
+  assert.equal(w.state.local.enrollmentHealth.state, 'refused');
+  assert.equal(enrollCalls(w).length, 1);
+
+  // The same token will not be retried: revocation has to stick.
+  await w.listeners.alarm[0]({ name: 'sam-policy' });
+  await w.settle();
+  assert.equal(enrollCalls(w).length, 1);
+
+  // A rotated token is a new authorization and retries.
+  w.state.managed = { governance: { endpoint: 'https://gov.example/events', enrollmentToken: 'enroll-2' } };
+  await w.listeners.changed[0]({}, 'managed');
+  await w.settle();
+  assert.equal(enrollCalls(w).length, 2);
+});
+
+test('a stored device credential survives a restart and is not re-exchanged', async () => {
+  const first = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events', enrollmentToken: 'enroll-1' } },
+    fetch: async (url) => (url.endsWith('/enroll') ? jsonRes({ credential: 'cred-1' }) : jsonRes(ack)),
+  });
+  await first.settle();
+  await first.settle();
+  const stored = { ...first.state.local.deviceCredential };
+
+  const second = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events', enrollmentToken: 'enroll-1' } },
+    stored: { deviceCredential: stored },
+    fetch: async (url) => (url.endsWith('/enroll') ? jsonRes({ credential: 'cred-2' }) : jsonRes(ack)),
+  });
+  await second.settle();
+  await second.settle();
+  assert.equal(enrollCalls(second).length, 0, 'the stored credential is adopted');
+  assert.equal(second.state.local.deviceCredential.credential, 'cred-1', 'not replaced');
+});
+
+test('a destination change discards the old credential and quarantines its queue', async () => {
+  let enrolled = 0;
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://org-a.example/events', enrollmentToken: 'enroll-1' } },
+    fetch: async (url, o) => {
+      if (url.endsWith('/enroll')) {
+        enrolled += 1;
+        return jsonRes({ credential: `cred-${enrolled}` });
+      }
+      // Events never reach A: keep the queue occupied so the re-point has
+      // something to quarantine.
+      return { ok: false, status: 599 };
+    },
+  });
+  await w.settle();
+  await w.settle();
+  assert.equal(w.state.local.deviceCredential.credential, 'cred-1');
+  await w.send({ type: 'sam:event', event: pasteEvent('held-1') });
+  await w.settle();
+  assert.equal(w.state.local.eventQueue.length, 1);
+
+  w.state.managed = { governance: { endpoint: 'https://org-b.example/events', enrollmentToken: 'enroll-1' } };
+  await w.listeners.changed[0]({}, 'managed');
+  await w.settle();
+  await w.settle();
+
+  const q = w.state.local['eventQueue:quarantined'];
+  assert.equal(q.destination, 'https://org-a.example/events', 'the old queue belongs to A');
+  assert.deepEqual([...q.events.map((e) => e.eventId)], ['held-1']);
+  assert.equal(w.state.local.deviceCredential.destination, 'https://org-b.example/events');
+  assert.equal(w.state.local.deviceCredential.credential, 'cred-2', 'B gets its own credential, not A\'s');
+
+  // Anything sent after the move uses B's credential.
+  await w.send({ type: 'sam:event', event: pasteEvent('b-1') });
+  await w.settle();
+  const toB = eventCalls(w, 'https://org-b.example/events');
+  assert.ok(toB.length >= 1);
+  for (const f of toB) assert.equal(f.opts.headers.authorization, 'Bearer cred-2');
+});
+
+test('an unenrolled device with only an enrollment token queues events instead of sending them', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://gov.example/events', enrollmentToken: 'enroll-1' } },
+    fetch: async (url) => (url.endsWith('/enroll') ? { ok: false, status: 500 } : jsonRes(ack)),
+  });
+  await w.settle();
+  await w.settle();
+  await w.send({ type: 'sam:event', event: pasteEvent('e1') });
+  await w.settle();
+
+  assert.equal(eventCalls(w, 'https://gov.example/events').length, 0, 'no unauthenticated POST');
+  assert.equal(w.state.local.eventQueue.length, 1, 'the event waits for the credential');
+  assert.equal(w.state.local.enrollmentHealth.state, 'failed', 'the failure is visible, not silent');
+});
+
+test('a shared token keeps events flowing while enrollment is failing', async () => {
+  const w = makeWorker({
+    managed: {
+      governance: {
+        endpoint: 'https://gov.example/events',
+        token: 'shared-1',
+        enrollmentToken: 'enroll-1',
+      },
+    },
+    fetch: async (url) => (url.endsWith('/enroll') ? { ok: false, status: 500 } : jsonRes(ack)),
+  });
+  await w.settle();
+  await w.settle();
+  await w.send({ type: 'sam:event', event: pasteEvent('e1') });
+  await w.settle();
+
+  const posts = eventCalls(w, 'https://gov.example/events');
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].opts.headers.authorization, 'Bearer shared-1', 'migration keeps the shared token working');
+  assert.equal(w.state.local.eventQueue.length, 0);
 });

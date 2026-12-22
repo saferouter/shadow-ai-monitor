@@ -44,6 +44,33 @@
         remoteRow.style.display = 'none';
       }
 
+      // Device enrollment: a queue held while this profile has no credential
+      // must say why. Shows the state only; the credential never leaves the
+      // service worker.
+      const enrollRow = $('enrollRow');
+      const enrollment = resp && resp.enrollment;
+      if (enrollment && enrollment.configured) {
+        enrollRow.style.display = 'flex';
+        const el = $('enroll');
+        if (enrollment.state === 'enrolled') {
+          el.textContent = 'enrolled';
+          el.className = 'ok';
+          el.title = 'This browser profile holds its own device credential.';
+        } else if (enrollment.state === 'refused') {
+          el.textContent = 'refused';
+          el.className = 'bad';
+          el.title = 'The enrollment token was refused. The same token is not retried; rotate it to re-enroll.';
+        } else {
+          el.textContent = 'waiting';
+          el.className = 'bad';
+          el.title = enrollment.error
+            ? `Waiting for a device credential: ${enrollment.error}`
+            : 'Waiting for a device credential before events are sent.';
+        }
+      } else {
+        enrollRow.style.display = 'none';
+      }
+
       // Diagnostics: the persisted queue is the source of truth for depth
       // (it survives worker restarts); health comes from the last flush.
       // Quarantined events were queued for a previous reporting destination

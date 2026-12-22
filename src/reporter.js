@@ -85,6 +85,13 @@
     return `${h.toString(16)}:${s.length}`;
   }
 
+  // The worker binds a device credential to a destination identity and to
+  // the enrollment token that minted it. Both comparisons must use exactly
+  // the normalisation the event queue uses, so they are shared rather than
+  // re-implemented there (docs/ENROLLMENT.md).
+  SR.destinationOf = destinationOf;
+  SR.fingerprintToken = fingerprintToken;
+
   SR.createReporter = function (opts) {
     const maxBatch = opts.maxBatch || 20;
     const maxQueue = opts.maxQueue || 500;

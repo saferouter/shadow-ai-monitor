@@ -21,6 +21,8 @@
       "properties": {
         "endpoint": { "type": "string" },
         "token": { "type": "string" },
+        "enrollmentToken": { "type": "string" },
+        "enrollmentUrl": { "type": "string" },
         "policyToken": { "type": "string" },
         "policyUrl": { "type": "string" },
         "refreshMinutes": { "type": "integer", "minimum": 1 }

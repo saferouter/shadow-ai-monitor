@@ -74,7 +74,7 @@
     if (managed && Object.keys(managed).length) {
       p = window.SR.mergePolicy(p, managed);
     }
-    return [p.governance.endpoint, p.governance.policyUrl];
+    return [p.governance.endpoint, p.governance.enrollmentUrl, p.governance.policyUrl];
   }
 
   async function load() {
@@ -87,7 +87,7 @@
     const isManaged = managed && Object.keys(managed).length > 0;
     if (isManaged) {
       document.getElementById('managedNotice').style.display = 'block';
-      for (const id of ['endpoint', 'token', 'policyUrl', 'defaultAction', 'uploadAction', 'uploadScan', 'perSite', 'perClass', 'save', 'reset']) {
+      for (const id of ['endpoint', 'token', 'enrollmentToken', 'enrollmentUrl', 'policyUrl', 'defaultAction', 'uploadAction', 'uploadScan', 'perSite', 'perClass', 'save', 'reset']) {
         document.getElementById(id).disabled = true;
       }
     }
@@ -95,6 +95,8 @@
     const p = window.SR.mergePolicy(window.SR.defaultPolicy(), policyOverrides || {});
     $('endpoint').value = p.governance.endpoint;
     $('token').value = p.governance.token;
+    $('enrollmentToken').value = p.governance.enrollmentToken;
+    $('enrollmentUrl').value = p.governance.enrollmentUrl;
     $('policyUrl').value = p.governance.policyUrl;
     $('defaultAction').value = p.defaultAction;
     $('uploadAction').value = p.uploadAction;
@@ -107,6 +109,7 @@
   $('save').addEventListener('click', async () => {
     try {
       const endpoint = validateHttps($('endpoint').value.trim(), 'Event endpoint');
+      const enrollmentUrl = validateHttps($('enrollmentUrl').value.trim(), 'Enrollment URL');
       const policyUrl = validateHttps($('policyUrl').value.trim(), 'Remote policy URL');
       const overrides = {
         defaultAction: $('defaultAction').value,
@@ -117,12 +120,14 @@
         governance: {
           endpoint,
           token: $('token').value,
+          enrollmentToken: $('enrollmentToken').value,
+          enrollmentUrl,
           policyUrl,
         },
       };
       await chrome.storage.local.set({ policyOverrides: overrides });
-      const granted = await requestSiteAccess([endpoint, policyUrl]);
-      await revokeStaleAccess(originsFor([endpoint, policyUrl]));
+      const granted = await requestSiteAccess([endpoint, enrollmentUrl, policyUrl]);
+      await revokeStaleAccess(originsFor([endpoint, enrollmentUrl, policyUrl]));
       status.style.color = '';
       if (granted === true) {
         status.textContent = 'Saved with site access (full mode). Reload open AI tabs to pick it up.';

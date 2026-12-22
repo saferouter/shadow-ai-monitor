@@ -51,11 +51,17 @@
     <div class="hint">Any HTTPS endpoint that accepts the JSON envelope in <code>docs/EVENT-SCHEMA.md</code>. Empty = local-only mode: the agent warns but reports nowhere.</div>
     <label for="token">Bearer token</label>
     <input id="token" type="password" autocomplete="off" placeholder="optional">
+    <label for="enrollmentToken">Enrollment token</label>
+    <input id="enrollmentToken" type="password" autocomplete="off" placeholder="optional">
+    <div class="hint">Exchanged once for this browser profile's own device credential (<code>docs/ENROLLMENT.md</code>). It is never used to send events. A device credential can be revoked individually; the shared bearer token above cannot.</div>
+    <label for="enrollmentUrl">Enrollment URL</label>
+    <input id="enrollmentUrl" type="url" placeholder="https://governance.example.com/enroll">
+    <div class="hint">Optional. Defaults to the event endpoint's origin + <code>/enroll</code>.</div>
     <label for="policyUrl">Remote policy URL</label>
     <input id="policyUrl" type="url" placeholder="https://governance.example.com/ai/policy.json">
     <div class="hint">Optional JSON policy merged over the local settings below (see <code>docs/POLICY.md</code>).</div>
     <div class="hint" style="margin-top:10px">
-      Saving asks for <strong>site access</strong> to these two origins only. With it, reports
+      Saving asks for <strong>site access</strong> to the configured origins only. With it, reports
       reach your collector regardless of its CORS configuration. Without it, delivery still
       works against collectors that send permissive CORS headers (limited mode — the popup
       shows which is in effect). Nothing is granted for any other site.

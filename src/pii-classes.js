@@ -35,38 +35,73 @@
   ]);
 
   // Regexes — identical shapes to the gateway's rules.
+  //
+  // Measured noise (seeded corpus, 3,000 generated samples each; the noise
+  // script prints the table and the noise test pins it in the library and in
+  // its consumers). Rates are samples with at least one match:
+  //
+  //   bank        100% of date-times, ~90% of log lines and of any 9+ digit
+  //               run, ~26% of hex ids. Always weak without bank context.
+  //   mobile      100% of bare 10-digit runs leading 6-9, 0% otherwise.
+  //   pan         100% of PAN-shaped tokens, only ~38% strong: the format
+  //               has no check digit.
+  //   ifsc        100% of IFSC-shaped tokens and 100% "strong": the strength
+  //               rule trusts an uppercase prefix, which is shape, not proof.
+  //   creditcard  ~10% of arbitrary 16-digit runs (Luhn); the rest fall to bank.
+  //   aadhaar     ~10% of 12-digit runs leading 2-9 (Verhoeff).
+  //   gstin       ~3% of GSTIN-shaped tokens (mod-36 check).
+  //   prose, SVG path data, money amounts, IP addresses: no class matches.
+  //
+  // Classes claim spans in SR.CLASSES order, so a validated class wins over a
+  // broader one: a Verhoeff-valid 12-digit number is aadhaar, not bank. Strong
+  // counts are a triage signal, not a filter: every match is counted and
+  // enforced; strongClasses only splits out the vouched subset.
   SR.REGEX = Object.freeze({
     // Standard email shape (the gateway uses its builtin email rule).
     // Bounded local part (RFC: 64 chars): a failed start costs at most
     // ~128 steps, so one '@' in a long word run cannot make the scan
     // quadratic. A longer run still matches; the span shrinks to the last
     // 64 characters of it.
+    // Deliberately not matched: user@host without a TLD, display names, and
+    // obfuscated forms ("user [at] host").
     email: /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
     // 13–19 digits, contiguous or space/hyphen grouped; Luhn decides.
+    // A run that fails Luhn is not a card (it can still fall through to bank).
     creditcard: /(?<!\d)(?<!\d[ -])\d(?:[ -]?\d){12,18}(?![ -]?\d)/g,
     // Aadhaar: leading digit 2–9, optionally space-grouped; Verhoeff decides.
+    // A 12-digit run leading 0/1, or failing Verhoeff, falls through to bank.
     aadhaar: /(?<!\d)(?<!\d[ -])[2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4}(?![ -]?\d)/g,
     // GSTIN: 2-digit state + PAN + entity code + reserved + check char.
     // Position 14 accepts Z/D/C (TDS/TCS variants) — the checksum decides;
-    // over-matching is the safe direction.
+    // over-matching is the safe direction. Its PAN-shaped substring is
+    // claimed here first, before the pan rule runs.
     gstin: /\b\d{2}[A-Za-z]{5}\d{4}[A-Za-z][1-9A-Z][A-Z0-9][A-Za-z0-9]\b/g,
     // PAN: 5 letters, 4 digits, 1 letter — normalised to uppercase first.
+    // The format has no check digit: every PAN-shaped token matches. A
+    // holder-type character or nearby keyword makes it strong, nothing more.
     pan: /\b[A-Za-z]{5}\d{4}[A-Za-z]\b/g,
     // UPI ID: local@handle, handle 2–64 letters (gateway's shape).
+    // The letters-only handle keeps email addresses in the email class,
+    // which is claimed first.
     upi: /\b[A-Za-z0-9._-]{2,256}@[A-Za-z]{2,64}\b/g,
     // +91-prefixed mobile — prefix must be replaced too; must precede bare.
+    // Without the +91 the next rule is the one that matches.
     mobile91: /\+91[\-\s]?[6-9](?:[\-\s]?\d){9}(?![ -]?\d)/g,
     // Bare 10-digit mobile — also catches other grouped 10-digit numbers
     // (account numbers, for instance). The safe direction.
+    // Only a 6–9 lead matches; always weak without phone context.
     mobile: /(?<!\d)(?<!\d[ -])[6-9](?:[\-\s]?\d){9}(?![ -]?\d)/g,
-    // ABHA: gateway's grouped 14+-digit shape.
+    // ABHA: gateway's grouped 14+-digit shape. Only that shape; no checksum.
     abha: /(?<!\d)\d{2}-\d{4}-\d{4}-\d{4}-\d{2}(?![ -]?\d)/g,
     // IFSC: 4 letters + 0 + 6 alphanumerics, case-insensitive like PAN
-    // (the 0 is enforced by shape).
+    // (the 0 is enforced by shape). No checksum exists: lowercase junk like
+    // 'item0000001' fits and stays weak; an uppercase prefix is called strong
+    // on shape alone.
     ifsc: /\b[A-Za-z]{4}0[A-Za-z0-9]{6}\b/g,
     // Bank accounts: 9 or more digits, contiguous or space/hyphen grouped.
     // (Real Indian accounts are 9-18 digits, but the pattern is
     // deliberately unbounded — over-matching is the safe direction.)
+    // Dates and ids match too; always weak without bank context.
     bank: /(?<!\d)\d(?:[ -]?\d){8,}/g,
   });
 

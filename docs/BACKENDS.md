@@ -86,6 +86,11 @@ self-hostable service, not a cloud account:
 
 - receives the envelope, stores events in SQLite;
 - serves a simple dashboard (events by site, action, class, person/device);
+- optional device enrollment: mints per-device credentials, lists the fleet
+  and revokes one device without touching the others (`docs/ENROLLMENT.md`);
+- records governance decisions for exception requests (three states, owner,
+  review date, derived expiry) and links an accepted exception to the policy
+  change that enforces it (`docs/GOVERNANCE.md`);
 - exports OCSF / NDJSON;
 - forwards to a configured sink (SIEM, queue, file);
 - optional multi-tenant mode for MSPs;

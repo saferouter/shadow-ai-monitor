@@ -16,6 +16,10 @@ importScripts('policy.js', 'events.js', 'reporter.js');
 const SR = self.SR;
 const FLUSH_ALARM = 'sam-flush';
 const POLICY_ALARM = 'sam-policy';
+// Self-hosted deployments update through the browser's update manifest; a
+// daily nudge makes a running browser ask for the new version instead of
+// waiting for a restart (docs/DEPLOYMENT.md §7).
+const UPDATE_ALARM = 'sam-update-check';
 // Events stranded by a reporting-destination change. They belong to the
 // previous organization's collector and are never sent anywhere until a
 // person explicitly discards them (see the popup).
@@ -65,6 +69,21 @@ let policyRefreshSeq = 0; // discards stale overlapping refresh responses
 let policyAbort = null;
 const POLICY_FETCH_TIMEOUT_MS = 30000;
 let deviceId = null;
+// --- device enrollment (docs/ENROLLMENT.md) --------------------------------
+// An enrollment token can only mint a device credential; it is never used as
+// an ingest bearer. The credential is bound to the event destination and to
+// the enrollment token that minted it: a destination change or a token
+// rotation re-enrolls, while a revoked device stays revoked under the same
+// token. deviceCredential = { credential, destination, enrollmentFingerprint,
+// obtainedAt, expiresAt }; enrollmentHealth = { state, error, at,
+// fingerprint, destination } with state none | pending | enrolled | failed |
+// refused. The credential never enters publicPolicy() or a content script.
+const ENROLL_TIMEOUT_MS = 15000;
+const ENROLL_MAX_BODY = 16 * 1024;
+const ENROLL_RETRY_MS = 10 * 60 * 1000;
+let deviceCredential = null;
+let enrollmentHealth = { state: 'none', error: '', at: '', fingerprint: '', destination: '' };
+let enrollmentAttempt = null;
 
 function isHttps(url) {
   try { return new URL(url).protocol === 'https:'; } catch (e) { return false; }
@@ -75,7 +94,162 @@ function isHttps(url) {
 function sanitize(p) {
   if (p.governance.endpoint && !isHttps(p.governance.endpoint)) p.governance.endpoint = '';
   if (p.governance.policyUrl && !isHttps(p.governance.policyUrl)) p.governance.policyUrl = '';
+  if (p.governance.enrollmentUrl && !isHttps(p.governance.enrollmentUrl)) p.governance.enrollmentUrl = '';
   return p;
+}
+
+// --- device enrollment helpers --------------------------------------------
+
+function normalizeCredential(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (typeof raw.credential !== 'string' || !raw.credential) return null;
+  if (typeof raw.destination !== 'string' || !raw.destination) return null;
+  return {
+    credential: raw.credential,
+    destination: raw.destination,
+    enrollmentFingerprint: typeof raw.enrollmentFingerprint === 'string' ? raw.enrollmentFingerprint : '',
+    obtainedAt: typeof raw.obtainedAt === 'string' ? raw.obtainedAt : '',
+    expiresAt: typeof raw.expiresAt === 'string' ? raw.expiresAt : '',
+  };
+}
+
+function credentialExpired(c) {
+  if (!c || !c.expiresAt) return false;
+  const at = Date.parse(c.expiresAt);
+  return Number.isFinite(at) && at <= Date.now();
+}
+
+// The credential is only for the destination it was minted for: a moved
+// endpoint is a different organization until it enrolls again.
+function credentialFor(p) {
+  if (!deviceCredential) return '';
+  if (deviceCredential.destination !== SR.destinationOf(p.governance.endpoint)) return '';
+  if (credentialExpired(deviceCredential)) return '';
+  return deviceCredential.credential;
+}
+
+function enrollmentUrlFor(p) {
+  if (p.governance.enrollmentUrl) return p.governance.enrollmentUrl;
+  if (!p.governance.endpoint) return '';
+  try { return new URL(p.governance.endpoint).origin + '/enroll'; } catch (e) { return ''; }
+}
+
+function enrollmentConfigured(p) {
+  return Boolean(p.governance.endpoint && p.governance.enrollmentToken && enrollmentUrlFor(p));
+}
+
+// Nothing may be sent before a device credential exists when the enrollment
+// token is the only ingest credential. A shared governance.token keeps the
+// stream flowing during a migration.
+function enrollmentHolds(p) {
+  return enrollmentConfigured(p) && !credentialFor(p) && !p.governance.token;
+}
+
+async function recordEnrollment(update) {
+  enrollmentHealth = Object.assign({}, enrollmentHealth, update, { at: new Date().toISOString() });
+  try { await chrome.storage.local.set({ enrollmentHealth }); } catch (e) { /* diagnostics are best-effort */ }
+}
+
+async function persistCredential(next) {
+  deviceCredential = next;
+  try {
+    if (next) await chrome.storage.local.set({ deviceCredential: next });
+    else await chrome.storage.local.remove('deviceCredential');
+  } catch (e) { /* keep the in-memory credential; a restart re-enrolls */ }
+}
+
+// One enrollment attempt at a time. A refusal under a given token+destination
+// is final until one of them changes (the revocation-sticks rule); retryable
+// failures are throttled and retried by the policy alarm.
+function ensureEnrollment() {
+  const p = policy;
+  if (!enrollmentConfigured(p) || !deviceId) return Promise.resolve();
+  const destination = SR.destinationOf(p.governance.endpoint);
+  const fingerprint = SR.fingerprintToken(p.governance.enrollmentToken);
+  if (deviceCredential && deviceCredential.destination === destination &&
+      deviceCredential.enrollmentFingerprint === fingerprint &&
+      !credentialExpired(deviceCredential)) return Promise.resolve();
+  if (enrollmentHealth.fingerprint === fingerprint && enrollmentHealth.destination === destination) {
+    if (enrollmentHealth.state === 'refused') return Promise.resolve();
+    if (enrollmentHealth.state === 'failed' &&
+        Date.now() - Date.parse(enrollmentHealth.at || 0) < ENROLL_RETRY_MS) return Promise.resolve();
+  }
+  if (enrollmentAttempt) return enrollmentAttempt;
+  enrollmentAttempt = enrollDevice({
+    url: enrollmentUrlFor(p), fingerprint, destination,
+  }).finally(() => { enrollmentAttempt = null; });
+  return enrollmentAttempt;
+}
+
+async function enrollDevice({ url, fingerprint, destination }) {
+  const token = policy.governance.enrollmentToken;
+  await recordEnrollment({ state: 'pending', error: '', fingerprint, destination });
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timer;
+  try {
+    const timeout = new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        if (controller) controller.abort();
+        reject(new Error(`enrollment timed out after ${ENROLL_TIMEOUT_MS}ms`));
+      }, ENROLL_TIMEOUT_MS);
+    });
+    const res = await Promise.race([
+      fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ schemaVersion: 1, platform: 'browser', deviceId, agentVersion: SR.VERSION }),
+        redirect: 'error',
+        signal: controller ? controller.signal : undefined,
+      }),
+      timeout,
+    ]);
+    if (!res.ok) {
+      // 401/403 is the device (or token) being refused: retrying the same
+      // token would defeat revocation. 404/400 judge the configuration.
+      // 408/429/5xx are transient and retried later.
+      const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
+      await recordEnrollment({
+        state: retryable ? 'failed' : 'refused',
+        error: `enrollment endpoint answered ${res.status}`,
+        fingerprint, destination,
+      });
+      return;
+    }
+    const text = await readBodyLimited(res, ENROLL_MAX_BODY);
+    let doc;
+    try { doc = JSON.parse(text); } catch (e) { throw new Error('enrollment response is not valid JSON'); }
+    if (!doc || typeof doc !== 'object' || typeof doc.credential !== 'string' || !doc.credential) {
+      throw new Error('enrollment response carries no credential');
+    }
+    await persistCredential({
+      credential: doc.credential,
+      destination,
+      enrollmentFingerprint: fingerprint,
+      obtainedAt: new Date().toISOString(),
+      expiresAt: typeof doc.expiresAt === 'string' ? doc.expiresAt : '',
+    });
+    await recordEnrollment({ state: 'enrolled', error: '', fingerprint, destination });
+    // Reconfigure with the credential as the event bearer (a token rotation
+    // on the same destination, so the queue keeps flowing).
+    await rebuild();
+  } catch (e) {
+    await recordEnrollment({ state: 'failed', error: String((e && e.message) || e), fingerprint, destination });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// A credential belongs to one destination and one token generation. Drop it
+// when the endpoint moves; the reporter quarantines the old queue in the same
+// rebuild, so no event and no credential crosses tenants.
+async function pruneEnrollment() {
+  const destination = SR.destinationOf(policy.governance.endpoint);
+  if (deviceCredential && deviceCredential.destination !== destination) {
+    await persistCredential(null);
+  }
+  if (enrollmentHealth.destination && enrollmentHealth.destination !== destination) {
+    await recordEnrollment({ state: 'none', error: '', fingerprint: '', destination: '' });
+  }
 }
 
 // Created at top level so the object exists before load() finishes; it is
@@ -98,7 +272,7 @@ const reporter = SR.createReporter({
 // queue replayed inputs without replaying them to the page).
 function publicPolicy() {
   return Object.assign({}, policy, {
-    governance: Object.assign({}, policy.governance, { token: '', policyToken: '' }),
+    governance: Object.assign({}, policy.governance, { token: '', policyToken: '', enrollmentToken: '' }),
   });
 }
 
@@ -116,6 +290,9 @@ async function ensureAlarms() {
     const existing = await chrome.alarms.get(POLICY_ALARM);
     if (!existing || existing.periodInMinutes !== minutes) {
       await chrome.alarms.create(POLICY_ALARM, { periodInMinutes: minutes, delayInMinutes: minutes });
+    }
+    if (!(await chrome.alarms.get(UPDATE_ALARM))) {
+      await chrome.alarms.create(UPDATE_ALARM, { periodInMinutes: 24 * 60, delayInMinutes: 60 });
     }
   } catch (e) { /* alarms are best-effort */ }
 }
@@ -203,9 +380,13 @@ async function rebuild() {
   const base = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: null }));
   const remoteDoc = freshRemoteDoc(base.governance.policyUrl);
   policy = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: remoteDoc }));
+  await pruneEnrollment();
   const { quarantined, quarantineError } = await reporter.configure({
     endpoint: policy.governance.endpoint,
-    token: policy.governance.token,
+    // The device credential, once minted, is the event bearer; a shared
+    // token remains the fallback during enrollment or migration. The
+    // enrollment token itself is never sent here.
+    token: credentialFor(policy) || policy.governance.token,
     quarantine: parkQuarantine,
   });
   if (quarantineError) {
@@ -241,6 +422,7 @@ async function rebuild() {
   remotePolicyState = describeRemoteState(remotePolicyError);
   ensureAlarms();
   recordDeliveryMode();
+  ensureEnrollment().catch(() => {});
 }
 
 // Delivery mode records whether the extension holds optional host
@@ -309,6 +491,8 @@ async function rebuildBase() {
   const stored = await chrome.storage.local.get([
     'policyOverrides',
     'deviceId',
+    'deviceCredential',
+    'enrollmentHealth',
     'eventQueue',
     'reporterMeta',
     'remotePolicyCache',
@@ -320,6 +504,17 @@ async function rebuildBase() {
     if (stored.deviceId !== deviceId) await chrome.storage.local.set({ deviceId });
   } else if (stored.deviceId && stored.deviceId !== deviceId) {
     deviceId = stored.deviceId;
+  }
+  deviceCredential = normalizeCredential(stored.deviceCredential);
+  const eh = stored.enrollmentHealth;
+  if (eh && typeof eh === 'object') {
+    enrollmentHealth = {
+      state: typeof eh.state === 'string' ? eh.state : 'none',
+      error: typeof eh.error === 'string' ? eh.error : '',
+      at: typeof eh.at === 'string' ? eh.at : '',
+      fingerprint: typeof eh.fingerprint === 'string' ? eh.fingerprint : '',
+      destination: typeof eh.destination === 'string' ? eh.destination : '',
+    };
   }
   const attempt = stored.lastPolicyAttempt;
   if (attempt && typeof attempt === 'object' && typeof attempt.url === 'string' && Number.isFinite(attempt.at)) {
@@ -550,6 +745,10 @@ async function recordFlush(result) {
 // backoff; scheduled flushes wait it out. A paused result is recorded even
 // though it is deferred — the popup must show why delivery is stopped.
 async function flushNow(force) {
+  // No credential and no shared token yet: sending would only burn an
+  // unauthenticated request. The queue is kept and the popup shows the
+  // enrollment state.
+  if (enrollmentHolds(policy)) return;
   const result = await reporter.flush({ force });
   if (!result.deferred || result.paused) await recordFlush(result);
 }
@@ -562,7 +761,20 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     await ready();
   } catch (e) { return; /* the next alarm or message retries the load */ }
   if (alarm.name === FLUSH_ALARM) await flushNow(false);
-  if (alarm.name === POLICY_ALARM) await refreshRemotePolicy({ force: true });
+  if (alarm.name === POLICY_ALARM) {
+    await refreshRemotePolicy({ force: true });
+    // The alarm is also the retry clock for a throttled enrollment failure.
+    ensureEnrollment().catch(() => {});
+  }
+  if (alarm.name === UPDATE_ALARM) {
+    // Absent outside Chromium (or in tests' bare sandbox): the alarm is
+    // still the right schedule, the check is just a no-op without it.
+    try {
+      if (typeof chrome.runtime.requestUpdateCheck === 'function') {
+        chrome.runtime.requestUpdateCheck(() => {});
+      }
+    } catch (e) { /* update checks are best-effort */ }
+  }
   if (alarm.name === OCR_IDLE_ALARM) {
     // A job running right now disarmed this alarm (or tried to); if the
     // clear failed, the document outliving its idle timer for ten more
@@ -725,7 +937,17 @@ function handle(msg, sender, respond) {
     // How the remote half of that policy is doing (1c-8): 'stale' means
     // the deployment expects an administrator document but none is in
     // effect — the posture fell back to local + managed.
-    respond({ policy: publicPolicy(), remotePolicy: remotePolicyState, managed: managedPresent() });
+    respond({
+      policy: publicPolicy(),
+      remotePolicy: remotePolicyState,
+      managed: managedPresent(),
+      // What the popup needs to explain a held queue. Never the credential.
+      enrollment: {
+        configured: enrollmentConfigured(policy),
+        state: enrollmentHealth.state,
+        error: enrollmentHealth.error,
+      },
+    });
     return;
   }
   if (msg && msg.type === 'sam:flush') {

@@ -119,6 +119,43 @@ carrying the delta counts (see below).
   `vendor/ocr/VENDOR.md`, so a refresh can be checked against what was
   reviewed.
 
+Landscape review (2026-12-22, `docs/LANDSCAPE.md`), comparing this agent with
+the two other OSS projects solving the same problem:
+
+- **Optional device enrollment.** `governance.enrollmentToken` (managed or
+  local) is exchanged once at `/enroll` for this browser profile's own
+  device credential, which replaces the shared bearer token for events. The
+  credential is bound to the event destination and the token generation:
+  a destination change discards it (the old queue is quarantined as before),
+  a revoked device is not silently re-enrolled under the same token, and a
+  shared `governance.token` keeps working until enrollment succeeds. The
+  enrollment token is never used as an event bearer and never enters the
+  content-script policy cache. Contract: `docs/ENROLLMENT.md`; the
+  reference collector implements the server half.
+- **Daily update check.** A `sam-update-check` alarm calls
+  `chrome.runtime.requestUpdateCheck()` so a running browser picks up a
+  self-hosted release within a day instead of waiting for a restart.
+- **Deployment guide completed** with packing a self-hosted build (pinned
+  key, stable id), hosting `updates.xml`, the `override_update_url` policy
+  gotcha, rollback, end-to-end verification and browser support.
+- **`docs/GOVERNANCE.md`**: the three-state decision model for
+  exception requests (owner, review date, derived expiry, approval is not
+  safety) that the collector and portal implement.
+- **`docs/LANDSCAPE.md`**: what the two comparable projects do differently,
+  what is worth adopting, what is deliberately not, and what is already
+  ahead here.
+- **Detector hygiene measured and documented**, with the corpus and the
+  annotations living upstream in `indian-pii-recognizers` (this repo vendors
+  both via `scripts/sync-pii.mjs`). A seeded corpus, an `npm run noise`
+  report and `tests/noise.test.mjs` pin the false-positive rates written next
+  to the regexes in `src/pii-classes.js`, with per-class notes on what each
+  rule deliberately does not match. The short version: `bank` claims every
+  date-time and most 9+ digit runs but is always weak; `mobile` matches
+  only 6-9-led 10-digit runs; `pan` is shape-only with a minority vouched
+  strong; the card, Aadhaar and GSTIN check digits cut random shapes to
+  ~10%, ~10% and ~3%. Prose, SVG path data, money amounts and IP addresses
+  match nothing, and positive controls keep real identifiers detected.
+
 ## 0.6.1 — 2026-12-21
 
 Full review follow-up: 1 high/medium batch of correctness, privacy and

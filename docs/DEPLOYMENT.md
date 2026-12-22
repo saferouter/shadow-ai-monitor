@@ -31,7 +31,8 @@ audit mode is the resistance you will meet when you start blocking.
 
 **Self-hosted (no Web Store):** the update URL above serves a CRX; admins
 familiar with `ExtensionInstallForcelist` can pin a private build. The ID is
-derived from the signing key, so keep the key stable across releases.
+derived from the signing key, so keep the key stable across releases. See
+[7. Pack and host a self-hosted build](#7-pack-and-host-a-self-hosted-build).
 
 ## 3. Push managed policy
 
@@ -80,6 +81,11 @@ Notes:
 - Events queued for a previous destination are quarantined, never sent. In a
   managed deployment the popup does not offer discard and the background
   refuses it, so a monitored user cannot erase held telemetry.
+- Enrollment is optional: pushing `governance.enrollmentToken` (and, if the
+  service is not at the endpoint origin, `governance.enrollmentUrl`) exchanges
+  the token once for this browser profile's own revocable credential. The
+  shared `governance.token` keeps working until enrollment succeeds. See
+  `docs/ENROLLMENT.md`; the collector must implement the server half.
 - The full key reference is `managed-schema.json` and docs/POLICY.md.
 
 ## 4. Run a collector
@@ -125,6 +131,106 @@ is plain about it ("this AI service is monitored by your organisation"), the
 popup shows what was reported, and the "Not sensitive? Report a false
 positive" link gives employees a channel — read those contests; they are the
 cheapest signal for tuning policy.
+
+## 7. Pack and host a self-hosted build
+
+If you are not distributing through the Chrome Web Store, you host a
+`.crx` and an update manifest yourself. The steps below are for the
+Chromium build; Firefox is not supported (see [Browser support](#browser-support)).
+
+**Pack once, pin the key forever.**
+
+1. Build the extension directory (`npm run build`), then in
+   `chrome://extensions` → Developer mode → **Pack extension**, select the
+   repo root, leave the private key blank the first time. Chrome writes a
+   `.crx` and a `.pem`.
+2. **The `.pem` is the signing key.** Store it in a password manager or
+   secret manager. Losing it changes the extension ID and forces a full
+   redeployment. Never commit it.
+3. Derive the extension ID and the manifest `key` value from the `.pem`:
+
+   ```bash
+   # the 32-character extension id
+   openssl rsa -in shadow-ai-monitor.pem -pubout -outform DER 2>/dev/null \
+     | shasum -a 256 | cut -c1-32 | tr '0-9a-f' 'a-p'
+   # the manifest "key" value
+   openssl rsa -in shadow-ai-monitor.pem -pubout -outform DER 2>/dev/null \
+     | openssl base64 -A
+   ```
+
+4. Add the `key` value as a top-level `"key"` in `manifest.template.json`
+   and rebuild, then pack again with the `.pem`. Pinning the key keeps the
+   ID stable across dev loads and repacks.
+
+**Host the artifacts.**
+
+- Upload the versioned `.crx` (for example `shadow-ai-monitor-0.6.1.crx`)
+  and an `updates.xml` to HTTPS:
+
+  ```xml
+  <?xml version='1.0' encoding='UTF-8'?>
+  <gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
+    <app appid='YOUR_EXTENSION_ID'>
+      <updatecheck codebase='https://extensions.example.com/shadow-ai-monitor-0.6.1.crx'
+                   version='0.6.1' />
+    </app>
+  </gupdate>
+  ```
+
+- Serve the `.crx` as `application/x-chrome-extension`. An S3 bucket works;
+  grant public read on the objects (a wildcard bucket policy, not per-object
+  ACLs, or every new release starts private).
+- Verify both URLs return 200 before pushing policy.
+
+**Push policy that actually updates.** `ExtensionInstallForcelist` installs
+the extension but, on its own, does not reliably make the browser poll your
+`updates.xml` again. Add an `ExtensionSettings` entry with
+`override_update_url` pointing at the same manifest:
+
+```json
+{
+  "YOUR_EXTENSION_ID": {
+    "installation_mode": "force_installed",
+    "update_url": "https://extensions.example.com/updates.xml"
+  }
+}
+```
+
+The extension also calls `chrome.runtime.requestUpdateCheck()` on a daily
+alarm, so a running browser asks for its update within a day of a release
+instead of waiting for a restart.
+
+## 8. Roll back a release
+
+Keep the previous `.crx` in the bucket. To roll back, re-point `updates.xml`
+at it with its version number and re-push policy if the version is pinned.
+The extension is stateless across versions except for `chrome.storage.local`
+(settings, the event queue and its retry state, the quarantine), and every
+schema change is additive, so a rollback does not lose queued events.
+
+## 9. Verify the deployment
+
+1. `chrome://policy` on a target machine shows the managed values once the
+   extension is installed (it lists only keys the installed version's
+   `managed-schema.json` declares).
+2. `chrome://extensions` shows the expected ID and version, **enabled** and
+   **forced**.
+3. The extension popup shows `governed`, the endpoint, and a delivery mode
+   (`full` if site access was granted, `limited` otherwise).
+4. Paste a test identifier on a registry site: expect the toast and an event
+   in the collector within a minute.
+5. With `defaultAction: block`, the same paste is stopped.
+
+## Browser support
+
+Chromium (Chrome, Edge) only, today. Firefox and Safari are not supported:
+the manifest, the MV3 service-worker model and the offscreen OCR document
+are Chromium-specific. A Firefox port needs at least the
+`globalThis.browser ?? globalThis.chrome` namespace shim, a gecko id with a
+Firefox managed-storage payload, AMO signing for distribution, and a
+replacement for `chrome.offscreen` before OCR works there. Safari needs a
+different extension model entirely. Standardize the fleet on Chrome or Edge
+for now (see `docs/COVERAGE.md`, "Surfaces beyond the browser").
 
 ---
 

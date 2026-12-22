@@ -57,7 +57,12 @@ Apache-2.0.
   never the unbounded sum of one OCR pass per image; the upload-wide block is
   the enforcement path that never races.
 - **Reports** a metadata event to any HTTPS endpoint you configure, with a
-  bearer token. No governance endpoint configured = local-only mode, where
+  bearer token. An optional enrollment handshake exchanges an admin-pushed
+  enrollment token for this browser profile's own revocable device
+  credential, so one device can be cut off without rotating the shared
+  token ([`docs/ENROLLMENT.md`](docs/ENROLLMENT.md)); the shared token keeps
+  working until enrollment succeeds. No governance endpoint configured =
+  local-only mode, where
   `allow` and `audit` degrade to `warn`. A governed collector must return the
   v1 JSON acknowledgement; a plain `200` with an HTML/empty body is held and
   retried, not treated as delivery.
@@ -190,6 +195,7 @@ dependency in this repo.
 ```
 manifest.template.json   manifest source; npm run build fills matches from the registry
 scripts/build.mjs        registry -> src/registry.js + manifest.json
+scripts/noise.mjs        detector false-positive report over a seeded corpus (npm run noise)
 src/pii-classes.js       identifier classes + validators (on-device)
 src/policy.js            policy model and merge rules
 src/events.js            metadata event envelope
@@ -205,7 +211,7 @@ src/options.html|js      settings
 src/popup.html|js        status
 registry/                the AI application catalogue (contribute here)
 tests/                   node --test
-docs/                    event schema and policy reference
+docs/                    event schema, policy, enrollment and governance reference
 ```
 
 ## Contributing

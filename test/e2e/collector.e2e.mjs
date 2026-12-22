@@ -142,3 +142,69 @@ test('every emitted event type is accepted and stored by the real collector, and
   assert.equal(stats.ingest.storageFailures, 0, 'no storage failure occurred');
   assert.deepEqual(stats.ingest.topRejectionReasons, [], 'no rejection reasons recorded');
 });
+
+// The enrollment path end to end: the extension exchanges an admin-minted
+// invitation at the REAL collector's /enroll, then reports with the device
+// credential instead of a shared token. One profile, one revocable badge.
+test('device enrollment: an invitation becomes this profile\'s credential and its events land', async (t) => {
+  const collector = await startCollector(t, cert, { token: TOKEN, adminToken: ADMIN });
+  // This repo's CI checks out the collector at a pinned SHA. Skip (rather
+  // than fail) until that pin includes device enrollment.
+  const probe = await fetch(`${collector.base}/api/enrollment-tokens`, {
+    headers: { authorization: `Bearer ${ADMIN}` },
+  });
+  if (probe.status === 404) {
+    t.skip('collector checkout predates device enrollment');
+    return;
+  }
+  assert.equal(probe.status, 200);
+  const profile = tmpdir('sam-collector-e2e-enroll-profile-');
+  const { context, worker } = await launchWithExtension({ chromium, profileDir: profile });
+  t.after(async () => {
+    await context.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+
+  // An administrator mints the invitation; the plaintext comes back once.
+  const inviteRes = await fetch(`${collector.base}/api/enrollment-tokens`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${ADMIN}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ note: 'e2e', ttlDays: 1 }),
+  });
+  assert.equal(inviteRes.status, 200);
+  const invite = await inviteRes.json();
+  assert.match(invite.token, /^saie_/);
+
+  // No shared token here: only the enrollment token is configured.
+  await configurePolicy(worker, {
+    governance: { endpoint: collector.url, enrollmentToken: invite.token },
+  });
+
+  const devices = await pollFor(async () => {
+    const rows = await api(collector, '/api/devices');
+    return rows.length ? rows : undefined;
+  }, { tries: 100, ms: 200 });
+  assert.ok(devices, 'the profile enrolled with the real collector');
+  assert.equal(devices.length, 1);
+  assert.equal(devices[0].platform, 'browser');
+  assert.equal(devices[0].revokedAt, null);
+  assert.equal('credentialHash' in devices[0], false, 'the fleet never exposes credential material');
+
+  const page = await context.newPage();
+  await page.route('https://chatgpt.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: MOCK_PAGE }));
+  await page.goto('https://chatgpt.com/', { waitUntil: 'load' });
+  await pasteTrusted(page, '#composer', 'PAN ABCDE1234F');
+  await flush(worker);
+
+  const stored = await pollFor(async () => {
+    const rows = await api(collector, '/api/events?type=paste&limit=10');
+    return rows.length ? rows : undefined;
+  }, { tries: 100, ms: 200 });
+  assert.ok(stored, 'the event arrived authenticated by the device credential');
+  assert.equal(stored[0].deviceId, devices[0].deviceId, 'the event names the enrolled profile');
+
+  const stats = await api(collector, '/api/stats?days=1');
+  assert.equal(stats.ingest.rejectedBatches, 0, 'nothing was refused');
+  assert.equal(stats.ingest.invalidEvents, 0);
+});

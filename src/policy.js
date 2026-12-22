@@ -26,6 +26,8 @@
       governance: {
         endpoint: '', // any HTTPS collector; empty = local-only
         token: '', // bearer token for the event endpoint
+        enrollmentToken: '', // exchanged for this device's own credential (docs/ENROLLMENT.md)
+        enrollmentUrl: '', // optional; defaults to the endpoint origin + /enroll
         policyToken: '', // optional separate token for the policy URL
         policyUrl: '', // optional remote policy document
         refreshMinutes: 15,

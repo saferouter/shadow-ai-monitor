@@ -12,7 +12,7 @@ remote policy document is merged on top. The defaults:
   "perClass": {},
   "uploadAction": "warn",
   "reportVisits": false,
-  "governance": { "endpoint": "", "token": "", "policyToken": "", "policyUrl": "", "refreshMinutes": 15 }
+  "governance": { "endpoint": "", "token": "", "enrollmentToken": "", "enrollmentUrl": "", "policyToken": "", "policyUrl": "", "refreshMinutes": 15 }
 }
 ```
 
@@ -26,6 +26,8 @@ remote policy document is merged on top. The defaults:
 | `reportVisits` | `true` sends one event per page load (default `false`) |
 | `governance.endpoint` | any HTTPS collector; empty = local-only |
 | `governance.token` | bearer token for the endpoint |
+| `governance.enrollmentToken` | exchanged once for this browser profile's own device credential — never used as an event bearer (`docs/ENROLLMENT.md`) |
+| `governance.enrollmentUrl` | optional; defaults to the endpoint origin + `/enroll` |
 | `governance.policyToken` | optional separate token for the policy URL |
 | `governance.policyUrl` | optional JSON policy document fetched every `refreshMinutes` |
 

@@ -106,7 +106,8 @@ export them at informational severity; the event itself is never dropped.
 ## Delivery
 
 - `POST` to the configured endpoint, `content-type: application/json`, optional
-  `authorization: Bearer <token>`.
+  `authorization: Bearer <token>` (a shared token, or this device's credential
+  when the deployment enrolls devices — see `docs/ENROLLMENT.md`).
 - Batches of up to 20 events, every minute while the queue is non-empty.
 - **A `200` is delivery only if it is the collector's JSON acknowledgement**
   (`content-type: application/json`, an object with a non-negative integer
