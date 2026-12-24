@@ -17,7 +17,9 @@
   from the network. Archives and other binaries are measured by size alone.
 
 The text is processed in the page and discarded. It is never stored and never
-sent anywhere.
+sent anywhere. Ordinary typed text and voice input are not accessed or
+inspected; native apps, IDE integrations and direct API traffic are outside the
+extension's scope.
 
 ## What is stored on your device
 
@@ -40,15 +42,23 @@ default).
 
 If no endpoint is configured, nothing leaves the device.
 
+Although prompt and document contents stay local, the event stream can still
+reveal employee behaviour: which AI services are used, when submissions occur,
+and which categories of sensitive information were detected.
+
 ## What is not collected
 
 - Prompt or file content, or the values that matched.
 - Browsing history or activity outside the registry sites.
-- Any data by a SafeRouter server. There are no third-party services.
+- Any data sent to a vendor-operated service by default. The extension does not
+  contact a SafeRouter-operated server.
 
-## Third parties
+## External services
 
-None. The extension contacts only the endpoint configured by the operator.
+The extension does not contact a vendor-operated service by default. If an
+organisation configures a governance endpoint, metadata events are sent to that
+endpoint. The endpoint may be operated by the organisation or by a service
+provider chosen by the organisation.
 
 ## Your choices
 

@@ -6,18 +6,28 @@
 [![Chrome Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](manifest.template.json)
 [![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodejs&logoColor=white)](package.json)
 
-An open-source browser agent for detecting and controlling sensitive
-information shared with AI services. Maintained by
+An open-source browser sensor for AI governance. Maintained by
 [SafeRouter](https://saferouter.in).
 
-Shadow AI Monitor helps organisations understand what employees submit to
-browser-based AI services, identify potential exposure of sensitive
-information, warn employees, optionally block submissions, and report activity
-to an external governance system.
+Shadow AI Monitor gives organisations visibility into supported paste,
+drag-and-drop and file-upload activity on registered browser-based AI services.
+It inspects supported content locally, warns employees, can apply browser-level
+blocking policies, and can report activity metadata to an external governance
+system. It does not inspect ordinary manually typed text, voice input, native
+desktop apps, IDE integrations or direct API calls.
 
 It runs locally in the browser, without requiring a central backend. You can
 use it independently, connect it to your own event collector, or integrate it
 with an AI governance platform.
+
+> **Scope at a glance**
+>
+> - Chrome and Edge only.
+> - Registered AI websites only.
+> - Paste, drop and file-input events only.
+> - No ordinary typed-text or voice-input capture.
+> - No native apps, IDEs or direct API traffic.
+> - Blocking is best-effort, not a network security boundary.
 
 [Documentation](docs/) · [Installation](#quick-start) ·
 [Architecture](#how-it-works) · [Coverage](docs/COVERAGE.md) ·
@@ -233,7 +243,9 @@ The extension is designed to minimise the information leaving the browser.
 | Daily liveness ping (device id, version, time) | Yes, when reporting is configured       |
 
 The event stream contains detection results and operational metadata, not the
-original content. See [`docs/PRIVACY.md`](docs/PRIVACY.md) and the
+original content. Even so, metadata can reveal employee behaviour: which AI
+services are used, when submissions occur, and which categories of sensitive
+information were detected. See [`docs/PRIVACY.md`](docs/PRIVACY.md) and the
 [threat model](docs/THREAT-MODEL.md).
 
 ---
@@ -386,8 +398,9 @@ See [`docs/POLICY.md`](docs/POLICY.md) and
 Shadow AI Monitor is deliberately a browser-level monitoring and control
 component, not a complete enterprise DLP or endpoint security solution.
 
-- **No keystroke monitoring** — text entered by typing is never captured.
-  Only supported submission events (paste, drop, file input) are inspected.
+- **No keystroke or voice monitoring** — text entered by typing or voice input
+  is never captured. Only supported submission events (paste, drop, file
+  input) are inspected.
 - **Browser only** — it does not monitor native desktop or mobile AI
   applications, embedded surfaces, the vendor's own browser extensions, or
   unmanaged devices.
