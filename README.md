@@ -1,5 +1,11 @@
 # Shadow AI Monitor
 
+[![test](https://github.com/saferouter/shadow-ai-monitor/actions/workflows/test.yml/badge.svg)](https://github.com/saferouter/shadow-ai-monitor/actions/workflows/test.yml)
+[![License](https://img.shields.io/github/license/saferouter/shadow-ai-monitor)](LICENSE)
+[![Version](https://img.shields.io/github/package-json/v/saferouter/shadow-ai-monitor)](CHANGELOG.md)
+[![Chrome Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](manifest.template.json)
+[![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodejs&logoColor=white)](package.json)
+
 An open-source browser agent for detecting and controlling sensitive
 information shared with AI services. Maintained by
 [SafeRouter](https://saferouter.in).
