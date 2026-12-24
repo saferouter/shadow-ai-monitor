@@ -454,7 +454,9 @@ try {
   await saveOptions(options, xdo);
   await waitForDeliveryMode(worker);
 
-  await pasteOnFakeChatGPT(aiPage, 'Aadhaar 2345 2345 2345 in a form');
+  // Verhoeff-valid Aadhaar: the recognizer rejects a checksum-failing shape
+  // under its own cue rather than letting it fall through as a bank number.
+  await pasteOnFakeChatGPT(aiPage, 'Aadhaar 2345 6789 0124 in a form');
   // The enqueue-time flush hits the failing sink and backs off; the event
   // stays queued for the old destination.
   const stranded = await pollUntil(async () => {
