@@ -4,6 +4,35 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 
 ## Unreleased
 
+### Changed
+
+- **Vendored detector refreshed to `indian-pii-recognizers` `4cb4dd4`**
+  (via `scripts/sync-pii.mjs`; the CI pin now tracks that commit). The
+  on-device engine grows from 14 to 26 identifier classes: it now also
+  counts Passport, Voter ID (EPIC), driving licence, CIN, LLPIN, TAN, DIN,
+  IEC, UTR, landline, ABHA address, PIN code, date of birth and heuristic
+  names and addresses, alongside the existing PAN, Aadhaar, GSTIN, IFSC,
+  UPI, mobile, ABHA, email, card and bank classes. They flow through the
+  unchanged count-based `SR.countMatches` API into the existing event
+  envelope and `perClass` policy, with no new fields sent off-device.
+- **Fewer shape-only false positives.** Eight classes are context-required
+  (`din`, `iec`, `utr`, `landline`, `pincode`, `dob`, `name`, `address`) and
+  emit no count without a relevant keyword nearby; explicit non-PII labels
+  (`Order ID`, `"ts":`, `SKU`, CSV headers) disqualify bank/mobile/IFSC/ABHA
+  shapes, and a checksum-failing Aadhaar or card shape under its own label
+  is no longer reinterpreted as a bank account. Strength now reflects
+  context for the expanded classes; the count-oriented API, its return
+  shape and all enforcement semantics are unchanged.
+- Public `SR.REGEX` and `SR.RECOGNIZERS[*].regex` properties return fresh
+  regex clones, so a consumer mutating `lastIndex` cannot affect detection.
+  The span-level `SR.detect`/`SR.redact` and metadata registry from the
+  library are vendored with it; the extension still uses counts only and
+  never retains matched content.
+- **Docs and settings list the full class set.** README and `docs/POLICY.md`
+  describe the 26 classes and their validation/context rules, and the
+  per-identifier override hint in the options page enumerates the accepted
+  class keys.
+
 ## 0.7.0 — 2026-12-22
 
 Recheck (2026-12-21) of the OCR feature branch (`686118d`): the upload

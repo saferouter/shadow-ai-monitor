@@ -31,6 +31,29 @@ remote policy document is merged on top. The defaults:
 | `governance.policyToken` | optional separate token for the policy URL |
 | `governance.policyUrl` | optional JSON policy document fetched every `refreshMinutes` |
 
+## Identifier classes
+
+`perClass` keys are the classes the vendored on-device recognizer reports —
+26 of them at this release:
+
+```text
+email creditcard aadhaar gstin iec pan abha_address upi landline mobile91
+mobile abha ifsc passport voter_id driving_licence cin llpin tan din dob
+address pincode name utr bank
+```
+
+Keys are case-sensitive lowercase class names. A key that names no class is
+harmless but never matches: policy is resolved against the classes a
+submission actually reports. Three classes carry a public check digit
+(`aadhaar`, `creditcard`, `gstin`) and reject shapes that fail it; the rest
+validate shape or plausible structure only. Eight classes are
+context-required (`din`, `iec`, `utr`, `landline`, `pincode`, `dob`, `name`,
+`address`) and produce no count at all without a relevant keyword nearby
+(±40 characters), which keeps ordinary 8-digit runs, six-digit numbers,
+dates and capitalised phrases from becoming policy matches. See the
+recognizers' README (vendored as `src/pii-classes.js`) for each class's
+format, validation and over-matching behaviour.
+
 ## Precedence
 
 Sources merge loosest to strictest:

@@ -94,8 +94,8 @@
     <label for="perSite">Per-site overrides (JSON)</label>
     <textarea id="perSite" placeholder='{"chatgpt.com": "block"}'></textarea>
     <label for="perClass">Per-identifier overrides (JSON)</label>
-    <textarea id="perClass" placeholder='{"aadhaar": "block", "email": "audit"}'></textarea>
-    <div class="hint">The strictest rule wins between site, class and default.</div>
+    <textarea id="perClass" placeholder='{"aadhaar": "block", "passport": "block", "name": "audit"}'></textarea>
+    <div class="hint">Keys are the on-device recognizer's class names — <code>email</code>, <code>creditcard</code>, <code>aadhaar</code>, <code>gstin</code>, <code>iec</code>, <code>pan</code>, <code>abha_address</code>, <code>upi</code>, <code>landline</code>, <code>mobile91</code>, <code>mobile</code>, <code>abha</code>, <code>ifsc</code>, <code>passport</code>, <code>voter_id</code>, <code>driving_licence</code>, <code>cin</code>, <code>llpin</code>, <code>tan</code>, <code>din</code>, <code>dob</code>, <code>address</code>, <code>pincode</code>, <code>name</code>, <code>utr</code> and <code>bank</code>. The strictest rule wins between site, class and default.</div>
     <label style="display:flex;align-items:center;gap:8px;margin-top:16px;font-weight:600">
       <input id="uploadScan" type="checkbox" style="width:auto">
       Scan file uploads on-device

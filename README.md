@@ -66,14 +66,25 @@ AI application does not automatically determine how employees can use it. See
 
 ### 2. Detects sensitive information on-device
 
-Recognises supported Indian PII and financial identifiers:
+Recognises 26 supported Indian PII and financial identifier classes:
 
-PAN · Aadhaar · GSTIN · UPI IDs · mobile numbers · ABHA · IFSC · bank account
-numbers · email addresses · payment card numbers
+PAN · Aadhaar · GSTIN · Passport · Voter ID (EPIC) · driving licence · CIN ·
+LLPIN · TAN · DIN · IEC · UTR · UPI IDs · IFSC codes · bank account numbers ·
+payment card numbers · mobile and landline numbers · email addresses · ABHA
+numbers and ABHA addresses · PIN codes · dates of birth · names · addresses
 
-- Uses format validation and check-digit validation where available.
+- Uses format and structural validation, and check-digit validation where a
+  public algorithm exists (Verhoeff for Aadhaar, Luhn for cards, mod-36 for
+  GSTIN). A shape that fails its check is rejected and can fall through to a
+  broader class.
+- Context-required classes (`din`, `iec`, `utr`, `landline`, `pincode`,
+  `dob`, `name`, `address`) are reported only when a relevant keyword appears
+  within a bounded window; shape-only candidates carrying an explicit non-PII
+  label (`Order ID`, `"ts":`, `SKU`, CSV `order_id`/`utr` headers) are
+  rejected.
 - Detection results include match-quality information, distinguishing
-  stronger validated matches from weaker pattern matches.
+  stronger check-digit- or context-vouched matches from weaker pattern
+  matches.
 - The underlying text and files are not transmitted to the governance system.
   Content is inspected locally and discarded after classification.
 
