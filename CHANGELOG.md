@@ -6,6 +6,26 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 
 ### Fixed
 
+- **Saving the options page no longer erases settings the form does not
+  manage.** The save merges over the stored overrides instead of
+  rebuilding them: `policyToken`, `refreshMinutes`, `reportVisits` and
+  any other stored field survive, legacy plaintext tokens ride the merge
+  into the sealed record, and a cleared token field clears the stored
+  secret.
+- **A harmless paste during the cold start is no longer cancelled.**
+  Blocking is content-conditional, so a paste whose scan finds no
+  identifier (and that is not oversize) can never need a policy decision:
+  it now flows during the cold-start window instead of being stopped and
+  recorded as blocked. Anything that could need enforcement (identifiers,
+  oversize text, files) still fails closed with the retry notice.
+- **Only trusted surfaces can discard held telemetry.** The
+  `sam:discard-quarantine` message refuses senders with a tab (content
+  scripts); the popup remains the only discard path.
+- **The Cloudflare example collector refuses to run open.** Without
+  `COLLECTOR_TOKEN` it answers 503 with configuration guidance, unless
+  `COLLECTOR_ALLOW_OPEN` is set explicitly.
+- Removed the unused `unescapePdfString` helper from `files.js`.
+
 - **Editors embedded in origin-less frames are monitored.** The manifest now
   carries `match_about_blank` and `match_origin_as_fallback`, and the content
   script attributes such frames to their creator origin (from

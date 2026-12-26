@@ -1167,6 +1167,18 @@ function handle(msg, sender, respond) {
     return;
   }
   if (msg && msg.type === 'sam:discard-quarantine') {
+    // Only trusted extension surfaces (the popup, the options page — however
+    // they are opened) may discard: a content script runs in the page's
+    // renderer and must never be able to delete held telemetry. The
+    // discriminator is the sender's origin, not the presence of a tab:
+    // extension pages can be opened as tabs too. getURL('') is the
+    // extension's URL prefix.
+    const fromExtensionPage = sender && typeof sender.url === 'string' &&
+      sender.url.startsWith(chrome.runtime.getURL(''));
+    if (!fromExtensionPage) {
+      respond({ ok: false, discarded: 0, error: 'content scripts may not discard' });
+      return;
+    }
     // A person has reviewed the stranded queue and chosen to discard it.
     // The count is recorded so the loss is never silent — it happened by
     // decision, and the decision is visible. In a managed deployment the

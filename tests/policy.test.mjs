@@ -259,6 +259,53 @@ test('composePolicy: managed identity wins over a remote one', () => {
   assert.deepEqual(remoteOnly.subject, { user: '', email: 'ops@corp.example' });
 });
 
+test('a saved options form preserves the fields it does not manage', () => {
+  // policyToken, refreshMinutes and reportVisits are not in the form; a
+  // save that rebuilt the overrides wholesale used to erase them.
+  const existing = {
+    defaultAction: 'audit',
+    reportVisits: true,
+    perSite: { 'old.example': 'warn' },
+    governance: {
+      endpoint: 'https://old.example/events',
+      policyToken: 'ptok-secret',
+      refreshMinutes: 30,
+    },
+  };
+  const form = {
+    defaultAction: 'block',
+    uploadAction: 'warn',
+    uploadScan: true,
+    perSite: { 'new.example': 'block' },
+    perClass: { pan: 'block' },
+    governance: { endpoint: 'https://new.example/events', enrollmentUrl: '', policyUrl: '' },
+    secrets: { token: 'new-tok', enrollmentToken: '' },
+  };
+  const { overrides, secrets } = SR.mergeSavedPolicy(existing, form, {});
+  assert.equal(overrides.reportVisits, true, 'reportVisits survives a save');
+  assert.equal(overrides.governance.refreshMinutes, 30, 'refreshMinutes survives a save');
+  assert.equal(overrides.defaultAction, 'block', 'the form wins on what it edits');
+  assert.deepEqual(overrides.perSite, { 'new.example': 'block' });
+  assert.equal(overrides.governance.endpoint, 'https://new.example/events');
+  assert.equal(overrides.governance.token, undefined, 'tokens live in the sealed record');
+  assert.equal(secrets.token, 'new-tok', 'the form token is sealed');
+  assert.equal(secrets.enrollmentToken, undefined, 'a cleared field clears the stored secret');
+  assert.equal(secrets.policyToken, 'ptok-secret', 'policyToken is preserved into the sealed record');
+  assert.equal(overrides.governance.policyToken, undefined, 'and stripped from the readable overrides');
+});
+
+test('a save carries legacy plaintext tokens into the sealed record', () => {
+  const existing = { governance: { endpoint: 'https://x.example', policyToken: 'ptok' } };
+  const { overrides, secrets } = SR.mergeSavedPolicy(existing, {
+    defaultAction: 'warn', uploadAction: 'warn', uploadScan: true,
+    perSite: {}, perClass: {},
+    governance: { endpoint: 'https://x.example', enrollmentUrl: '', policyUrl: '' },
+    secrets: {},
+  }, {});
+  assert.equal(secrets.policyToken, 'ptok');
+  assert.equal(overrides.governance.policyToken, undefined);
+});
+
 test('endpoint URLs are https anywhere, http only on loopback', () => {
   assert.equal(SR.isEndpointUrl('https://collector.corp.example/events'), true);
   assert.equal(SR.isEndpointUrl('http://localhost:8787/events'), true, 'local development');

@@ -487,8 +487,20 @@
     try { text = (e.clipboardData && e.clipboardData.getData('text/plain')) || ''; } catch (err) { text = ''; }
     if (!clipFiles.length && !text) return;
     if (!policyReady) {
-      stopEvent(e);
-      pendingSubmissions.push({ kind: 'paste', files: clipFiles, text });
+      // Fail closed only when the submission could need enforcement (P3-4).
+      // Scanning needs no policy, and blocking is content-conditional
+      // (P3-1): a paste with no detected identifier — and not oversize — is
+      // never acted on under any policy, so cancelling it would stop the
+      // user's submission and inflate the block record for nothing. Files
+      // (an upload-wide decision) and anything the scan flags still fail
+      // closed.
+      const prescan = clipFiles.length ? null : SR.scanPII(text);
+      if (!(prescan && prescan.total === 0 && text.length <= MAX_PASTE_CHARS)) {
+        stopEvent(e);
+        pendingSubmissions.push({ kind: 'paste', files: clipFiles, text });
+        return;
+      }
+      handleText('paste', text, () => {}, {});
       return;
     }
     handlePasteData(clipFiles, text, () => stopEvent(e));
@@ -787,8 +799,16 @@
     } catch (err) { return; }
     if (!files.length && !text) return;
     if (!policyReady) {
-      stopEvent(e);
-      pendingSubmissions.push({ kind: 'drop', files, text });
+      // Same fail-closed rule as pastes: a file-less drop whose scan finds
+      // nothing (and that is not oversize) needs no enforcement decision
+      // under any policy and flows without being cancelled.
+      const prescan = files.length ? null : SR.scanPII(text);
+      if (!(prescan && prescan.total === 0 && text.length <= MAX_PASTE_CHARS)) {
+        stopEvent(e);
+        pendingSubmissions.push({ kind: 'drop', files, text });
+        return;
+      }
+      handleText('drop', text, () => {}, {});
       return;
     }
     handleDropData(files, text, () => stopEvent(e));

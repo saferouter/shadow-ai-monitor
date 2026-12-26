@@ -344,6 +344,27 @@ test('legacy plaintext tokens and credentials are migrated to sealed records', a
   assert.equal(cred, 'cred-xyz', 'the credential survived the migration and the restart');
 });
 
+test('a content script cannot discard the quarantine; a trusted surface can', async () => {
+  // discard deletes held telemetry: it is a popup decision, never one the
+  // page's renderer can trigger.
+  const w = makeWorker({
+    stored: {
+      'eventQueue:quarantined': { destination: 'https://org-a.example', events: [pasteEvent('held-1')] },
+      quarantineStats: { discardedTotal: 0 },
+    },
+  });
+  await w.settle();
+  const fromContentScript = await w.send({ type: 'sam:discard-quarantine' }); // sender has a tab
+  assert.equal(fromContentScript.ok, false, 'refused');
+  assert.equal(fromContentScript.error, 'content scripts may not discard');
+  await w.settle();
+  assert.ok(w.state.local['eventQueue:quarantined'], 'nothing was discarded');
+  const fromPopup = await w.send({ type: 'sam:discard-quarantine' }, { url: 'chrome-extension://test-extension/src/popup.html' }); // extension page: no tab
+  assert.equal(fromPopup.ok, true, 'a trusted surface may discard');
+  await w.settle();
+  assert.equal(w.state.local['eventQueue:quarantined'], undefined, 'discarded');
+});
+
 test('a cold wake does not drop the first event', async () => {
   const w = makeWorker({
     managed: { governance: { endpoint: 'https://gov.example', token: 't' }, defaultAction: 'block' },
@@ -706,7 +727,7 @@ test('the discard action records the count and clears the quarantine (local depl
   await w.settle();
   assert.ok(w.state.local['eventQueue:quarantined'], 're-pointing parked the old queue');
 
-  const resp = await w.send({ type: 'sam:discard-quarantine' });
+  const resp = await w.send({ type: 'sam:discard-quarantine' }, { url: 'chrome-extension://test-extension/src/popup.html' });
   await w.settle();
   assert.equal(resp.ok, true);
   assert.equal(resp.discarded, 2);
@@ -726,7 +747,7 @@ test('a managed deployment refuses to discard quarantined events (P2-13)', async
   const policyResp = await w.send({ type: 'sam:policy-request' });
   assert.equal(policyResp.managed, true, 'the popup can hide the discard control');
 
-  const resp = await w.send({ type: 'sam:discard-quarantine' });
+  const resp = await w.send({ type: 'sam:discard-quarantine' }, { url: 'chrome-extension://test-extension/src/popup.html' });
   await w.settle();
   assert.equal(resp.ok, false);
   assert.equal(resp.error, 'managed');
@@ -812,7 +833,7 @@ test('a discard concurrent with quarantine parking neither loses nor double-coun
   // Start the re-point (which parks both events) and immediately request
   // a discard; both go through the quarantine critical section.
   const changed = w.storageChange({ policyOverrides: { newValue: orgB } }, "local");
-  const discarded = w.send({ type: 'sam:discard-quarantine' });
+  const discarded = w.send({ type: 'sam:discard-quarantine' }, { url: 'chrome-extension://test-extension/src/popup.html' });
   await changed;
   const resp = await discarded;
   await w.settle();

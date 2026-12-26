@@ -76,6 +76,44 @@
   // that is only partly checked) must never be silently allowed — the
   // record is the stricter of the policy decision and a warn.
   SR.strictestAction = strictest;
+
+  // The options form manages a subset of the stored overrides. A save must
+  // overlay exactly what the form edits and preserve the rest — a form
+  // without `policyToken`, `refreshMinutes` or `reportVisits` must not
+  // erase values an administrator tool or an older release stored there.
+  // Token fields ride the sealed secret record: the form's values win (a
+  // cleared field clears the stored secret), a field the form does not
+  // carry (policyToken) survives, and a legacy plaintext value is carried
+  // into the sealed record and stripped from the readable overrides.
+  SR.mergeSavedPolicy = function (existing, form, secrets) {
+    const base = existing && typeof existing === 'object' && !Array.isArray(existing)
+      ? existing
+      : {};
+    const out = Object.assign({}, base);
+    out.defaultAction = form.defaultAction;
+    out.uploadAction = form.uploadAction;
+    out.uploadScan = form.uploadScan;
+    out.perSite = form.perSite;
+    out.perClass = form.perClass;
+    const gov = Object.assign({}, base.governance || {});
+    const sealed = Object.assign({}, secrets || {});
+    for (const k of ['endpoint', 'enrollmentUrl', 'policyUrl']) {
+      if (form.governance && Object.prototype.hasOwnProperty.call(form.governance, k)) {
+        gov[k] = form.governance[k] || ''; // an emptied field clears the stored one
+      }
+    }
+    for (const k of ['token', 'enrollmentToken', 'policyToken']) {
+      if (form.secrets && Object.prototype.hasOwnProperty.call(form.secrets, k)) {
+        if (form.secrets[k]) sealed[k] = form.secrets[k];
+        else delete sealed[k];
+      } else if (typeof gov[k] === 'string' && gov[k]) {
+        sealed[k] = gov[k];
+      }
+      delete gov[k];
+    }
+    out.governance = gov;
+    return { overrides: out, secrets: sealed };
+  };
   const nonEmpty = (o) => Boolean(o) && typeof o === 'object' && Object.keys(o).length > 0;
 
   // Identity (a monitored person's name/email on the event stream) is

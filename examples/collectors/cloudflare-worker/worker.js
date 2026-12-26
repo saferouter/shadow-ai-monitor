@@ -7,7 +7,9 @@
 // retryable failure and holds the batch.
 //
 // Optional secrets / bindings:
-//   COLLECTOR_TOKEN   bearer the agent sends (unset = open ingest)
+//   COLLECTOR_TOKEN   bearer the agent sends (REQUIRED: an unconfigured
+//                     collector refuses to run open unless
+//                     COLLECTOR_ALLOW_OPEN is set explicitly)
 //   DEDUPE_KV         KV namespace for eventId dedupe (best effort)
 //   LOG_INGEST_URL    durable sink (Better Stack / Axiom / Loki push)
 //   LOG_INGEST_TOKEN  bearer for the sink
@@ -36,6 +38,12 @@ export default {
     if (url.pathname !== '/events') return json(404, { error: 'not found' });
 
     const given = (/^bearer\s+(.+)$/i.exec(request.headers.get('authorization') || '') || [])[1] || '';
+    if (!env.COLLECTOR_TOKEN && !env.COLLECTOR_ALLOW_OPEN) {
+      // Fail closed: an unconfigured deployment is a misconfiguration, not
+      // an open endpoint. Set COLLECTOR_TOKEN, or set COLLECTOR_ALLOW_OPEN
+      // explicitly to accept anonymous events.
+      return json(503, { error: 'collector not configured: set COLLECTOR_TOKEN (or COLLECTOR_ALLOW_OPEN to accept anonymous events)' });
+    }
     if (env.COLLECTOR_TOKEN && given !== env.COLLECTOR_TOKEN) {
       return json(401, { error: 'unauthorized' });
     }

@@ -132,6 +132,23 @@ test('the n8n template is valid JSON with a complete acknowledgement', () => {
   for (const field of ['accepted', 'duplicates', 'invalid', 'storageFailed', 'errors']) {
     assert.match(respond.parameters.responseBody, new RegExp(field), `ack includes ${field}`);
   }
+  // The store runs BEFORE the acknowledgement: an acknowledged batch must
+  // have been persisted, not merely received.
+  const order = workflow.nodes.map((n) => n.name);
+  assert.ok(order.indexOf('Store Batch (demo)') < order.indexOf('Acknowledge Batch'),
+    'the store node runs before the response node');
+  const webhook = workflow.connections['Webhook Receiver'];
+  assert.equal(webhook.main[0][0].node, 'Store Batch (demo)', 'the webhook feeds the store');
+});
+
+test('the cloudflare worker refuses to run open unless explicitly allowed', async () => {
+  // An unconfigured deployment is a misconfiguration, not an open ingest.
+  const noToken = await worker.fetch(post(envelope([event()])), env({ COLLECTOR_TOKEN: undefined }));
+  assert.equal(noToken.status, 503, 'no token, no explicit allow: refused');
+  assert.match((await noToken.json()).error, /COLLECTOR_TOKEN/);
+  // Explicitly allowed: anonymous events are accepted (token explicitly unset).
+  const allowed = await worker.fetch(post(envelope([event()])), env({ COLLECTOR_TOKEN: undefined, COLLECTOR_ALLOW_OPEN: '1' }));
+  assert.equal(allowed.status, 200);
 });
 
 test('the local collector acks, dedupes and writes NDJSON', async (t) => {

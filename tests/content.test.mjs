@@ -565,6 +565,20 @@ test('blocking listeners live on window and stop immediate propagation (P2-8)', 
   assert.ok(page.listeners.change && page.listeners.change.length === 1);
 });
 
+test('a harmless paste during the cold start flows without being cancelled', async () => {
+  // Blocking is content-conditional (P3-1): a paste with no detected
+  // identifier is never acted on under any policy, so the cold-start fail
+  // closed stop must not apply to it — cancelling harmless text used to
+  // inflate the block record with submissions the site never received.
+  const page = makePage(SR.defaultPolicy());
+  // Fire before either the cache read or the policy reply has run.
+  const event = pasteEvent({ getData: () => 'nothing sensitive here' });
+  page.fire('paste', event);
+  await settle();
+  assert.equal(event.prevented, 0, 'a harmless paste is not cancelled');
+  assert.equal(page.sent.length, 0, 'and not reported (there is nothing to report)');
+});
+
 test('early submissions fail closed and are reported blocked with a retry message (P3-4)', async () => {
   const policy = SR.mergePolicy(SR.defaultPolicy(), { perClass: { mobile: 'warn' } });
   const page = makePage(policy);

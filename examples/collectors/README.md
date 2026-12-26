@@ -75,7 +75,9 @@ field, or older collectors would reject it.
 
 ```bash
 cd examples/collectors/cloudflare-worker
-npx wrangler secret put COLLECTOR_TOKEN     # the bearer the agent will send
+npx wrangler secret put COLLECTOR_TOKEN     # the bearer the agent will send (required:
+                                            # without it the worker refuses to run open
+                                            # unless COLLECTOR_ALLOW_OPEN is set)
 npx wrangler secret put LOG_INGEST_URL      # where events are kept
 npx wrangler secret put LOG_INGEST_TOKEN
 npx wrangler deploy

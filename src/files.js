@@ -524,14 +524,6 @@
     return s;
   }
 
-  function unescapePdfString(s) {
-    return s.replace(/\\([0-7]{1,3}|.)/g, (all, esc) => {
-      if (/^[0-7]+$/.test(esc)) return String.fromCharCode(parseInt(esc, 8));
-      const map = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
-      return map[esc] !== undefined ? map[esc] : esc;
-    });
-  }
-
   // ---- Office Open XML (DOCX / XLSX / PPTX) ------------------------------
   //
   // These are zip containers. A minimal reader walks the central directory,

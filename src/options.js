@@ -361,7 +361,12 @@
       const endpoint = validateEndpoint($('endpoint').value.trim(), 'Event endpoint');
       const enrollmentUrl = validateEndpoint($('enrollmentUrl').value.trim(), 'Enrollment URL');
       const policyUrl = validateEndpoint($('policyUrl').value.trim(), 'Remote policy URL');
-      const overrides = {
+      const existing = await chrome.storage.local.get(['policyOverrides', 'policySecrets']);
+      let openedSecrets = {};
+      try {
+        openedSecrets = (await window.SR.openValue(existing.policySecrets)) || {};
+      } catch (e) { /* no sealed record */ }
+      const form = {
         defaultAction: $('defaultAction').value,
         uploadAction: $('uploadAction').value,
         uploadScan: $('uploadScan').checked,
@@ -369,29 +374,27 @@
         perClass: parseJson($('perClass').value, 'per-identifier overrides'),
         governance: {
           endpoint,
-          token: $('token').value,
-          enrollmentToken: $('enrollmentToken').value,
           enrollmentUrl,
           policyUrl,
         },
+        // Only the fields the form edits ride the sealed record; values the
+        // form does not manage (policyToken) are preserved by the merge.
+        secrets: {
+          token: $('token').value,
+          enrollmentToken: $('enrollmentToken').value,
+        },
       };
-      // Secrets are sealed at rest: the tokens ride in their own encrypted
-      // record, never inside the readable overrides (content scripts can
-      // read storage.local; they cannot reach the extension origin's
-      // IndexedDB where the key lives). Without WebCrypto the previous
-      // plaintext path remains so the values are not lost.
-      const SECRET_KEYS = ['token', 'enrollmentToken', 'policyToken'];
-      const secretsOut = {};
-      for (const k of SECRET_KEYS) {
-        const v = overrides.governance[k];
-        if (typeof v === 'string' && v) secretsOut[k] = v;
-        delete overrides.governance[k];
-      }
+      // Merge over what is stored (never reset what the form does not
+      // manage) and seal the secrets at rest.
+      const { overrides, secrets: secretsOut } =
+        window.SR.mergeSavedPolicy(existing.policyOverrides, form, openedSecrets);
       const sealed = await window.SR.sealValue(secretsOut);
       if (sealed) {
         await chrome.storage.local.set({ policyOverrides: overrides, policySecrets: sealed });
       } else {
-        overrides.governance = Object.assign(overrides.governance, secretsOut);
+        // Without WebCrypto the legacy plaintext path remains so the
+        // values are not lost.
+        overrides.governance = Object.assign(overrides.governance || {}, secretsOut);
         await chrome.storage.local.set({ policyOverrides: overrides });
       }
       const granted = await requestSiteAccess([endpoint, enrollmentUrl, policyUrl]);

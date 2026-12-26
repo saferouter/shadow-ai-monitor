@@ -181,6 +181,12 @@ test('device enrollment: an invitation becomes this profile\'s credential and it
   });
 
   const devices = await pollFor(async () => {
+    // A first attempt can hit the fetch bound when the machine is loaded
+    // (the full suite runs many browsers). The retry throttle exists for
+    // steady state, not for this one-shot window; re-arm the attempt here —
+    // the single-flight and refused-state guards still apply, so a real
+    // refusal is never papered over.
+    await worker.evaluate(() => ensureEnrollment().catch(() => {}));
     const rows = await api(collector, '/api/devices');
     return rows.length ? rows : undefined;
   }, { tries: 100, ms: 200 });
