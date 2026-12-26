@@ -825,7 +825,21 @@ async function flushNow(force) {
   if (!result.deferred || result.paused) await recordFlush(result);
 }
 
-chrome.runtime.onInstalled.addListener(() => { ready(); });
+chrome.runtime.onInstalled.addListener((details) => {
+  // First run: open the plain-language onboarding once. An update or a
+  // re-enable never re-runs the tour; an upgrade keeps whatever detection
+  // configuration (or its implicit default) the user already had.
+  if (details && details.reason === 'install') {
+    try {
+      chrome.storage.local.get('onboardedAt', ({ onboardedAt } = {}) => {
+        if (!onboardedAt) {
+          chrome.tabs.create({ url: chrome.runtime.getURL('src/onboarding.html') });
+        }
+      });
+    } catch (e) { /* a tab could not be opened: the popup still explains */ }
+  }
+  ready();
+});
 chrome.runtime.onStartup.addListener(() => { ready(); });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {

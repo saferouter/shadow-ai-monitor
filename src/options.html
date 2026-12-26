@@ -6,8 +6,9 @@
   <style>
     :root { color-scheme: dark; }
     body { margin: 0; padding: 32px; background: #0a0e1a; color: #e5e7eb; font: 15px/1.55 system-ui, sans-serif; }
-    main { max-width: 720px; margin: 0 auto; }
+    main { max-width: 780px; margin: 0 auto; }
     h1 { font-size: 1.5rem; margin: 0 0 4px; }
+    h2 { font-size: 1.02rem; margin: 0 0 6px; font-weight: 600; }
     p.lead { color: #97a3b8; margin: 0 0 28px; }
     fieldset { border: 1px solid #26304a; border-radius: 10px; padding: 18px 20px; margin: 0 0 20px; }
     legend { padding: 0 6px; font-weight: 600; color: #22d3ee; }
@@ -24,11 +25,26 @@
     button { padding: 10px 22px; border-radius: 8px; border: 0; font: inherit; font-weight: 600; cursor: pointer; }
     button.primary { background: #22d3ee; color: #0a0e1a; }
     button.ghost { background: transparent; color: #97a3b8; border: 1px solid #33405f; }
-    #status { color: #34d399; font-size: 0.9rem; }
+    #status, #detectionStatus { color: #34d399; font-size: 0.9rem; }
     footer { margin-top: 36px; padding-top: 16px; border-top: 1px solid #26304a; color: #7c8aa3; font-size: 0.84rem; }
     footer a { color: #22d3ee; text-decoration: none; }
     footer a:hover { text-decoration: underline; }
     footer .sep { margin: 0 7px; color: #33405f; }
+    /* What to detect */
+    .region { border: 1px solid #26304a; border-radius: 10px; padding: 12px 14px; margin: 10px 0; }
+    .region .head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .region .head .name { font-weight: 600; min-width: 130px; }
+    .region .head .count { color: #7c8aa3; font-size: 0.82rem; }
+    .region select { width: auto; }
+    .region .hint { margin: 6px 0 0; }
+    .classes { margin-top: 10px; display: none; }
+    .region.custom .classes { display: block; }
+    .cat { margin: 8px 0 2px; font-weight: 600; font-size: 0.85rem; color: #22d3ee; }
+    .cls { display: flex; gap: 8px; align-items: baseline; padding: 3px 0 3px 6px; }
+    .cls input { width: auto; }
+    .cls .t { font-weight: 600; font-size: 0.9rem; }
+    .cls .d { color: #7c8aa3; font-size: 0.82rem; }
+    .cls .d .badge { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid #33405f; border-radius: 999px; font-size: 0.74rem; color: #97a3b8; }
   </style>
 </head>
 <body>
@@ -41,35 +57,23 @@
   </p>
 
   <p class="lead" id="managedNotice" style="display:none;font-size:0.9rem;border:1px solid #f59e0b;border-radius:10px;padding:12px 14px;color:#fbbf24">
-    <strong>Managed by your organisation.</strong> Policy is pushed by your administrator and takes precedence over these settings.
+    <strong>Managed by your organisation.</strong> Policy is pushed by your administrator and takes precedence over the policy settings below. What to detect remains your choice.
   </p>
 
-  <fieldset>
-    <legend>Governance system (optional)</legend>
-    <label for="endpoint">Event endpoint</label>
-    <input id="endpoint" type="url" placeholder="https://governance.example.com/ai/events">
-    <div class="hint">Any endpoint that accepts the JSON envelope in <code>docs/EVENT-SCHEMA.md</code>. Must be <code>https://</code>; plain <code>http://</code> is accepted only on <code>localhost</code>/<code>127.0.0.1</code> for local development. Empty = local-only mode: the agent warns but reports nowhere.</div>
-    <label for="token">Bearer token</label>
-    <input id="token" type="password" autocomplete="off" placeholder="optional">
-    <label for="enrollmentToken">Enrollment token</label>
-    <input id="enrollmentToken" type="password" autocomplete="off" placeholder="optional">
-    <div class="hint">Exchanged once for this browser profile's own device credential (<code>docs/ENROLLMENT.md</code>). It is never used to send events. A device credential can be revoked individually; the shared bearer token above cannot.</div>
-    <label for="enrollmentUrl">Enrollment URL</label>
-    <input id="enrollmentUrl" type="url" placeholder="https://governance.example.com/enroll">
-    <div class="hint">Optional. Defaults to the event endpoint's origin + <code>/enroll</code>.</div>
-    <label for="policyUrl">Remote policy URL</label>
-    <input id="policyUrl" type="url" placeholder="https://governance.example.com/ai/policy.json">
-    <div class="hint">Optional JSON policy merged over the local settings below (see <code>docs/POLICY.md</code>).</div>
-    <div class="hint" style="margin-top:10px">
-      Saving asks for <strong>site access</strong> to the configured origins only. With it, reports
-      reach your collector regardless of its CORS configuration. Without it, delivery still
-      works against collectors that send permissive CORS headers (limited mode — the popup
-      shows which is in effect). Nothing is granted for any other site.
+  <fieldset id="detectionFieldset">
+    <legend>What to detect</legend>
+    <div class="hint" style="margin:0 0 6px">Pick the regions (and Global classes) relevant to you — several can be on at once. <strong>Recommended</strong> enables a sensible, high-confidence set of commonly encountered identifiers. <strong>Comprehensive</strong> enables every identifier the region supports, which can mean more false positives. <strong>Custom</strong> lets you pick classes one by one.</div>
+    <div id="regions"></div>
+    <div class="hint" style="margin-top:8px">Detected identifiers are counted on your device; changing this takes effect immediately — no reload or reinstall needed.</div>
+    <div class="actions">
+      <button id="saveDetection" class="primary">Save detection settings</button>
+      <button id="resetDetection" class="ghost">Reset to the original scope</button>
+      <span id="detectionStatus"></span>
     </div>
   </fieldset>
 
   <fieldset>
-    <legend>Policy</legend>
+    <legend>What happens when something is detected</legend>
     <div class="row">
       <div>
         <label for="defaultAction">Default action</label>
@@ -79,6 +83,7 @@
           <option value="audit">Record silently</option>
           <option value="allow">Allow</option>
         </select>
+        <div class="hint">Applies to pasted and dragged text on supported AI sites.</div>
       </div>
       <div>
         <label for="uploadAction">File drop / upload</label>
@@ -95,7 +100,7 @@
     <textarea id="perSite" placeholder='{"chatgpt.com": "block"}'></textarea>
     <label for="perClass">Per-identifier overrides (JSON)</label>
     <textarea id="perClass" placeholder='{"aadhaar": "block", "passport": "block", "name": "audit"}'></textarea>
-    <div class="hint">Keys are the on-device recognizer's class names — <code>email</code>, <code>creditcard</code>, <code>aadhaar</code>, <code>gstin</code>, <code>iec</code>, <code>pan</code>, <code>abha_address</code>, <code>upi</code>, <code>landline</code>, <code>mobile91</code>, <code>mobile</code>, <code>abha</code>, <code>ifsc</code>, <code>passport</code>, <code>voter_id</code>, <code>driving_licence</code>, <code>cin</code>, <code>llpin</code>, <code>tan</code>, <code>din</code>, <code>dob</code>, <code>address</code>, <code>pincode</code>, <code>name</code>, <code>utr</code> and <code>bank</code> (as mapped from <code>@saferouter/pii-recognizers</code> in <code>src/detection.js</code>). The strictest rule wins between site, class and default.</div>
+    <div class="hint">Keys are the class names used in events — every identifier in "What to detect" above shows its own class name (for example <code>aadhaar</code>, <code>pan</code>, <code>ssn</code>, <code>nric</code>, <code>email</code>, <code>creditcard</code>). The strictest rule wins between site, class and default.</div>
     <label style="display:flex;align-items:center;gap:8px;margin-top:16px;font-weight:600">
       <input id="uploadScan" type="checkbox" style="width:auto">
       Scan file uploads on-device
@@ -103,9 +108,34 @@
     <div class="hint">Reads text-like files and PDFs you drop or select (first 5 MB) to count identifiers, exactly like pastes. Images are OCR'd on-device — a packaged engine runs in an extension-owned page under a pixel budget of its own; nothing is fetched from the network, and contents are discarded after counting. A per-identifier block on an upload remains best-effort: the scan — and for images the OCR — takes time, so "Block the upload" above is the action that never races.</div>
   </fieldset>
 
+  <fieldset>
+    <legend>Governance system (optional)</legend>
+    <div class="hint" style="margin:0 0 6px">The extension works fully on its own: detection, warnings and blocking never need a server. Configure this section only if you also want activity metadata delivered to a governance system.</div>
+    <label for="endpoint">Event endpoint</label>
+    <input id="endpoint" type="url" placeholder="https://governance.example.com/ai/events">
+    <div class="hint">Any endpoint that accepts the JSON envelope in <code>docs/EVENT-SCHEMA.md</code>. Must be <code>https://</code>; plain <code>http://</code> is accepted only on <code>localhost</code>/<code>127.0.0.1</code> for local development. Empty = local-only mode: the agent warns but reports nowhere.</div>
+    <label for="token">Bearer token</label>
+    <input id="token" type="password" autocomplete="off" placeholder="optional">
+    <label for="enrollmentToken">Enrollment token</label>
+    <input id="enrollmentToken" type="password" autocomplete="off" placeholder="optional">
+    <div class="hint">Exchanged once for this browser profile's own device credential (<code>docs/ENROLLMENT.md</code>). It is never used to send events. A device credential can be revoked individually; the shared bearer token above cannot.</div>
+    <label for="enrollmentUrl">Enrollment URL</label>
+    <input id="enrollmentUrl" type="url" placeholder="https://governance.example.com/enroll">
+    <div class="hint">Optional. Defaults to the event endpoint's origin + <code>/enroll</code>.</div>
+    <label for="policyUrl">Remote policy URL</label>
+    <input id="policyUrl" type="url" placeholder="https://governance.example.com/ai/policy.json">
+    <div class="hint">Optional JSON policy merged over the local settings above (see <code>docs/POLICY.md</code>).</div>
+    <div class="hint" style="margin-top:10px">
+      Saving asks for <strong>site access</strong> to the configured origins only. With it, reports
+      reach your collector regardless of its CORS configuration. Without it, delivery still
+      works against collectors that send permissive CORS headers (limited mode — the popup
+      shows which is in effect). Nothing is granted for any other site.
+    </div>
+  </fieldset>
+
   <div class="actions">
-    <button id="save" class="primary">Save</button>
-    <button id="reset" class="ghost">Reset</button>
+    <button id="save" class="primary">Save policy &amp; governance</button>
+    <button id="reset" class="ghost">Reset policy</button>
     <button id="grant" class="ghost">Grant site access</button>
     <span id="status"></span>
   </div>
@@ -119,6 +149,8 @@
     <div id="appVersion" style="margin-top:10px;color:#5b6880;font-size:0.78rem"></div>
   </footer>
 </main>
+<script src="pii-recognizers.js"></script>
+<script src="detection.js"></script>
 <script src="policy.js"></script>
 <script src="options.js"></script>
 </body>

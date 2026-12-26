@@ -1,50 +1,365 @@
 /*
- * Shadow AI Monitor — detection scope and result adaptation.
+ * Shadow AI Monitor — detection scope, user configuration and result
+ * adaptation.
  *
  * The recognizers come from @saferouter/pii-recognizers (pinned to an exact
  * Git commit in package.json and bundled locally as src/pii-recognizers.js
  * by scripts/build.mjs). Nothing here re-implements detection: this file is
  * the single adapter between the canonical package and the Monitor.
  *
- * Scope: the Monitor enables exactly the classes it has always reported —
- * the Indian identifier classes plus the global email, payment-card and
- * date-of-birth recognizers. The package ships more (US, Singapore and
- * European regional classes, generic phone and IBAN) but those stay OFF:
- * enabling a region or a new global class is a deliberate, reviewed change.
- * Widen DETECTION_CLASSES (per class) or switch to an explicit
- * `regions: [...]` scope (whole region) when that change is made.
+ * ── User-facing detection configuration ─────────────────────────────────
+ * People choose WHAT the extension looks for; policy (a separate model in
+ * policy.js) chooses what HAPPENS when it finds it. The configuration is a
+ * plain object stored in chrome.storage.local as `detectionConfig`:
  *
- * The package renamed a few identifiers; SR.CLASS_MAP maps results back to
- * the class names the Monitor's perClass policy schema, event payload and
- * documentation have always used, so the Collector contract is unchanged.
+ *   {
+ *     schemaVersion: 1,
+ *     regions: { IN: 'recommended', US: 'comprehensive', SG: 'custom' },
+ *     global: 'recommended',
+ *     custom: { IN: ['pan', 'aadhaar'], global: ['email', 'iban'] },
+ *   }
+ *
+ * - regions: profile per selected region ('recommended' | 'comprehensive' |
+ *   'custom'); regions not selected contribute nothing. Region selection is
+ *   deliberately NOT exclusive — a business can detect several regions.
+ * - global: the same three profiles for the package's global classes
+ *   (email, payment card, date of birth, IBAN, international phone).
+ * - custom: per-region/global class lists used when that scope's profile is
+ *   'custom'. Classes are the canonical package's ids.
+ *
+ * The effective detection set is the UNION of every selected region's
+ * profile classes and the global profile classes; a class is never
+ * duplicated, and the package resolves the final set. The settings UI is
+ * derived from the package registry (SR.RECOGNIZERS metadata) — there is no
+ * second PII catalogue here: profile lists reference registry ids, and
+ * every id is validated against the live registry before it is enabled.
+ *
+ * Upgrade default: a missing stored configuration (every install from
+ * before configurable detection, and a brand-new install before onboarding
+ * writes one) resolves to the pre-configuration scope — the Indian classes
+ * plus global email, payment card and date of birth — so an upgrade
+ * silently keeps exactly the behaviour the user had.
  */
 (function () {
   'use strict';
   const SR = (globalThis.SR = globalThis.SR || {});
 
-  // The classes the Monitor reports, using the canonical package's ids.
-  // The package resolves aliases too, but this list is explicit on purpose.
-  SR.DETECTION_CLASSES = Object.freeze([
-    // global layer — email, payment card, date of birth
-    'email', 'credit_card', 'dob',
-    // IN region — the Indian identifier classes
-    'aadhaar', 'gstin', 'iec', 'pan', 'abha_address', 'upi', 'landline',
-    'mobile91', 'mobile', 'abha', 'ifsc', 'passport', 'voter_id',
-    'driving_licence', 'cin', 'llpin', 'tan', 'din', 'address', 'pincode',
-    'name', 'utr', 'bank',
-  ]);
+  const PROFILES = Object.freeze(['recommended', 'comprehensive', 'custom']);
+  SR.DETECTION_PROFILES = PROFILES;
 
-  // Canonical package id -> the Monitor's stable class name.
+  // Region ids come from the recognizer registry; this list mirrors
+  // SR.knownRegions() minus GLOBAL (global has its own profile slot).
+  const REGION_REGIONS = Object.freeze(['IN', 'US', 'SG', 'EU']);
+
+  const REGION_LABELS = Object.freeze({
+    IN: 'India',
+    US: 'United States',
+    SG: 'Singapore',
+    EU: 'European Union',
+  });
+  SR.REGION_LABELS = REGION_LABELS;
+
+  // Plain-language labels for the registry's own categories.
+  const CATEGORY_LABELS = Object.freeze({
+    identity: 'Identity documents',
+    financial: 'Financial information',
+    tax_business: 'Business & tax identifiers',
+    contact: 'Contact details',
+    healthcare: 'Health identifiers',
+    personal: 'Personal information',
+  });
+  SR.CATEGORY_LABELS = CATEGORY_LABELS;
+
+  const titleFromDescription = (spec) => {
+    const d = String(spec.description || '').split('(')[0].trim();
+    if (!d) return spec.id;
+    return d.charAt(0).toUpperCase() + d.slice(1);
+  };
+
+  // Monitor-facing names for perClass policy keys, event classes keys and
+  // documentation: canonical package id -> Monitor class name.
   SR.CLASS_MAP = Object.freeze({ credit_card: 'creditcard' });
   const monitorClass = (id) => SR.CLASS_MAP[id] || id;
 
-  // Count-oriented adapter — the shape content.js, files.js and the OCR
-  // host consume: per-class counts keyed by the Monitor's class names,
-  // totals, and the strong/weak split the event envelope reports.
-  // Metadata only: matched text is used for nothing beyond counts here and
-  // never retained.
+  const monitorClasses = (ids) => {
+    const seen = new Set();
+    const out = [];
+    for (const id of ids) {
+      const m = monitorClass(id);
+      if (!seen.has(m)) { seen.add(m); out.push(m); }
+    }
+    return out;
+  };
+  SR.monitorClassNames = monitorClasses;
+
+  // ── Profiles ───────────────────────────────────────────────────────────
+  //
+  // The pre-configuration scope: what the extension detected before user
+  // configuration existed (the Indian classes via an India Custom profile,
+  // plus the global classes the Monitor then enabled). Expressed as a
+  // regular configuration so it flows through the same validation.
+  const LEGACY_CUSTOM = Object.freeze({
+    IN: Object.freeze([
+      'aadhaar', 'gstin', 'iec', 'pan', 'abha_address', 'upi', 'landline',
+      'mobile91', 'mobile', 'abha', 'ifsc', 'passport', 'voter_id',
+      'driving_licence', 'cin', 'llpin', 'tan', 'din', 'address', 'pincode',
+      'name', 'utr', 'bank',
+    ]),
+    global: Object.freeze(['email', 'credit_card', 'dob']),
+  });
+
+  SR.legacyDetectionConfig = function () {
+    return {
+      schemaVersion: 1,
+      regions: { IN: 'custom' },
+      global: 'custom',
+      custom: {
+        IN: LEGACY_CUSTOM.IN.slice(),
+        global: LEGACY_CUSTOM.global.slice(),
+      },
+    };
+  };
+
+  // Recommended profile: a sensible, high-confidence subset per scope —
+  // commonly encountered classes with checksum validation, structural
+  // validators or context-required heuristics that hold up in practice.
+  // Everything here is a registry id; an id the live registry no longer
+  // knows is dropped at resolve time (graceful degradation, never an
+  // error). Business-registration codes, low-signal heuristics (address,
+  // name) and rarely relevant shapes (landline, pincode, E.164 phone,
+  // IBAN) are left to Comprehensive or Custom.
+  const RECOMMENDED = Object.freeze({
+    global: Object.freeze(['email', 'credit_card', 'dob']),
+    IN: Object.freeze([
+      'aadhaar', 'pan', 'abha', 'abha_address', 'upi', 'bank', 'ifsc',
+      'mobile', 'mobile91', 'passport', 'voter_id', 'driving_licence',
+      'gstin', 'utr',
+    ]),
+    US: Object.freeze([
+      'ssn', 'itin', 'us_passport', 'us_drivers_license',
+      'us_bank_account', 'us_routing_number', 'us_phone',
+    ]),
+    SG: Object.freeze(['nric', 'fin', 'sg_passport', 'sg_bank_account', 'sg_phone']),
+    EU: Object.freeze([
+      'bsn', 'codice_fiscale', 'dni', 'hetu', 'national_register_number',
+      'nie', 'nif', 'nir', 'personnummer', 'pesel', 'steuer_id',
+    ]),
+  });
+  SR.RECOMMENDED_CLASSES = RECOMMENDED;
+
+  // The configuration a fresh install is offered (onboarding writes it when
+  // the user accepts the defaults): India + Global, Recommended profiles.
+  SR.defaultDetectionConfig = function () {
+    return {
+      schemaVersion: 1,
+      regions: { IN: 'recommended' },
+      global: 'recommended',
+      custom: {},
+    };
+  };
+
+  // ── Registry access ────────────────────────────────────────────────────
+  //
+  // All metadata — regions, class ids, categories, descriptions — comes
+  // from the recognizer package; nothing here defines a class the package
+  // does not. The canonical id-keyed metadata API is SR.getRecognizers().
+  let registryCache = null;
+
+  function registry() {
+    if (!registryCache) {
+      registryCache = {};
+      for (const spec of SR.getRecognizers()) {
+        registryCache[spec.id] = {
+          id: spec.id,
+          region: spec.region,
+          countries: spec.countries,
+          category: spec.category,
+          description: spec.description,
+          sensitivity: spec.sensitivity,
+          contextRequired: spec.context_required,
+          checksumValidated: spec.checksum_validated,
+        };
+      }
+    }
+    return registryCache;
+  }
+
+  SR.detectionRegions = function () {
+    return REGION_REGIONS.slice();
+  };
+
+  // Catalogue for the settings UI: every scope the user can pick, its
+  // classes derived from the registry, grouped by plain-language category.
+  // A region's catalogue lists only that region's own classes; Global's
+  // classes never repeat inside a regional scope (the union in
+  // resolveDetectionConfig makes sure enabling, say, India alongside the
+  // Global profile detects both without duplication).
+  SR.detectionCatalogue = function () {
+    const scopes = [{ id: 'global', label: 'Global' }];
+    for (const region of REGION_REGIONS) {
+      scopes.push({ id: region, label: REGION_LABELS[region] });
+    }
+    return scopes.map((scope) => {
+      const categories = [];
+      const specs = Object.values(registry())
+        .filter((spec) => (scope.id === 'global' ? spec.region === 'GLOBAL' : spec.region === scope.id))
+        .sort((a, b) => titleFromDescription(a).localeCompare(titleFromDescription(b)));
+      for (const spec of specs) {
+        const label = CATEGORY_LABELS[spec.category] || 'Other sensitive identifiers';
+        let cat = categories.find((c) => c.label === label);
+        if (!cat) { cat = { label, classes: [] }; categories.push(cat); }
+        cat.classes.push({
+          id: spec.id,
+          monitorId: monitorClass(spec.id),
+          title: titleFromDescription(spec),
+          description: spec.description,
+          region: spec.region,
+          countries: spec.countries.slice(),
+          sensitivity: spec.sensitivity,
+          contextRequired: spec.contextRequired,
+          checksumValidated: spec.checksumValidated,
+          recommended: (RECOMMENDED[scope.id] || []).includes(spec.id),
+        });
+      }
+      return { id: scope.id, label: scope.label, categories, count: specs.length };
+    });
+  };
+
+  // ── Resolution: stored configuration -> effective class set ────────────
+  //
+  // Pure and total: anything invalid (unknown region, unknown profile,
+  // unknown or foreign class id) is dropped into `ignored`, never thrown —
+  // a broken or partially supported configuration must not disable
+  // detection. Returns `{ classes, regions, profiles, ignored }`, where
+  // `classes` are canonical package ids.
+  SR.resolveDetectionConfig = function (config) {
+    const all = registry();
+    const known = (id) => Object.prototype.hasOwnProperty.call(all, id);
+    const ignored = [];
+    const profiles = {};
+    const chosen = new Set();
+
+    const addProfile = (scope, profile) => {
+      if (!PROFILES.includes(profile)) {
+        ignored.push(`${scope}: unknown profile ${JSON.stringify(profile)}`);
+        return;
+      }
+      profiles[scope] = profile;
+      if (profile === 'comprehensive') {
+        for (const spec of Object.values(all)) {
+          if (scope === 'global' ? spec.region === 'GLOBAL' : spec.region === scope) {
+            chosen.add(spec.id);
+          }
+        }
+      } else if (profile === 'recommended') {
+        for (const id of RECOMMENDED[scope] || []) {
+          if (known(id)) chosen.add(id);
+          else ignored.push(`${scope}: recommended class ${id} is not in the recognizer registry`);
+        }
+      } else { // custom
+        const list = (config.custom && config.custom[scope]) || [];
+        if (!Array.isArray(list)) {
+          ignored.push(`${scope}: custom class list must be an array`);
+          return;
+        }
+        for (const id of list) {
+          if (typeof id !== 'string') {
+            ignored.push(`${scope}: non-string class ${JSON.stringify(id)}`);
+            continue;
+          }
+          if (!known(id)) { ignored.push(`${scope}: unknown class ${id}`); continue; }
+          const spec = all[id];
+          const inScope = scope === 'global' ? spec.region === 'GLOBAL' : spec.region === scope;
+          if (!inScope) { ignored.push(`${scope}: class ${id} does not belong to this region`); continue; }
+          chosen.add(id);
+        }
+      }
+    };
+
+    if (config && typeof config === 'object' && !Array.isArray(config)) {
+      if (config.regions && typeof config.regions === 'object' && !Array.isArray(config.regions)) {
+        for (const scope of Object.keys(config.regions)) {
+          if (!REGION_REGIONS.includes(scope)) {
+            ignored.push(`unknown region ${scope}`);
+            continue;
+          }
+          addProfile(scope, config.regions[scope]);
+        }
+      }
+      if (config.global !== undefined && config.global !== null && config.global !== '') {
+        addProfile('global', config.global);
+      }
+    }
+
+    return {
+      classes: [...chosen].sort(),
+      regions: Object.keys(profiles).filter((s) => s !== 'global'),
+      profiles,
+      ignored,
+    };
+  };
+
+  // ── Runtime state ──────────────────────────────────────────────────────
+  //
+  // `SR.applyDetectionConfig` is the single point where stored selections
+  // become the live detection scope. With no configuration (fresh install
+  // before storage loads, a non-browser test environment, or a storage
+  // failure) the effective set is the upgrade default, so detection never
+  // has a moment of "nothing configured".
+  let effective = null;
+
+  function setState(resolved, source, unconfigured) {
+    effective = {
+      classes: resolved.classes.slice(),
+      regions: resolved.regions.slice(),
+      profiles: Object.freeze({ ...resolved.profiles }),
+      ignored: resolved.ignored.slice(),
+      source,
+      unconfigured: Boolean(unconfigured),
+    };
+  }
+
+  SR.applyDetectionConfig = function (config, source) {
+    // Anything that is not a plain configuration object (a string, a bare
+    // list, a number — corrupted storage, say) is not a configuration at
+    // all: treat it like an absent one so the upgrade default stays in
+    // force rather than silently detecting nothing.
+    const usable = config && typeof config === 'object' && !Array.isArray(config)
+      ? config
+      : undefined;
+    if (!usable) {
+      setState(SR.resolveDetectionConfig(SR.legacyDetectionConfig()), source || 'default', true);
+      return effective;
+    }
+    setState(SR.resolveDetectionConfig(usable), source || 'stored', false);
+    return effective;
+  };
+
+  // Status for the popup and settings UI. Metadata only: never the text
+  // scanned and never any matched value.
+  SR.detectionState = function () {
+    const e = effective || SR.applyDetectionConfig(undefined, 'default');
+    return {
+      classes: monitorClasses(e.classes),
+      regions: e.regions.slice(),
+      profiles: { ...e.profiles },
+      ignored: e.ignored.slice(),
+      unconfigured: e.unconfigured,
+      source: e.source,
+    };
+  };
+
+  // ── The count-oriented adapter content.js / files.js / ocr-host use ────
+  //
+  // { counts, total, strongCounts, strongTotal } keyed by the Monitor's
+  // class names. Metadata only: matched text is used for nothing beyond
+  // counts here and never retained.
+  function scopeClasses() {
+    return monitorClasses(effective ? effective.classes : SR.applyDetectionConfig(undefined).classes);
+  }
+
   SR.scanPII = function (text) {
-    const found = SR.detect(text, { classes: SR.DETECTION_CLASSES });
+    const found = SR.detect(text, { classes: scopeClasses() });
     const counts = {};
     const strongCounts = {};
     let total = 0;
@@ -60,4 +375,34 @@
     }
     return { counts, total, strongCounts, strongTotal };
   };
+
+  // ── Persistence wiring ─────────────────────────────────────────────────
+  //
+  // In the browser (content scripts, offscreen document, options page),
+  // configuration is read from chrome.storage.local on load and re-applied
+  // whenever it changes — no restart, no reinstall. Outside a browser
+  // (tests, non-Chrome harnesses) nothing is wired and callers apply
+  // configurations directly, which the tests do.
+  function normalizeStored(value) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+    return undefined; // malformed → upgrade default
+  }
+
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && chrome.storage.onChanged) {
+    try {
+      chrome.storage.local.get('detectionConfig', ({ detectionConfig } = {}) => {
+        SR.applyDetectionConfig(normalizeStored(detectionConfig), 'stored');
+      });
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local' || !Object.prototype.hasOwnProperty.call(changes, 'detectionConfig')) return;
+        SR.applyDetectionConfig(normalizeStored(changes.detectionConfig.newValue), 'stored');
+      });
+    } catch (e) {
+      // A storage failure must not disable detection: the upgrade default
+      // stays in force until the next load or change.
+      SR.applyDetectionConfig(undefined, 'default');
+    }
+  } else {
+    SR.applyDetectionConfig(undefined, 'default');
+  }
 })();

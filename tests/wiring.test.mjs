@@ -189,6 +189,57 @@ test('the bundled recognizer is generated from the pinned dependency', () => {
   );
 });
 
+test('the onboarding page exists, is self-contained and opens once on install', () => {
+  const root = new URL('..', import.meta.url).pathname;
+  for (const p of ['src/onboarding.html', 'src/onboarding.js']) {
+    assert.ok(fs.existsSync(path.join(root, p)), `${p} missing from the package`);
+  }
+  const html = fs.readFileSync(path.join(root, 'src/onboarding.html'), 'utf8');
+  // Plain-language coverage of the required disclosures, kept current by
+  // this test: what is watched, what is looked for, best-effort blocking,
+  // what stays local, what leaves, what can never be seen.
+  for (const phrase of [
+    'paste', 'drag-and-drop', 'file upload',
+    'on your device', 'Recommended',
+    'best-effort',
+    'never leave the browser',
+    'nothing is transmitted anywhere',
+    'type by hand', 'Voice input', 'IDE', 'API',
+  ]) {
+    assert.ok(html.includes(phrase), `onboarding must mention "${phrase}"`);
+  }
+  // No remote scripts: the tour is local like everything else.
+  assert.doesNotMatch(html, /src="https?:/, 'onboarding loads no remote scripts');
+  // The worker opens it once, on install only, guarded by storage.
+  const worker = fs.readFileSync(path.join(root, 'src/background.js'), 'utf8');
+  assert.match(worker, /reason === 'install'/, 'onboarding opens on install only');
+  assert.match(worker, /onboardedAt/, 'the install guard is the storage flag');
+});
+
+test('the options page loads the recognizer and configuration adapter', () => {
+  const root = new URL('..', import.meta.url).pathname;
+  const html = fs.readFileSync(path.join(root, 'src/options.html'), 'utf8');
+  for (const script of ['pii-recognizers.js', 'detection.js', 'policy.js', 'options.js']) {
+    assert.ok(html.includes(`src="${script}"`), `options page must load ${script}`);
+  }
+  // The detection catalogue is derived, not hardcoded: the UI module uses
+  // the registry-derived API.
+  const js = fs.readFileSync(path.join(root, 'src/options.js'), 'utf8');
+  assert.match(js, /detectionCatalogue\(\)/, 'options.js builds the UI from the registry catalogue');
+  assert.match(js, /detectionConfig/, 'options.js persists the detection configuration');
+});
+
+test('the popup exposes monitoring scope and reporting state', () => {
+  const root = new URL('..', import.meta.url).pathname;
+  const html = fs.readFileSync(path.join(root, 'src/popup.html'), 'utf8');
+  for (const id of ['scope', 'reporting']) {
+    assert.ok(html.includes(`id="${id}"`), `popup must carry the ${id} row`);
+  }
+  const js = fs.readFileSync(path.join(root, 'src/popup.js'), 'utf8');
+  assert.match(js, /resolveDetectionConfig/, 'popup resolves the stored configuration');
+  assert.match(js, /legacyDetectionConfig/, 'popup falls back to the upgrade default');
+});
+
 test('manifest match patterns cover subdomains as well as the apex (P2-7)', () => {
   const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url)));
   const matches = manifest.content_scripts[0].matches;

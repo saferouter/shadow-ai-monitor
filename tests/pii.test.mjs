@@ -45,19 +45,21 @@ test('one @ in a long run is not quadratic', () => {
   assert.ok(ms < 5000, `scan took ${ms}ms — quadratic behaviour is back`);
 });
 
-// The enabled scope is explicit (src/detection.js): the Indian identifier
-// classes plus the package's global email, payment-card and date-of-birth
-// recognizers. These prove the classes actually reach SR.scanPII and
-// produce the counts the event envelope and perClass policy consume.
+// The enabled scope is configuration (src/detection.js): the Indian
+// identifier classes plus the package's global email, payment-card and
+// date-of-birth recognizers. These prove the classes are supported by the
+// canonical registry and actually reach SR.scanPII, producing the counts
+// the event envelope and perClass policy consume.
 test('the enabled scope carries the Indian identifier classes', () => {
-  const packageClasses = new Set(SR.CLASSES);
+  const supported = new Set(SR.getRecognizers().map((r) => r.id));
   for (const className of [
     'iec', 'abha_address', 'landline', 'passport', 'voter_id',
     'driving_licence', 'cin', 'llpin', 'tan', 'din', 'dob', 'address',
     'pincode', 'name', 'utr',
   ]) {
-    assert.ok(SR.DETECTION_CLASSES.includes(className), `${className} missing from SR.DETECTION_CLASSES`);
-    assert.ok(packageClasses.has(className), `${className} missing from the recognizer package`);
+    assert.ok(SR.resolveDetectionConfig(SR.legacyDetectionConfig()).classes.includes(className),
+      `${className} missing from the upgrade-default scope`);
+    assert.ok(supported.has(className), `${className} missing from the recognizer registry`);
   }
   const cases = [
     ['iec', 'IEC 0505001234'],
@@ -82,11 +84,12 @@ test('the enabled scope carries the Indian identifier classes', () => {
   }
 });
 
-test('the global email, card and DOB recognizers are enabled; the rest of the package is not', () => {
+test('the upgrade-default scope keeps global email, card and DOB; the rest of the package stays off', () => {
   // The package ships US/Singapore/EU regional classes and generic phone /
-  // IBAN recognizers. The Monitor enables only its documented scope, so no
-  // off-scope class may ever appear in a count (a bare ≥9-digit run is
-  // legitimately bank-shaped and stays weak, as before).
+  // IBAN recognizers. The Monitor's scope (its configuration and its
+  // upgrade default) never enables them, so no off-scope class may appear
+  // in a count (a bare ≥9-digit run is legitimately bank-shaped and stays
+  // weak, as before).
   for (const text of [
     'Call +44 20 7946 0958', // global phone: off-scope
     'IBAN GB82WEST12345698765432', // global IBAN: off-scope
@@ -107,7 +110,7 @@ test('canonical entity ids map back to the Monitor class names', () => {
   // The package renamed creditcard -> credit_card. The adapter maps results
   // back, so event `classes` keys and perClass policy keys stay stable.
   assert.ok(SR.CLASS_MAP.credit_card === 'creditcard');
-  const found = SR.detect('card 4111 1111 1111 1111', { classes: SR.DETECTION_CLASSES });
+  const found = SR.detect('card 4111 1111 1111 1111', { classes: 'credit_card' });
   assert.equal(found.length, 1);
   assert.equal(found[0].class, 'credit_card', 'the canonical id stays canonical inside the package');
   assert.equal(SR.scanPII('card 4111 1111 1111 1111').counts.creditcard, 1, 'Monitor-facing key is unchanged');

@@ -75,7 +75,7 @@ async function start(t, overrides) {
   await page.route('https://chatgpt.com/**', (route) =>
     route.fulfill({ contentType: 'text/html', body: MOCK_PAGE }));
   await page.goto('https://chatgpt.com/', { waitUntil: 'load' });
-  return { stub, worker, page };
+  return { stub, worker, page, context };
 }
 
 // A real clipboard paste (trusted input): the content script ignores
@@ -453,4 +453,59 @@ test('the local quick start works end to end: loopback http collector, no token'
   assert.ok(stored, 'the event reached the local collector over loopback http');
   assert.equal(stored[0].site, 'chatgpt.com');
   assert.deepEqual(stored[0].classes, { pan: 1 });
+});
+
+// Detection configuration end to end: the settings page writes the stored
+// configuration, the content script applies it live, and a submission is
+// judged by the union of the selected regions — not by a compiled-in scope.
+test('detection regions chosen in the settings page drive real scans', async (t) => {
+  const { stub, worker, page, context } = await start(t, {});
+  // The real options page, in the real browser.
+  const options = await context.newPage();
+  await options.goto(worker.url().replace(/src\/background\.js$/, '') + 'src/options.html');
+  await options.check('#region-US');
+  await options.selectOption('#profile-US', 'comprehensive');
+  // Custom Global profile from the UI: email only.
+  await options.check('#region-global');
+  await options.selectOption('#profile-global', 'custom');
+  for (const cb of await options.$$('#classes-global .cls input')) {
+    await cb.setChecked(await cb.getAttribute('data-id') === 'email');
+  }
+  await options.click('#saveDetection');
+  await options.waitForFunction(() =>
+    document.getElementById('detectionStatus').textContent.includes('Saved'));
+  const stored = await options.evaluate(() =>
+    new Promise((resolve) => chrome.storage.local.get('detectionConfig', resolve)));
+  assert.equal(stored.detectionConfig.regions.US, 'comprehensive');
+  assert.deepEqual(stored.detectionConfig.custom.global, ['email']);
+  await options.close();
+
+  // The open chatgpt.com tab picks the change up live (no reload): an
+  // Indian identifier and an American one are both counted, a class that
+  // was not selected is not.
+  await pasteText(page, 'PAN ABCDE1234F, SSN 123-45-6789, NIF PT123456789');
+  const event = await flushAndAwait(stub, worker, (e) => e.type === 'paste');
+  assert.equal(event.classes.pan, 1, 'the US selection does not disable the default Indian classes');
+  assert.equal(event.classes.ssn, 1, 'US comprehensive reached the content script');
+  assert.equal(event.classes.nif, undefined, 'EU stays off when only US was selected');
+  assert.equal(event.classes.creditcard, undefined, 'global profile is custom: only email rides');
+});
+
+// The onboarding screen opens exactly once, on install.
+test('a fresh install opens the plain-language onboarding', async (t) => {
+  const { stub, worker, page, context } = await start(t, {});
+  const onboard = await pollFor(() =>
+    context.pages().find((p) => p.url().endsWith('src/onboarding.html')));
+  assert.ok(onboard, 'the install hook opened the onboarding tab');
+  const text = await onboard.textContent('body');
+  for (const phrase of ['paste', 'on your device only', 'India + Global (Recommended)']) {
+    assert.ok(text.includes(phrase), `onboarding mentions "${phrase}"`);
+  }
+  await onboard.close();
+  // And it is never repeated: re-firing ready() is not an install.
+  const before = context.pages().length;
+  await worker.evaluate(() => ready());
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(context.pages().filter((p) => p.url().endsWith('src/onboarding.html')).length === 0,
+    'no second onboarding tab without a new install');
 });

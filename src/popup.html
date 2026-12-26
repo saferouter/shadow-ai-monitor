@@ -28,6 +28,10 @@
   <h1>Shadow AI Monitor</h1>
   <span id="mode" class="mode local">local</span>
   <p id="summary">Warns when sensitive information goes to AI websites.</p>
+  <div class="health">
+    <div class="row"><b>Monitoring</b><span id="scope">—</span></div>
+    <div class="row"><b>Reporting</b><span id="reporting">off</span></div>
+  </div>
   <div id="quarantine" style="display:none" class="health quarantine">
     <div class="row"><b id="quarantineText">Held events</b></div>
     <div class="row" id="quarantineDetail"></div>
@@ -49,6 +53,7 @@
   <button id="flushBtn">Send queued events now</button>
   <button id="open">Open settings</button>
   <script src="policy.js"></script>
+  <script src="detection.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

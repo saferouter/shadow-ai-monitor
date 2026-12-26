@@ -6,560 +6,278 @@
 [![Chrome Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](manifest.template.json)
 [![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodejs&logoColor=white)](package.json)
 
-An open-source browser sensor for AI governance. Maintained by
-[SafeRouter](https://saferouter.in).
+A browser agent for AI governance. Shadow AI Monitor watches what is
+submitted to supported AI websites, counts sensitive personal information
+on the device before it goes out, warns the person — and can block the
+submission. It works entirely on its own: no server, no account, no
+configuration required. Organisations can optionally connect it to a
+governance system. Maintained by [SafeRouter](https://saferouter.in).
 
-Shadow AI Monitor gives organisations visibility into supported paste,
-drag-and-drop and file-upload activity on registered browser-based AI services.
-It inspects supported content locally, warns employees, can apply browser-level
-blocking policies, and can report activity metadata to an external governance
-system. It does not inspect ordinary manually typed text, voice input, native
-desktop apps, IDE integrations or direct API calls.
-
-It runs locally in the browser, without requiring a central backend. You can
-use it independently, connect it to your own event collector, or integrate it
-with an AI governance platform.
-
-> **Scope at a glance**
+> **At a glance**
 >
-> - Chrome and Edge only.
-> - Registered AI websites only.
-> - Paste, drop and file-input events only.
-> - No ordinary typed-text or voice-input capture.
-> - No native apps, IDEs or direct API traffic.
-> - Blocking is best-effort, not a network security boundary.
+> - Chrome and Edge (Chromium) only.
+> - Registered AI websites only — paste, drag-and-drop and file-input
+>   submissions.
+> - Inspection happens on your device; contents are never sent anywhere.
+> - Works standalone: detection, warnings and blocking need no backend.
+> - Reporting to a governance system is optional and metadata-only.
+> - Blocking is best-effort browser-side enforcement, not a network
+>   security boundary.
 
-[Documentation](docs/) · [Installation](#quick-start) ·
-[Architecture](#how-it-works) · [Coverage](docs/COVERAGE.md) ·
-[Security](#security) · [Contributing](#contributing)
+## Who it is for
 
-Apache-2.0 licensed.
+Anyone who uses browser-based AI services with real-world data: employees
+pasting customer information into an AI assistant, consultants uploading a
+financial statement, individuals who want to see what they are about to
+share. Organisations can push policy and receive event metadata; a single
+person can just install it and get the warnings.
 
----
+## What it monitors — and what it does not
 
-## Why Shadow AI Monitor?
+| | Monitored | Not monitored |
+|---|---|---|
+| **Where** | The AI websites in the [registry](registry/registry.json) (28 applications at v0.8, including their subdomains) | Other websites; native or mobile apps; IDE integrations; direct API traffic; other browser extensions |
+| **What** | **Paste**, **drag-and-drop** and **file-input** submissions (browser-trusted events only) | Text **typed by hand** (no keystrokes are ever observed); voice input; clipboard-read APIs; synthetic/scripted events |
+| **How** | Supported content is inspected locally, counted per identifier class, then discarded | Nothing is stored; nothing is sent unless you configure reporting |
 
-Employees increasingly use AI services outside the organisation's approved
-technology stack. They may paste customer information into an AI assistant,
-upload a financial statement for analysis, or share a document containing
-personal information.
-
-Traditional network monitoring can identify which services are accessed, but
-it generally cannot determine what information an employee submits. Shadow AI
-Monitor adds visibility at the browser submission point.
-
-It is designed around three principles:
-
-- **Visibility** — identify AI services and submission activity without
-  collecting prompt or document contents.
-- **Local-first inspection** — detect supported sensitive identifiers on the
-  device, keeping the underlying content local.
-- **Independent governance** — let organisations choose their own policies,
-  event collectors and downstream governance systems.
-
-## What it does
-
-### 1. Detects AI usage
-
-- Monitors paste, drag-and-drop (drop) and file-input submissions on the AI
-  services in the [registry](registry/registry.json) — 28 apps at v0.7.
-- The generated manifest matches each registered domain and its subdomains.
-- Reports the application, submission type and relevant metadata.
-- Can optionally report page visits for basic usage visibility (off by
-  default).
-- Ignores synthetic events: only browser-trusted submission events are
-  inspected, so page scripts cannot inject telemetry or trigger blocks.
-
-The registry is maintained separately from enforcement policy, so adding an
-AI application does not automatically determine how employees can use it. See
-[`registry/README.md`](registry/README.md).
-
-### 2. Detects sensitive information on-device
-
-Recognition runs on the browser-native recognizers from
-[`@saferouter/pii-recognizers`](https://github.com/saferouter/pii-recognizers)
-— pinned to an exact commit, bundled into the extension at build time and
-executed entirely on-device. The Monitor enables the Indian identifier
-classes plus the global email, payment-card and date-of-birth recognizers
-(26 classes):
-
-PAN · Aadhaar · GSTIN · Passport · Voter ID (EPIC) · driving licence · CIN ·
-LLPIN · TAN · DIN · IEC · UTR · UPI IDs · IFSC codes · bank account numbers ·
-payment card numbers · mobile and landline numbers · email addresses · ABHA
-numbers and ABHA addresses · PIN codes · dates of birth · names · addresses
-
-- Uses format and structural validation, and check-digit validation where a
-  public algorithm exists (Verhoeff for Aadhaar, Luhn for cards, mod-36 for
-  GSTIN). A shape that fails its check is rejected and can fall through to a
-  broader class.
-- Context-required classes (`din`, `iec`, `utr`, `landline`, `pincode`,
-  `dob`, `name`, `address`) are reported only when a relevant keyword appears
-  within a bounded window; shape-only candidates carrying an explicit non-PII
-  label (`Order ID`, `"ts":`, `SKU`, CSV `order_id`/`utr` headers) are
-  rejected.
-- Detection results include match-quality information, distinguishing
-  stronger check-digit- or context-vouched matches from weaker pattern
-  matches.
-- The underlying text and files are not transmitted to the governance system.
-  Content is inspected locally and discarded after classification.
-
-### 3. Inspects document and image uploads
-
-Unlike simple browser monitors that report only file names and sizes, Shadow
-AI Monitor attempts to inspect supported file contents.
-
-| File type                                        | Inspection                                  |
-| ------------------------------------------------ | ------------------------------------------- |
-| Plain text and supported text-like files          | On-device text extraction                   |
-| PDF                                              | Text extraction and OCR for supported scanned pages |
-| DOCX / XLSX / PPTX                               | Document, spreadsheet and presentation text extraction |
-| Images                                           | On-device OCR using the packaged Tesseract engine |
-| Archives, legacy binary Office formats, UTF-16 text | Size-only reporting                       |
-
-Bounded, local processing:
-
-- The first 5 MB per submission is subject to the content scan budget.
-- Office documents are unpacked under decompression limits.
-- Image OCR runs in an extension-owned offscreen document under a pixel
-  budget of its own.
-- PDF OCR uses a bounded page-reading strategy (a stopping rule that never
-  reads past five pages of one document).
-- File-input scanning runs under one overall time budget of about ten seconds
-  per submission.
-- Files that cannot be inspected are reported as `unscanned` rather than
-  silently treated as clean.
-
-See [Coverage and known limitations](docs/COVERAGE.md).
-
-### 4. Warns or blocks submissions
-
-Organisations can configure policies at several levels: default organisation
-policy, per-site policy, per-identifier-class policy and file-upload policy.
-
-| Action | Behaviour                                            |
-| ------ | ---------------------------------------------------- |
-| `warn`  | Warn the employee when a submission matches policy   |
-| `block` | Attempt to prevent the governed submission           |
-| `audit` | Allow and report the submission                      |
-| `allow` | Allow the submission                                 |
-
-Enforcement is deliberately different for text and files:
-
-- **Submitted text**: blocking is content-conditional. A submission is stopped
-  when an identifier governed by a block rule is detected.
-- **File uploads**: upload-wide blocking is decided before content inspection,
-  because many websites start uploading immediately after file selection and
-  a drop cannot be withdrawn. File-input scanning can additionally apply
-  per-class blocking on a best-effort basis after the scan.
-
-Blocking is a browser-level control, not a security sandbox. See
-[What it does not do](#what-it-does-not-do).
-
-### 5. Supports employee feedback
-
-Employees can report a suspected false positive directly from the warning
-interface. The resulting `exception-request` event contains metadata and a
-reference to the original event, allowing a governance system to review the
-case without collecting the underlying content.
-
-### 6. Reports activity to your governance system
-
-Events can be sent to any compatible HTTPS endpoint. The reporting system is
-deliberately decoupled from the browser extension — use:
-
-- the bundled [reference collectors](examples/collectors/),
-- your own API or event ingestion service,
-- an internal security platform,
-- a SIEM or governance system with a compatible adapter.
-
-The extension supports bearer-token authentication and optional device
-enrollment with individually revocable device credentials
-([`docs/ENROLLMENT.md`](docs/ENROLLMENT.md)). It also includes bounded event
-queues, retry handling, delivery-acknowledgement validation, and delivery
-health information in the extension popup. A daily liveness ping rides the
-same envelope.
-
-With no governance endpoint configured, the extension operates in local-only
-mode: it warns on detected submissions and reports nothing. `allow` and
-`audit` policies degrade to `warn` — the agent never silently allows.
-
----
-
-## How it works
-
-```text
-Employee uses a registered AI website
-                 |
-                 v
-       Browser extension detects
-       paste / drop / file input
-                 |
-                 v
-        Local content inspection
-          (on the device)
-                 |
-        +--------+--------+
-        |                 |
-        v                 v
-  PII classification   File / image
-                       extraction
-        |                 |
-        +--------+--------+
-                 |
-                 v
-         Policy evaluation
-                 |
-          +------+------+
-          |      |      |
-          v      v      v
-         Warn   Block  Allow/Audit
-          |      |      |
-          +------+------+
-                 |
-                 v
-        Metadata event creation
-                 |
-                 v
-        Configured event endpoint
-                 |
-                 v
-       External governance system
-```
-
-The extension does not proxy AI traffic, rewrite prompts or replace
-identifiers. It observes supported browser submission events and applies
-locally evaluated policy.
-
-## Data flow and privacy
-
-The extension is designed to minimise the information leaving the browser.
-
-| Information                              | Leaves the browser?                          |
-| ---------------------------------------- | -------------------------------------------- |
-| Prompt or pasted text                     | No                                           |
-| Uploaded document contents                | No                                           |
-| Extracted OCR text                        | No                                           |
-| Detected identifier values                | No                                           |
-| Identifier class counts                   | Yes                                          |
-| AI application and submission type        | Yes                                          |
-| Submission size and scan metadata         | Yes                                          |
-| Device identifier                         | Yes, when reporting is configured            |
-| Administrator-assigned user identity      | Only when configured through administrative policy |
-| Daily liveness ping (device id, version, time) | Yes, when reporting is configured       |
-
-The event stream contains detection results and operational metadata, not the
-original content. Even so, metadata can reveal employee behaviour: which AI
-services are used, when submissions occur, and which categories of sensitive
-information were detected. See [`docs/PRIVACY.md`](docs/PRIVACY.md) and the
+Blocking is best-effort: it can stop a submission at the page level before
+it happens, but a browser extension is a guardrail at the submission point,
+never a guarantee that data cannot leave the organisation. See the
 [threat model](docs/THREAT-MODEL.md).
 
----
+## What it looks for
 
-## Quick start
+Sensitive identifiers are detected by the browser-native recognizers from
+[`@saferouter/pii-recognizers`](https://github.com/saferouter/pii-recognizers)
+(pinned to an exact commit and bundled into the extension — see
+[For developers](#for-developers)). Everything is classified on the device,
+including text extracted from uploads and OCR'd images.
 
-### Requirements
+**Choose your regions and how deeply to look in each one** — in the
+extension settings, no code involved:
 
-- Google Chrome or Microsoft Edge (Chromium).
-- Node.js and npm for building and testing from source.
+| Region | Example identifiers |
+|---|---|
+| **Global** (available alongside any region) | Email addresses · payment card numbers · dates of birth |
+| **India** | Aadhaar · PAN · UPI IDs · IFSC codes · bank accounts · passport, voter ID and driving-licence numbers · GSTIN · ABHA · mobile numbers · and more |
+| **United States** | Social Security Numbers · passports · driver's licences · bank accounts · routing numbers · phone numbers |
+| **Singapore** | NRIC / FIN · passports · bank accounts · phone numbers |
+| **European Union** | National identifiers per country — Netherlands (BSN), Italy (Codice Fiscale), Spain (DNI/NIE), Finland (HETU), Belgium, France (NIR), Sweden (personnummer), Poland (PESEL), Portugal (NIF), Germany (Steuer-ID) |
 
-### 1. Get the source
+Several regions can be on at once, and each selected region gets its own
+detection profile:
+
+- **Recommended** — a sensible, high-confidence set of commonly encountered
+  identifiers. The default.
+- **Comprehensive** — every identifier the region supports. Broader, but
+  more likely to flag ordinary numbers and words (false positives).
+- **Custom** — pick individual identifiers from a plain-language list
+  (each shows what it detects and its region).
+
+Out of the box (and when upgrading) the extension detects the full Indian
+set plus global email, payment-card and date-of-birth identifiers — the
+original behaviour. The first-run screen offers India + Global Recommended
+as a starting point.
+
+Classes the profiles enable always come from the recognizer registry —
+enabling a region never silently enables recognizers that do not belong to
+it, and global classes are detected once, no matter how many regions you
+combine.
+
+## What happens when something is detected
+
+Detection and response are separate decisions:
+
+- **Detection** (above) is what the extension looks for.
+- **Policy** is what happens when it finds it: **warn and record**
+  (default), **block the submission**, **record silently**, or **allow** —
+  globally, per site, or per identifier class. File drops and uploads have
+  their own action, applied before any content is read.
+
+In standalone use a warning is a local toast with an escape hatch — you can
+send the submission anyway. With no governance endpoint configured nothing
+is recorded anywhere except in memory; the extension never silently allows
+or silently audits in that mode (both degrade to warn, so a sensitive
+submission is never ignored without you knowing).
+
+See [`docs/POLICY.md`](docs/POLICY.md) for the full policy reference.
+
+## Install
+
+> Nothing is published yet — installation below is for manually
+> distributed release packages. Store distribution is planned and pending
+> approval; this section will point at the Chrome Web Store listing when
+> one exists.
+
+**Requirements:** Google Chrome or Microsoft Edge, version 120 or newer.
+No developer tools, Node.js or account needed.
+
+1. Download the release package for your version — the
+   `shadow-ai-monitor-<version>.zip` attached to the release (or build it
+   yourself from source, see [For developers](#for-developers)).
+2. Unzip it to a folder you will keep (the browser loads the extension
+   from that folder).
+3. Open `chrome://extensions` (or `edge://extensions`).
+4. Turn on **Developer mode** (top right).
+5. Click **Load unpacked** and select the unzipped folder.
+
+The extension starts in local-only mode: it warns on sensitive submissions
+on the registered AI sites and reports nothing anywhere. A first-run screen
+explains what it watches; "Choose regions & identifiers" takes you straight
+to the relevant setting.
+
+**Updates:** download a newer release package, unzip it over the same
+folder (or into a new folder and point the installed extension at it), and
+reload the extension on the `chrome://extensions` page. Your configuration
+— detection regions, policies, endpoint — is preserved across updates.
+
+## Configure
+
+Open the extension's **Open settings** (from the popup):
+
+- **What to detect** — pick regions (India, United States, Singapore,
+  European Union, Global) and a Recommended / Comprehensive / Custom
+  profile for each; Custom shows every identifier with a plain-language
+  explanation. Changes apply immediately — no reload, no reinstall.
+- **What happens when something is detected** — the default action, the
+  upload action, per-site and per-identifier overrides, and whether file
+  uploads are scanned on-device.
+- **Governance system (optional)** — leave empty to stay local-only. If
+  your organisation runs a collector or SafeRouter backend, enter its
+  endpoint (and token/enrollment details from your administrator). Saving
+  asks for site access to only those origins; without a grant, delivery
+  falls back to ordinary CORS (the popup shows which mode is in effect).
+
+The popup shows the current state at a glance: how many identifier classes
+are active and for which regions, whether reporting is on or off, and the
+delivery pipeline's health (queue, pauses, anything the collector refused).
+
+Administrators can push policy via
+[browser-managed storage](docs/ENROLLMENT.md) — when that is present the
+policy section is locked and says so; what to detect remains the user's
+choice.
+
+## What stays on your device — and what leaves
+
+| Information | Leaves the browser? |
+|---|---|
+| Pasted text / prompt contents | No |
+| Uploaded document contents | No |
+| OCR text extracted from images | No |
+| Detected identifier values | No |
+| Per-class identifier counts, submission type and size | Only if you configure reporting |
+| Device identifier and (admin-assigned) user identity | Only if you configure reporting, and identity only via administrative policy |
+| Daily liveness ping (device id, version, time) | Only if reporting is configured |
+
+Detection, validation, file text extraction and OCR all run locally — the
+recognizer code and the OCR engine are bundled inside the extension, and no
+recognizer or engine JavaScript is ever fetched from the network. Event
+reporting, when enabled, carries the metadata above and nothing else; the
+[event schema](docs/EVENT-SCHEMA.md) has no field for content. See
+[`docs/PRIVACY.md`](docs/PRIVACY.md) and the [threat model](docs/THREAT-MODEL.md).
+
+## Known limitations
+
+Stated plainly, verified in code (see
+[`docs/COVERAGE.md`](docs/COVERAGE.md) for the full matrix):
+
+- **Typed text is not captured — by design.** Only paste, drop and
+  file-input moments are observed; watching keystrokes is a line this
+  agent does not cross.
+- **Registry-only sites.** Unregistered AI websites are not instrumented
+  at all. The registry is a curated catalogue — additions are welcome and
+  verified, not bulk-added to inflate the count.
+- **Blocking is best-effort.** Sites that upload the instant a file is
+  selected may already have transmitted it before the on-device scan
+  finishes; the upload-wide block (decided before any content is read) is
+  the reliable path, and it is still a browser-side control.
+- **File inspection is bounded and partial by design.** The first 5 MB per
+  submission is scanned, PDFs stop at the first two consecutive
+  identifier-free pages (never past five), OCR runs under a pixel budget,
+  and files that cannot be inspected are reported as *unscanned* — never
+  silently treated as clean.
+- **Detection is statistical, not verification.** A check digit confirms
+  the number is self-consistent, not that it was issued; heuristic classes
+  (addresses, names) need nearby context keywords.
+- **Chromium only.** Chrome and Edge; Firefox/Safari are not supported.
+
+## Documentation
+
+- [Coverage matrix](docs/COVERAGE.md) — what the extension sees, per app and per path
+- [Policy reference](docs/POLICY.md) — sources, precedence, managed deployments
+- [Event schema](docs/EVENT-SCHEMA.md) — the metadata envelope for collectors
+- [Privacy](docs/PRIVACY.md) · [Threat model](docs/THREAT-MODEL.md) · [Security policy](SECURITY.md)
+- [Enrollment](docs/ENROLLMENT.md) · [Deployment](docs/DEPLOYMENT.md) · [Backends](docs/BACKENDS.md)
+- [Application registry](registry/README.md) — how apps are catalogued
+- [Change log](CHANGELOG.md)
+
+## Reporting problems and contributing
+
+Bugs, privacy concerns and false positives: open a
+[GitHub issue](https://github.com/saferouter/shadow-ai-monitor/issues).
+Security issues: see [`SECURITY.md`](SECURITY.md) for the disclosure
+process — please do not open a public issue.
+
+Contributions are welcome — especially registry additions (add an AI
+application with its domains), detection improvements, and documentation.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## For developers
 
 ```bash
 git clone https://github.com/saferouter/shadow-ai-monitor.git
 cd shadow-ai-monitor
-```
-
-### 2. Build and test
-
-```bash
 npm ci
-npm run build
-npm test
+npm run build        # generates manifest.json, src/registry.js, src/pii-recognizers.js, docs/COVERAGE.md
+npm test             # full unit suite (build runs first)
+npm run package      # dist/shadow-ai-monitor-<version>.zip — the distributable
+npm run test:e2e     # real-browser end-to-end suite (Playwright, needs the collector checkout)
+npm run noise        # detector false-positive report
 ```
 
-The build generates the extension manifest and AI application registry from
-the source registry, and copies the recognizer bundle from the pinned
-`@saferouter/pii-recognizers` dependency into `src/pii-recognizers.js`.
-End-to-end browser tests: `npm run test:e2e`.
-
-### 2a. The recognizer dependency
+### Recognizer dependency
 
 PII recognition comes from SafeRouter's canonical recognizer package,
 [`saferouter/pii-recognizers`](https://github.com/saferouter/pii-recognizers),
-consumed as a **Git dependency pinned to an exact commit** — it is not an
-npm release and nothing is installed from or published to the npm registry
-at recognition time.
+consumed as a **Git dependency pinned to an exact commit** (`443d10ce572f65871d4e1615e24743df0b333365`)
+— not an npm release. `npm run build` copies the package's classic build
+into `src/pii-recognizers.js`, which the manifest, the offscreen OCR
+document and the settings page load as a local extension file: recognition
+never fetches code from the network and works offline.
 
-- The pin lives in `package.json`
-  (`@saferouter/pii-recognizers` → commit `26339893f1f1e9933c854cdee3c9dce077f65a07`)
-  with `package-lock.json` recording the same resolution.
-- `npm run build` copies the package's classic (IIFE) build into
-  `src/pii-recognizers.js`, which the manifest, `src/offscreen.html` and the
-  tests load as a **local extension file**. Recognition never fetches
-  JavaScript from GitHub, a CDN or any other remote origin, and works
-  offline after installation.
-- `src/detection.js` is the single adapter: it lists the enabled classes
-  (`SR.DETECTION_CLASSES` — the Indian classes plus the global email,
-  payment-card and date-of-birth recognizers) and maps canonical package
-  identifiers back to the Monitor's stable class names
-  (`SR.CLASS_MAP`, e.g. `credit_card` → `creditcard`). Other regions
-  (US, Singapore, EU) and other global classes (phone, IBAN) ship in the
-  package but stay disabled until `SR.DETECTION_CLASSES` is widened
-  deliberately.
-- The copy is committed and guarded twice: `tests/wiring.test.mjs` and the
-  CI "generated files are current" step rebuild from the pinned dependency
-  and diff, so the bundle cannot drift from the pin.
+- `src/detection.js` is the single adapter: it derives the user-facing
+  catalogue from the package registry (`SR.detectionCatalogue()`), resolves
+  stored configuration into the effective class set
+  (`SR.resolveDetectionConfig`), and maps canonical ids to the Monitor's
+  stable class names (`credit_card` → `creditcard`) so event and policy
+  contracts stay unchanged.
+- User configuration lives in `chrome.storage.local` under
+  `detectionConfig` (a separate key from policy) and is applied live in
+  every surface — content scripts, file inspection and the OCR host — via
+  the storage change listener.
+- The generated bundle is committed and drift-guarded twice:
+  `tests/wiring.test.mjs` and the CI "generated files are current" step
+  rebuild from the pinned dependency and diff.
+- Updating deliberately: pick the upstream commit, update the pin in
+  `package.json`, `npm install`, `npm run build`, `npm test`, commit
+  together. Never point the pin at a moving branch.
+- Metadata gap (upstream proposal): the registry lacks human-readable
+  display names and examples; the Monitor derives titles from registry
+  descriptions. A small upstream addition (`displayName`/`example` fields
+  on recognizer specs) would let both be shipped from the canonical
+  source.
 
-**Updating the recognizer deliberately:** pick the upstream commit, update
-the pinned SHA in `package.json`, run `npm install` (refreshing
-`package-lock.json`), run `npm run build` (regenerating
-`src/pii-recognizers.js`), run `npm test` (detection regression and noise
-suites included), and commit the result together. Never point the pin at a
-moving branch.
+### CI
 
-### 3. Load the extension
-
-In Chrome or Edge:
-
-1. Open `chrome://extensions` or `edge://extensions`.
-2. Enable Developer mode.
-3. Select **Load unpacked**.
-4. Select this directory.
-
-### 4. Configure
-
-Open the extension and select **Open settings**. You can configure:
-
-- Event endpoint and bearer token.
-- Remote policy URL.
-- Default action and file-upload action.
-- Per-site and per-identifier overrides.
-
-With no governance system configured, the agent never silently allows: an
-`allow` or `audit` policy degrades to `warn`.
-
-#### Site access (host permissions)
-
-The manifest holds no standing host permissions. Saving the settings asks the
-browser for site access to **only the origins you configured** (endpoint +
-policy URL). The popup shows which delivery mode is in effect:
-
-- **full** — access granted: the service worker's cross-origin requests
-  bypass CORS entirely, so any collector works.
-- **limited** — access declined: requests fall back to ordinary CORS. A
-  collector that sends permissive CORS headers (like the reference collector)
-  still works; one that does not will silently refuse — which is what the
-  popup is there to tell you.
-
-The **Grant site access** button works even when managed policy locks the
-rest of the form: granting access to admin-pushed destinations is a browser
-permission, not a policy change. Nothing is ever granted for any other site.
-
-Policy reference: [`docs/POLICY.md`](docs/POLICY.md). Event envelope:
-[`docs/EVENT-SCHEMA.md`](docs/EVENT-SCHEMA.md).
-
-### 5. Try it locally with the reference collector
-
-```bash
-node examples/collectors/local/server.mjs
-```
-
-Configure the extension to report to `http://127.0.0.1:8787/events`. Plain
-HTTP is permitted only for loopback development endpoints. See
-[`examples/collectors/`](examples/collectors/) for additional collector
-implementations.
+Every push runs the unit suite, verifies the generated files are current,
+diffs the event schema against the pinned collector, and runs the
+real-browser e2e and acceptance suites (Playwright Chromium; the acceptance
+pass runs headed under Xvfb). A store submission would additionally need
+store-specific review assets; none are bundled.
 
 ---
 
-## Integration with other systems
+Apache-2.0 licensed.
 
-Shadow AI Monitor is not tied to a particular backend. It sends a versioned
-JSON event envelope to a configured endpoint. A simplified example:
-
-```json
-{
-  "schemaVersion": 1,
-  "events": [
-    {
-      "schemaVersion": 1,
-      "eventId": "event-id",
-      "ts": "2026-12-19T10:00:00Z",
-      "site": "chatgpt.com",
-      "app": "ChatGPT",
-      "type": "paste",
-      "action": "warned",
-      "classes": { "pan": 2 },
-      "totalIdentifiers": 2,
-      "bytes": 120,
-      "deviceId": "device-id",
-      "agentVersion": "0.7.0"
-    }
-  ]
-}
-```
-
-This is illustrative; the complete contract defines additional fields and
-event types. The endpoint must return the documented JSON acknowledgement —
-an arbitrary HTTP 200 response is not sufficient. A batch whose endpoint
-answers with anything else is held and retried, not treated as delivered.
-
-Potential integration targets include custom event collectors, SIEM ingestion
-pipelines, security analytics platforms, workflow automation systems, and AI
-governance and policy platforms. The repository includes reference collector
-examples using different deployment approaches (local Node, Cloudflare
-Worker, n8n, SQL rollups).
-
-See [`docs/EVENT-SCHEMA.md`](docs/EVENT-SCHEMA.md) and
-[`docs/BACKENDS.md`](docs/BACKENDS.md).
-
----
-
-## Policy and administration
-
-Shadow AI Monitor supports local configuration and administrator-managed
-policies. Administrative policies can be supplied through browser-managed
-storage ([`managed-schema.json`](managed-schema.json)) or a remote policy
-document.
-
-The policy engine applies a strictness rule: administrative policy cannot be
-weakened by a less restrictive local override — the strictest value wins per
-field, and a local override cannot carve exceptions out of a managed block.
-
-For managed deployments, administrators can also assign a user identity to
-events through administrative policy. This enables organisations to associate
-activity with managed users rather than relying exclusively on browser-profile
-device identifiers.
-
-See [`docs/POLICY.md`](docs/POLICY.md) and
-[`docs/ENROLLMENT.md`](docs/ENROLLMENT.md).
-
----
-
-## What it does not do
-
-Shadow AI Monitor is deliberately a browser-level monitoring and control
-component, not a complete enterprise DLP or endpoint security solution.
-
-- **No keystroke or voice monitoring** — text entered by typing or voice input
-  is never captured. Only supported submission events (paste, drop, file
-  input) are inspected.
-- **Browser only** — it does not monitor native desktop or mobile AI
-  applications, embedded surfaces, the vendor's own browser extensions, or
-  unmanaged devices.
-- **No direct API monitoring** — SDK calls, scripts and direct API traffic
-  are outside its scope.
-- **No IDE interception** — AI activity inside native IDE integrations is not
-  covered.
-- **No server-side connector visibility** — data transferred by vendor-side
-  integrations does not transit the monitored browser.
-- **No network-level blocking** — it does not replace DNS, firewall or
-  network egress controls.
-- **No PII replacement** — it detects identifiers but does not rewrite or
-  surrogate them.
-- **No guaranteed blocking** — browser-level blocking is best-effort. A
-  website may observe the event through its own listeners or use a submission
-  mechanism outside the extension's coverage (for example a JavaScript file
-  picker). Treat it as a control, not a security sandbox.
-- **No universal file inspection** — unsupported, encrypted, oversized or
-  otherwise unreadable files are reported as unscanned.
-- **Chromium only** — Chrome and Edge are supported today. Firefox and Safari
-  are not supported.
-
-The registry determines which web applications are instrumented. Unregistered
-sites are not monitored. Shadow-DOM file inputs are covered on a best-effort
-basis; synthetic events are ignored.
-
-These limitations are not incidental. They define where this component fits
-in a broader AI governance architecture. For an application-by-application
-coverage matrix, see [`docs/COVERAGE.md`](docs/COVERAGE.md).
-
----
-
-## Project structure
-
-```text
-shadow-ai-monitor/
-├── manifest.template.json   manifest source; npm run build fills matches from the registry
-├── managed-schema.json      schema for browser-managed (admin-pushed) policy storage
-├── registry/
-│   ├── registry.json        the AI application catalogue (contribute here)
-│   └── schema.json          registry entry schema
-├── scripts/
-│   ├── build.mjs            registry -> src/registry.js + manifest.json; bundles the recognizer dependency into src/pii-recognizers.js
-│   ├── coverage.mjs         generates docs/COVERAGE.md from the registry
-│   ├── noise.mjs            detector false-positive report over a seeded corpus (npm run noise)
-│   └── chrome-pass.mjs      real-browser acceptance checks (Playwright)
-├── src/
-│   ├── background.js        config, device id, policy refresh, reporter, OCR routing
-│   ├── content.js           paste / drop / file-input watcher
-│   ├── detection.js         detection scope + result adapter for the recognizer package
-│   ├── files.js             upload content extraction (text, PDF, Office)
-│   ├── ocr.js               OCR client: pixel budget, image prep, transport
-│   ├── ocr-host.js          OCR engine host (runs in the offscreen document)
-│   ├── offscreen.html       the extension-owned page that owns the engine
-│   ├── pdf-glue.mjs         pdf.js module bridge for the offscreen document
-│   ├── pii-recognizers.js   generated from @saferouter/pii-recognizers — do not edit
-│   ├── policy.js            policy model and merge rules
-│   ├── events.js            metadata event envelope
-│   ├── reporter.js          batched, bounded delivery
-│   ├── registry.js          generated from registry/registry.json — do not edit
-│   ├── options.html|js      settings
-│   └── popup.html|js        status
-├── vendor/ocr/              packaged Tesseract engine + English model + pdf.js (see vendor/ocr/VENDOR.md)
-├── examples/collectors/     drop-in collector templates (local, Cloudflare Worker, n8n, SQL)
-├── tests/                   node --test unit tests
-├── test/
-│   ├── e2e/                 Playwright end-to-end tests (npm run test:e2e)
-│   └── fixtures/            scan fixtures (CCITT / JBIG2 PDFs)
-├── docs/                    event schema, policy, enrollment, coverage, privacy, threat model
-├── CHANGELOG.md
-├── CONTRIBUTING.md
-├── SECURITY.md
-└── README.md
-```
-
-The registry is the source of truth for supported AI applications. The build
-process generates the extension's site matches and the coverage matrix from
-it.
-
----
-
-## Contributing
-
-Contributions are welcome. Useful areas include:
-
-- Adding and maintaining AI applications in the registry.
-- Improving PII detection and validation.
-- Improving document and image inspection.
-- Supporting additional event collectors and integrations.
-- Improving browser compatibility.
-- Improving test coverage and documentation.
-
-The easiest first contribution is adding a supported AI application to the
-registry. See [`CONTRIBUTING.md`](CONTRIBUTING.md) and
-[`registry/README.md`](registry/README.md) for development and submission
-guidelines.
-
----
-
-## Security
-
-Security issues should be reported privately rather than disclosed through
-public issues.
-
-Contact: contact@saferouter.in — see [`SECURITY.md`](SECURITY.md) for
-reporting guidance.
-
-## License
-
-Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
-
----
-
-## Maintained by SafeRouter
-
-Shadow AI Monitor is an independent open-source project maintained by
-[SafeRouter](https://saferouter.in). It can be used, deployed and integrated
-independently of SafeRouter's commercial products. The project is intended to
-be useful as a standalone component in a broader open-source AI governance
-ecosystem.
+Maintained by [SafeRouter](https://saferouter.in) — practical tools for AI
+governance.

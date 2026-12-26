@@ -1,17 +1,18 @@
 {
   "name": "shadow-ai-monitor",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "Browser agent that detects, reports and optionally blocks shadow AI use, with a local warn-only mode and a pluggable governance backend.",
   "license": "Apache-2.0",
   "scripts": {
     "build": "node scripts/build.mjs && node scripts/coverage.mjs",
+    "package": "node scripts/package.mjs",
     "noise": "node scripts/noise.mjs",
     "test": "node scripts/build.mjs && node --test tests/*.test.mjs",
     "test:e2e": "node --test test/e2e/extension.e2e.mjs test/e2e/collector.e2e.mjs"
   },
   "devDependencies": {
-    "@saferouter/pii-recognizers": "git+https://github.com/saferouter/pii-recognizers.git#26339893f1f1e9933c854cdee3c9dce077f65a07",
+    "@saferouter/pii-recognizers": "git+https://github.com/saferouter/pii-recognizers.git#443d10ce572f65871d4e1615e24743df0b333365",
     "playwright": "^1.66.1"
   }
 }

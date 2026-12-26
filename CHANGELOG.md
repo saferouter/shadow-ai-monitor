@@ -2,10 +2,49 @@
 
 Format roughly follows Keep a Changelog; dates are the commit dates.
 
-## Unreleased
+## 0.8.0 — Unreleased
+
+### Added
+
+- **User-configurable detection: choose regions and how deeply to look in
+  each one** — the settings page gains a "What to detect" section derived
+  entirely from the canonical recognizer registry. Regions (India, United
+  States, Singapore, European Union, Global) can be combined freely, each
+  with its own profile: **Recommended** (a high-confidence subset),
+  **Comprehensive** (every class the region supports, with a
+  false-positive caveat) or **Custom** (individual classes with
+  plain-language names and descriptions). The effective scope is the union
+  of the selected regions and Global classes, stored in
+  `chrome.storage.local` as a separate `detectionConfig` key, applied live
+  in content scripts, file inspection and OCR without a restart, and
+  validated against the registry so unknown or foreign selections degrade
+  gracefully instead of breaking detection. The upgrade default (and the
+  fallback for a missing or malformed configuration) is the original full
+  scope — Indian classes plus global email, payment card and date of
+  birth — so an upgrade changes nothing until the user chooses.
+- **First-run onboarding** — a plain-language screen on install: what is
+  watched (paste, drag-and-drop and file uploads on registered AI sites),
+  what is looked for, what happens on a detection, what stays local, that
+  nothing is transmitted by default, that blocking is best-effort, and
+  what the extension cannot see (typed text, voice, native apps, IDEs,
+  APIs). Opens once, guarded by a storage flag.
+- **Standalone clarity** — the popup now shows the active detection scope
+  (classes and regions) and whether reporting is on or off, alongside the
+  existing pipeline health; the settings page separates "What to detect"
+  from "What happens when something is detected", explains the actions in
+  plain words, and states that everything works without a backend.
+- **Release packaging** — `npm run package` builds a reproducible,
+  dependency-free zip (`dist/shadow-ai-monitor-<version>.zip`) containing
+  exactly the files the extension needs to run; a non-developer can load
+  it unpacked with no Node.js or build step. The manifest's referenced
+  files are verified against the package list.
 
 ### Changed
 
+- **Recognizer dependency refreshed to `443d10ce572f65871d4e1615e24743df0b333365`**
+  — upstream's legacy-interface cleanup plus the DOB configuration fixes.
+  The Monitor already used only the canonical API; the regenerated bundle
+  and the full test suite confirm behaviour is unchanged.
 - **Recognizer dependency: the on-device engine is now consumed from
   `@saferouter/pii-recognizers`** — SafeRouter's canonical recognizer
   repository — **pinned to commit
@@ -18,7 +57,7 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
   local extension file. Recognition stays fully on-device and offline:
   no recognizer JavaScript is fetched at runtime. The CI vendoring diff is
   replaced by a generated-file currency check against the pinned commit.
-- **Detection scope is explicit** (`src/detection.js`, new): the Monitor
+- **Detection scope is explicit** (`src/detection.js`): the Monitor
   enables the Indian identifier classes plus the package's global email,
   payment-card and date-of-birth recognizers — the same 26 classes as
   before. Other regions (US, Singapore, EU) and the generic phone and IBAN
@@ -55,6 +94,12 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
   The span-level `SR.detect`/`SR.redact` and metadata registry from the
   library are vendored with it; the extension still uses counts only and
   never retains matched content.
+- README reorganised for a public audience: what it monitors and does not,
+  regional detection configuration, install/update without developer
+  tools, standalone operation, privacy boundaries and known limitations;
+  developer content is consolidated in its own section.
+- The options page's per-class policy hint now points at the class names
+  shown in the detection editor instead of duplicating the list.
 - **Docs and settings list the full class set.** README and `docs/POLICY.md`
   describe the 26 classes and their validation/context rules, and the
   per-identifier override hint in the options page enumerates the accepted

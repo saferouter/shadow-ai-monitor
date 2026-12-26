@@ -3,7 +3,36 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
 
+  // Detection status in plain language: which regions/profiles are active.
+  // Read from the same stored configuration every other surface uses, so
+  // the popup cannot disagree with what the content scripts enforce.
+  function renderDetection() {
+    return new Promise((resolve) => {
+      chrome.storage.local.get('detectionConfig', ({ detectionConfig } = {}) => {
+        const el = $('scope');
+        try {
+          const resolved = window.SR.resolveDetectionConfig(detectionConfig || window.SR.legacyDetectionConfig());
+          const parts = resolved.regions.map((r) => window.SR.REGION_LABELS[r] || r);
+          if (resolved.profiles.global) parts.push('Global');
+          const names = parts.length ? parts.join(', ') : 'nothing selected';
+          const n = resolved.classes.length;
+          el.textContent = `${n} class${n === 1 ? '' : 'es'} · ${names}`;
+          el.title = resolved.regions.length || resolved.profiles.global
+            ? `What to detect: ${resolved.regions.map((r) => `${window.SR.REGION_LABELS[r] || r} (${resolved.profiles[r]})`).join(', ')}` +
+              (resolved.profiles.global ? `, Global (${resolved.profiles.global})` : '') +
+              '. Change it in settings — "What to detect".'
+            : 'No detection configured — nothing is scanned. Choose regions in settings.';
+          el.className = names === 'nothing selected' ? 'bad' : '';
+        } catch (e) {
+          el.textContent = '—';
+        }
+        resolve();
+      });
+    });
+  }
+
   function render() {
+    renderDetection();
     // The effective policy comes from the service worker (defaults + local
     // + managed + remote), so the popup reflects what is actually enforced.
     chrome.runtime.sendMessage({ type: 'sam:policy-request' }, (resp) => {
@@ -18,6 +47,17 @@
       $('summary').textContent = governed
         ? `Reporting to ${p.governance.endpoint}. Default action: ${p.defaultAction}.`
         : `No governance system configured: warnings stay on this device. Default action: ${p.defaultAction}.`;
+      // Reporting state in plain words: on (where to) or off (local-only).
+      const reporting = $('reporting');
+      if (governed) {
+        reporting.textContent = 'on';
+        reporting.className = 'ok';
+        reporting.title = `Metadata events are delivered to ${p.governance.endpoint}. Contents never are — see the privacy note in settings.`;
+      } else {
+        reporting.textContent = 'off (local-only)';
+        reporting.className = '';
+        reporting.title = 'Nothing leaves this device. Detection, warnings and blocking all work without it; configure a governance endpoint in settings to switch reporting on.';
+      }
 
       // Remote-policy staleness (1c-8): a governed deployment whose
       // administrator document expired or stopped fetching has fallen

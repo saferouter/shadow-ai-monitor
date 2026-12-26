@@ -77,6 +77,245 @@
     return [p.governance.endpoint, p.governance.enrollmentUrl, p.governance.policyUrl];
   }
 
+  // ── What to detect ─────────────────────────────────────────────────────
+  //
+  // The catalogue comes from the recognizer registry (no second PII
+  // catalogue here). Local UI state mirrors the stored configuration; the
+  // stored object itself is only rewritten by an explicit save, and a save
+  // touches nothing else — policy and governance live in their own key.
+  const catalogue = window.SR.detectionCatalogue();
+  const PROFILE_LABELS = {
+    recommended: 'Recommended',
+    comprehensive: 'Comprehensive',
+    custom: 'Custom',
+  };
+  const PROFILE_HINTS = {
+    recommended: 'A sensible, high-confidence set of commonly encountered identifiers.',
+    comprehensive: 'Every identifier this scope supports — broader, but more false positives.',
+    custom: 'Pick individual identifiers.',
+  };
+  // scopeId -> { selected, profile, custom:Set } ; initialised from storage.
+  const scopeState = new Map();
+  let scopeWasUnconfigured = false;
+
+  function defaultCustomFor(scopeId) {
+    // A fresh Custom profile starts from the Recommended set — sensible,
+    // and one the user can then trim. Stored custom selections always win.
+    return new Set(window.SR.RECOMMENDED_CLASSES[scopeId] || []);
+  }
+
+  function readStoredConfig(cfg) {
+    scopeState.clear();
+    scopeWasUnconfigured = !cfg;
+    const source = cfg || window.SR.legacyDetectionConfig();
+    for (const scope of catalogue) {
+      const profile = scope.id === 'global' ? source.global : (source.regions || {})[scope.id];
+      const selected = profile !== undefined && profile !== null && profile !== '';
+      scopeState.set(scope.id, {
+        selected,
+        profile: selected && window.SR.DETECTION_PROFILES.includes(profile) ? profile : 'recommended',
+        custom: new Set(
+          selected && profile === 'custom' && Array.isArray((source.custom || {})[scope.id])
+            ? source.custom[scope.id]
+            : defaultCustomFor(scope.id)
+        ),
+      });
+    }
+  }
+
+  function configFromState() {
+    const out = { schemaVersion: 1, regions: {}, custom: {} };
+    for (const [scopeId, st] of scopeState) {
+      if (!st.selected) continue; // unselected scopes are simply absent
+      if (scopeId === 'global') out.global = st.profile;
+      else out.regions[scopeId] = st.profile;
+      if (st.profile === 'custom') out.custom[scopeId] = [...st.custom].sort();
+    }
+    return out;
+  }
+
+  function countFor(scopeId) {
+    const st = scopeState.get(scopeId);
+    if (!st || !st.selected) return 0;
+    if (st.profile === 'comprehensive') {
+      const scope = catalogue.find((s) => s.id === scopeId);
+      return scope ? scope.count : 0;
+    }
+    if (st.profile === 'recommended') return (window.SR.RECOMMENDED_CLASSES[scopeId] || []).length;
+    return st.custom.size;
+  }
+
+  function scopeDescription(resolved) {
+    const parts = resolved.regions.map((r) => window.SR.REGION_LABELS[r] || r);
+    if (resolved.profiles.global) parts.push('Global');
+    return parts.length ? parts.join(' + ') : 'no regions or global classes selected';
+  }
+
+  function effectiveSummary() {
+    const resolved = window.SR.resolveDetectionConfig(configFromState());
+    return `${resolved.classes.length} identifier classes across ${scopeDescription(resolved)}`;
+  }
+
+  function renderScope(scope) {
+    const st = scopeState.get(scope.id);
+    const box = document.createElement('div');
+    box.className = 'region' + (st.profile === 'custom' ? ' custom' : '');
+
+    const head = document.createElement('div');
+    head.className = 'head';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = st.selected;
+    cb.id = `region-${scope.id}`;
+    cb.addEventListener('change', () => {
+      st.selected = cb.checked;
+      sel.disabled = !st.selected;
+      box.classList.toggle('custom', st.selected && st.profile === 'custom');
+      updateCounts();
+    });
+    const name = document.createElement('label');
+    name.className = 'name';
+    name.htmlFor = cb.id;
+    name.textContent = scope.label;
+    const sel = document.createElement('select');
+    sel.id = `profile-${scope.id}`;
+    for (const p of window.SR.DETECTION_PROFILES) {
+      const opt = document.createElement('option');
+      opt.value = p;
+      opt.textContent = PROFILE_LABELS[p];
+      sel.appendChild(opt);
+    }
+    sel.value = st.profile;
+    sel.disabled = !st.selected;
+    sel.addEventListener('change', () => {
+      st.profile = sel.value;
+      box.classList.toggle('custom', st.profile === 'custom');
+      updateCounts();
+    });
+    const count = document.createElement('span');
+    count.className = 'count';
+    count.dataset.scope = scope.id;
+    head.append(cb, name, sel, count);
+    box.appendChild(head);
+
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    hint.textContent = PROFILE_HINTS[st.profile];
+    hint.dataset.scope = scope.id;
+    sel.addEventListener('change', () => { hint.textContent = PROFILE_HINTS[sel.value]; });
+    box.appendChild(hint);
+
+    const classes = document.createElement('div');
+    classes.className = 'classes';
+    classes.id = `classes-${scope.id}`;
+    for (const cat of scope.categories) {
+      const catEl = document.createElement('div');
+      catEl.className = 'cat';
+      catEl.textContent = cat.label;
+      classes.appendChild(catEl);
+      for (const cls of cat.classes) {
+        const row = document.createElement('label');
+        row.className = 'cls';
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.setAttribute('data-id', cls.id);
+        check.checked = st.custom.has(cls.id);
+        check.addEventListener('change', () => {
+          if (check.checked) st.custom.add(cls.id); else st.custom.delete(cls.id);
+          updateCounts();
+        });
+        const text = document.createElement('span');
+        const t = document.createElement('span');
+        t.className = 't';
+        t.textContent = cls.title;
+        const code = document.createElement('code');
+        code.textContent = cls.monitorId;
+        code.style.cssText = 'color:#7c8aa3;font-size:0.78rem;margin-left:6px';
+        t.appendChild(code);
+        const d = document.createElement('span');
+        d.className = 'd';
+        d.textContent = ` — ${cls.description}`;
+        if (cls.contextRequired) {
+          const badge = document.createElement('span');
+          badge.className = 'badge';
+          badge.textContent = 'needs nearby context';
+          d.appendChild(badge);
+        }
+        if (cls.checksumValidated) {
+          const badge = document.createElement('span');
+          badge.className = 'badge';
+          badge.textContent = 'check digit';
+          d.appendChild(badge);
+        }
+        text.append(t, d);
+        row.append(check, text);
+        classes.appendChild(row);
+      }
+    }
+    box.appendChild(classes);
+    return box;
+  }
+
+  function updateCounts() {
+    for (const scope of catalogue) {
+      const el = document.querySelector(`.count[data-scope="${scope.id}"]`);
+      if (el) el.textContent = `${countFor(scope.id)} of ${scope.count}`;
+    }
+  }
+
+  function buildDetectionUI() {
+    const host = $('regions');
+    host.textContent = '';
+    for (const scope of catalogue) {
+      const el = renderScope(scope);
+      if (scopeState.get(scope.id).profile === 'custom' && scopeState.get(scope.id).selected) {
+        el.classList.add('custom');
+      }
+      host.appendChild(el);
+    }
+    updateCounts();
+  }
+
+  async function loadDetection() {
+    const { detectionConfig } = await chrome.storage.local.get('detectionConfig');
+    readStoredConfig(detectionConfig);
+    buildDetectionUI();
+  }
+
+  async function saveDetection() {
+    try {
+      const cfg = configFromState();
+      const resolved = window.SR.resolveDetectionConfig(cfg);
+      await chrome.storage.local.set({ detectionConfig: cfg });
+      const n = resolved.classes.length;
+      window.SR.applyDetectionConfig(cfg, 'stored');
+      const el = $('detectionStatus');
+      el.style.color = '';
+      const extra = resolved.ignored.length
+        ? ` (${resolved.ignored.length} unrecognised selection${resolved.ignored.length === 1 ? '' : 's'} dropped)`
+        : '';
+      el.textContent = `Saved — scanning ${n} identifier class${n === 1 ? '' : 'es'} across ${scopeDescription(resolved)}${extra}.`;
+      setTimeout(() => { el.textContent = ''; }, 6000);
+    } catch (e) {
+      const el = $('detectionStatus');
+      el.textContent = String(e.message || e);
+      el.style.color = '#ef4444';
+    }
+  }
+
+  async function resetDetection() {
+    await chrome.storage.local.remove('detectionConfig');
+    await loadDetection();
+    const el = $('detectionStatus');
+    el.style.color = '';
+    el.textContent = 'Reset — the original full scope (India + Global) is in effect.';
+    setTimeout(() => { el.textContent = ''; }, 6000);
+  }
+
+  $('saveDetection').addEventListener('click', saveDetection);
+  $('resetDetection').addEventListener('click', resetDetection);
+
+  // ── Policy and governance ──────────────────────────────────────────────
   async function load() {
     // Administrators push policy via chrome.storage.managed; when present it
     // overrides local settings, so lock the UI.
@@ -172,5 +411,6 @@
     setTimeout(() => { status.textContent = ''; }, 3000);
   });
 
+  loadDetection();
   load();
 })();

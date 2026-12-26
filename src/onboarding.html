@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Welcome to Shadow AI Monitor</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; padding: 32px 24px; background: #0a0e1a; color: #e5e7eb; font: 15px/1.6 system-ui, sans-serif; }
+    main { max-width: 720px; margin: 0 auto; }
+    h1 { font-size: 1.5rem; margin: 0 0 6px; }
+    p.lead { color: #97a3b8; margin: 0 0 24px; }
+    section { border: 1px solid #26304a; border-radius: 12px; padding: 16px 20px; margin: 0 0 14px; }
+    h2 { font-size: 1rem; margin: 0 0 8px; color: #22d3ee; }
+    ul { margin: 0; padding-left: 20px; color: #c7d0de; }
+    li { margin: 3px 0; }
+    li b { color: #e5e7eb; }
+    .quiet { color: #7c8aa3; font-size: 0.86rem; margin-top: 8px; }
+    .actions { display: flex; gap: 12px; align-items: center; margin: 22px 0 0; }
+    button { padding: 11px 24px; border-radius: 8px; border: 0; font: inherit; font-weight: 600; cursor: pointer; }
+    button.primary { background: #22d3ee; color: #0a0e1a; }
+    button.ghost { background: transparent; color: #97a3b8; border: 1px solid #33405f; }
+    footer { margin-top: 26px; color: #7c8aa3; font-size: 0.84rem; }
+    footer a { color: #22d3ee; text-decoration: none; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Welcome to Shadow AI Monitor</h1>
+  <p class="lead">A browser agent that watches what is submitted to AI websites and warns you before sensitive information leaves the device.</p>
+
+  <section>
+    <h2>What it watches</h2>
+    <ul>
+      <li><b>Where:</b> the <span id="appCount">…</span> registered AI websites (ChatGPT, Gemini, Copilot and the others listed in the settings) — their domains and subdomains.</li>
+      <li><b>What:</b> <b>paste</b>, <b>drag-and-drop</b> and <b>file upload</b> submissions — the moments information is handed over.</li>
+      <li><b>How:</b> on your device only. Paste, dropped or selected text and files are inspected locally, counted, and then discarded.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>What it looks for</h2>
+    <ul>
+      <li>Sensitive identifiers — things like passport and Aadhaar numbers, payment cards, email addresses, dates of birth — for the regions you choose.</li>
+      <li>Out of the box it starts with <b>India + Global (Recommended)</b>. You can add the United States, Singapore or the European Union, pick a broader or narrower profile per region, or select individual identifiers in <a href="#" id="openSettings">settings</a>.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>What happens when something is detected</h2>
+    <ul>
+      <li>By default you get a <b>warning</b> before the submission goes through, and the detection is recorded locally as counts (never the text itself).</li>
+      <li>You can change the response per site or per identifier: allow, record silently, warn, or block the submission.</li>
+      <li>Blocking is best-effort browser-side enforcement — a guardrail at the submission point, <b>not</b> a network security boundary.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>What stays on your device — and what leaves</h2>
+    <ul>
+      <li>Prompt text, uploaded document contents, OCR text and the detected values themselves <b>never leave the browser</b>.</li>
+      <li>By default <b>nothing is transmitted anywhere</b>. If you connect a governance endpoint (a SafeRouter server or your own collector), the extension sends metadata only: which site, what submission type, per-class counts, sizes. That is a choice you make in settings.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>What it cannot see</h2>
+    <ul>
+      <li>Text you <b>type by hand</b> — no keystrokes are ever observed.</li>
+      <li>Voice input, native desktop or mobile apps, IDE integrations, and direct API calls.</li>
+      <li>AI websites that are not in the registry (you can request additions on GitHub).</li>
+    </ul>
+  </section>
+
+  <div class="actions">
+    <button id="start" class="primary">Get started</button>
+    <button id="configure" class="ghost">Choose regions &amp; identifiers</button>
+  </div>
+
+  <footer>
+    Shadow AI Monitor <span id="version"></span> · open source (Apache-2.0), maintained by
+    <a href="https://saferouter.in" target="_blank" rel="noopener">SafeRouter</a> ·
+    <a href="https://github.com/saferouter/shadow-ai-monitor" target="_blank" rel="noopener">documentation &amp; issue tracker</a>
+  </footer>
+</main>
+<script src="registry.js"></script>
+<script src="policy.js"></script>
+<script src="detection.js"></script>
+<script src="onboarding.js"></script>
+</body>
+</html>
