@@ -6,7 +6,8 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 
 ### Changed
 
-- **Vendored detector refreshed to `indian-pii-recognizers` `4cb4dd4`**
+- **Vendored detector refreshed to `pii-recognizers` (formerly
+  `indian-pii-recognizers`) `4cb4dd4`**
   (via `scripts/sync-pii.mjs`; the CI pin now tracks that commit). The
   on-device engine grows from 14 to 26 identifier classes: it now also
   counts Passport, Voter ID (EPIC), driving licence, CIN, LLPIN, TAN, DIN,
@@ -195,7 +196,7 @@ the two other OSS projects solving the same problem:
   what is worth adopting, what is deliberately not, and what is already
   ahead here.
 - **Detector hygiene measured and documented**, with the corpus and the
-  annotations living upstream in `indian-pii-recognizers` (this repo vendors
+  annotations living upstream in `pii-recognizers` (this repo vendors
   both via `scripts/sync-pii.mjs`). A seeded corpus, an `npm run noise`
   report and `tests/noise.test.mjs` pin the false-positive rates written next
   to the regexes in `src/pii-classes.js`, with per-class notes on what each

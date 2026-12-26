@@ -33,7 +33,7 @@ test('one @ in a long run is not quadratic (vendored engine)', () => {
   assert.ok(ms < 5000, `scan took ${ms}ms — quadratic behaviour is back`);
 });
 
-// The expanded recognizer set (vendored from indian-pii-recognizers) is not
+// The expanded recognizer set (vendored from pii-recognizers) is not
 // just a bigger CLASSES array: each class is claimed through the same
 // priority scan, so these prove the new classes actually reach countMatches
 // and produce the counts the event envelope and perClass policy consume.

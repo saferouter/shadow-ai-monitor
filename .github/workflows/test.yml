@@ -21,7 +21,7 @@ jobs:
         run: git diff --exit-code -- manifest.json src/registry.js docs/COVERAGE.md
       - name: Vendored PII implementation is current (recognizers 4cb4dd4)
         run: |
-          curl -fsSL https://raw.githubusercontent.com/saferouter/indian-pii-recognizers/4cb4dd4b55cd4f8265e23b878b018b19e23296af/js/indian-pii.js -o /tmp/indian-pii.js
+          curl -fsSL https://raw.githubusercontent.com/saferouter/pii-recognizers/4cb4dd4b55cd4f8265e23b878b018b19e23296af/js/indian-pii.js -o /tmp/indian-pii.js
           diff -u /tmp/indian-pii.js src/pii-classes.js
       - name: Vendored event contract is current (shadow-ai-collector ac42478)
         run: |

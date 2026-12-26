@@ -98,7 +98,7 @@ self-hostable service, not a cloud account:
 
 ## Extensibility
 
-Detection classes load as packs (`indian-pii-recognizers` is one). Sinks use
+Detection classes load as packs (`pii-recognizers` is one). Sinks use
 one interface: `send(batch) -> ok | retry | drop`. Adding a backend should
 not require touching the extension.
 

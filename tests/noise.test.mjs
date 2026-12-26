@@ -7,7 +7,7 @@
  * `npm run noise`; if a rule changes on purpose, update the comment table and
  * the bounds here in the same commit.
  *
- * src/pii-classes.js and the corpus are vendored from indian-pii-recognizers,
+ * src/pii-classes.js and the corpus are vendored from pii-recognizers,
  * where this same measurement runs (js/noise.test.mjs); scripts/sync-pii.mjs
  * keeps both copies current.
  */

@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // Vendor the canonical JS implementation (and the noise corpus it is
-// measured with) from indian-pii-recognizers. The committed copy is what
-// ships; this keeps it easy to refresh.
+// measured with) from pii-recognizers (formerly indian-pii-recognizers).
+// The committed copy is what ships; this keeps it easy to refresh.
 //   node scripts/sync-pii.mjs [path-to-indian-pii.js]
 import fs from 'node:fs';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..');
 const source = process.argv[2] ||
-  path.resolve(root, '..', 'indian-pii-recognizers', 'js', 'indian-pii.js');
+  path.resolve(root, '..', 'pii-recognizers', 'js', 'indian-pii.js');
 const dest = path.join(root, 'src', 'pii-classes.js');
 
 if (!fs.existsSync(source)) {
