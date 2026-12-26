@@ -81,12 +81,13 @@ function makePage(policy, opts = {}) {
     Date,
     TextEncoder,
     TextDecoder,
+    URL,
     setTimeout,
     clearTimeout,
     setInterval: (fn, ms) => { intervals.push({ fn, ms }); return 0; },
     MutationObserver: MutationObserverStub,
     crypto: { randomUUID: () => `uuid-${++uuids}` },
-    location: { hostname: 'chat.example' },
+    location: opts.location || { hostname: 'chat.example' },
     document: documentStub,
     addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
     chrome: {
@@ -417,6 +418,66 @@ test('a change-only flow and a fresh selection are still handled after an input 
   assert.equal(page.sent.length, 3, 'the next selection is handled exactly once');
 });
 
+test('an oversize paste is never silently allowed: the record says warned', async () => {
+  // A paste padded past the 1 MiB scan window with the identifier beyond
+  // it: the scan cannot see the identifier, and previously the submission
+  // was silently allowed (no event at all). The fail-safe closes that
+  // bypass: whatever the policy, an oversize submission is treated as at
+  // least a warn and is recorded.
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), { defaultAction: 'allow' }));
+  await settle();
+  const pad = 'x'.repeat(1024 * 1024 + 10);
+  const text = pad + 'PAN ABCDE1234F'; // the identifier is beyond the window
+  page.fire('paste', pasteEvent({ getData: () => text }));
+  await settle();
+  const event = page.sent.find((ev) => ev.type === 'paste');
+  assert.ok(event, 'an oversize paste is recorded even when nothing was matched');
+  assert.equal(event.action, 'warned', 'partly inspected text is never silently allowed');
+  assert.deepEqual({ ...event.classes }, {}, 'the scan still only saw the first 1 MiB');
+  assert.equal(event.bytes, new TextEncoder().encode(text).length,
+    'bytes describe the whole submission, not the scanned window');
+  // And under a governed deployment with an allow policy, a small paste
+  // still allows silently — the fail-safe is about the inspection gap.
+  const page2 = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    defaultAction: 'allow',
+    governance: { endpoint: 'https://gov.example', token: 't' },
+  }));
+  await settle();
+  page2.fire('paste', pasteEvent({ getData: () => 'nothing sensitive' }));
+  await settle();
+  assert.equal(page2.sent.find((ev) => ev.type === 'paste'), undefined,
+    'an inspected paste obeys the policy exactly');
+});
+
+test('an editor embedded in an about:blank frame is attributed to its creator origin', async () => {
+  // match_origin_as_fallback injects the content script into about:blank /
+  // srcdoc frames because of the *creator* origin; the host must come from
+  // that origin (location.ancestorOrigins), never from the blank frame's
+  // own origin.
+  const page = makePage(SR.defaultPolicy(), {
+    location: {
+      hostname: '',
+      href: 'about:blank',
+      ancestorOrigins: ['https://other.example', 'https://chat.example'],
+    },
+  });
+  await settle();
+  const text = 'PAN ABCDE1234F';
+  const event = {
+    clipboardData: { files: [], getData: () => text },
+    isTrusted: true,
+    preventDefault() { event.prevented = (event.prevented || 0) + 1; },
+    stopPropagation() {},
+    stopImmediatePropagation() {},
+  };
+  page.fire('paste', event);
+  await settle();
+  const sent = page.sent.find((ev) => ev.type === 'paste');
+  assert.ok(sent, 'the embedded editor is monitored');
+  assert.equal(sent.site, 'chat.example', 'attributed to the registered ancestor');
+  assert.equal(sent.classes.pan, 1);
+});
+
 test('a pasted file is reported as an upload, not a paste (§1-ter-2)', async () => {
   // scannedBytes/unscannedFiles describe file submissions, which the
   // contract allows on upload and drop only — a paste-typed event
@@ -732,21 +793,30 @@ test('a startup stop is blocked but offers no false-positive contest link', asyn
   assert.ok(!page.created.some((el) => el.tagName === 'A'), 'no "report a false positive" link for a startup stop');
 });
 
-test('oversized pastes are bounded before scanning and encoding (P3-5)', async () => {
+test('oversized pastes are bounded before scanning and never silently allowed (P3-5 + review #7)', async () => {
   const page = makePage(SR.defaultPolicy());
   await settle();
-  // PAN placed beyond the first 1M characters is outside the scanned window.
+  // PAN placed beyond the first 1M characters is outside the scanned
+  // window: the scan stays bounded (no match), and the submission is
+  // recorded as warned instead of silently allowed — the cap is not a
+  // bypass for content padded past it.
   const tail = 'a'.repeat(1024 * 1024 + 16) + ' PAN ABCDE1234F';
   page.fire('paste', pasteEvent({ getData: () => tail }));
   await settle();
-  assert.equal(page.sent.length, 0, 'text past the cap is not scanned');
-  // A match inside the cap is still found.
+  const ev = page.sent.find((e) => e.type === 'paste');
+  assert.ok(ev, 'the oversize submission is recorded');
+  assert.equal(ev.action, 'warned', 'partly inspected text is never silently allowed');
+  assert.deepEqual({ ...ev.classes }, {}, 'the scan window stays bounded: the tail is not scanned');
+  // A match inside the cap is still found, and the reported bytes describe
+  // the whole submission so a collector cannot mistake the scan cap for
+  // the submission size.
   const head = 'PAN ABCDE1234F ' + 'a'.repeat(1024 * 1024 + 16);
   page.fire('paste', pasteEvent({ getData: () => head }));
   await settle();
-  const ev = page.sent.find((e) => e.type === 'paste');
-  assert.ok(ev && ev.classes.pan === 1, 'the bounded window is still scanned');
-  assert.ok(ev.bytes <= 4 * 1024 * 1024, 'reported bytes reflect the bounded scan, not the full paste');
+  const ev2 = page.sent.filter((e) => e.type === 'paste')[1];
+  assert.ok(ev2 && ev2.classes.pan === 1, 'the bounded window is still scanned');
+  assert.equal(ev2.bytes, new TextEncoder().encode(head).length,
+    'bytes describe the full submission, not the truncated window');
 });
 
 // ---- 2026-12-21 recheck item 1: uploads are not held hostage by the scan --

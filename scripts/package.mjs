@@ -136,6 +136,7 @@ const REQUIRED = [
   'src/popup.js',
   'src/registry.js',
   'src/reporter.js',
+  'src/secrets.js',
 ];
 
 // The vendored OCR engine the offscreen document loads (see vendor/ocr/VENDOR.md).

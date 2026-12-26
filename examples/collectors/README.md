@@ -17,7 +17,7 @@ collectors that answer correctly.
 |---|---|---|
 | [`local/`](local/) | Trying it on your machine in a couple of minutes | `events.ndjson` + the terminal |
 | [`cloudflare-worker/`](cloudflare-worker/) | Zero-server HTTPS collector on the free tier | Any log ingest (Better Stack, Axiom, Loki) + optional Slack |
-| [`n8n-workflow.json`](n8n-workflow.json) | No-code routing | Whatever n8n nodes you attach (Sheets, Teams, tickets) |
+| [`n8n-workflow.json`](n8n-workflow.json) | No-code routing | Workflow static data (demo-grade store before ack; attach Sheets/DB nodes for real storage) |
 | [`schema.sql`](schema.sql) | Rollups and appeals over what a collector stored | PostgreSQL, or DuckDB on the CSV export |
 
 For a self-hosted, production-shaped deployment, use the reference

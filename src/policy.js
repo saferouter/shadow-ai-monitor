@@ -72,6 +72,10 @@
   };
 
   const strictest = (a, b) => (RANK[a] >= RANK[b] ? a : b);
+  // Public for the content script: an inspection gap (an oversize paste
+  // that is only partly checked) must never be silently allowed — the
+  // record is the stricter of the policy decision and a warn.
+  SR.strictestAction = strictest;
   const nonEmpty = (o) => Boolean(o) && typeof o === 'object' && Object.keys(o).length > 0;
 
   // Identity (a monitored person's name/email on the event stream) is

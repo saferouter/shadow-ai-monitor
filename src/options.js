@@ -333,11 +333,20 @@
       }
     }
     const { policyOverrides } = await chrome.storage.local.get('policyOverrides');
+    // The governance tokens are sealed at rest (content scripts can read
+    // storage.local); the overrides carry none, so the fields are filled
+    // from the opened secret record when there is one.
+    let secrets = {};
+    try {
+      const { policySecrets } = await chrome.storage.local.get('policySecrets');
+      secrets = (await window.SR.openValue(policySecrets)) || {};
+    } catch (e) { /* no sealed record */ }
+    const gov = Object.assign({}, secrets, (policyOverrides && policyOverrides.governance) || {});
     const p = window.SR.mergePolicy(window.SR.defaultPolicy(), policyOverrides || {});
     $('endpoint').value = p.governance.endpoint;
-    $('token').value = p.governance.token;
-    $('enrollmentToken').value = p.governance.enrollmentToken;
-    $('enrollmentUrl').value = p.governance.enrollmentUrl;
+    $('token').value = typeof gov.token === 'string' ? gov.token : '';
+    $('enrollmentToken').value = typeof gov.enrollmentToken === 'string' ? gov.enrollmentToken : '';
+    $('enrollmentUrl').value = p.governance.enrollmentUrl || (typeof gov.enrollmentUrl === 'string' ? gov.enrollmentUrl : '');
     $('policyUrl').value = p.governance.policyUrl;
     $('defaultAction').value = p.defaultAction;
     $('uploadAction').value = p.uploadAction;
@@ -366,7 +375,25 @@
           policyUrl,
         },
       };
-      await chrome.storage.local.set({ policyOverrides: overrides });
+      // Secrets are sealed at rest: the tokens ride in their own encrypted
+      // record, never inside the readable overrides (content scripts can
+      // read storage.local; they cannot reach the extension origin's
+      // IndexedDB where the key lives). Without WebCrypto the previous
+      // plaintext path remains so the values are not lost.
+      const SECRET_KEYS = ['token', 'enrollmentToken', 'policyToken'];
+      const secretsOut = {};
+      for (const k of SECRET_KEYS) {
+        const v = overrides.governance[k];
+        if (typeof v === 'string' && v) secretsOut[k] = v;
+        delete overrides.governance[k];
+      }
+      const sealed = await window.SR.sealValue(secretsOut);
+      if (sealed) {
+        await chrome.storage.local.set({ policyOverrides: overrides, policySecrets: sealed });
+      } else {
+        overrides.governance = Object.assign(overrides.governance, secretsOut);
+        await chrome.storage.local.set({ policyOverrides: overrides });
+      }
       const granted = await requestSiteAccess([endpoint, enrollmentUrl, policyUrl]);
       await revokeStaleAccess(originsFor([endpoint, enrollmentUrl, policyUrl]));
       status.style.color = '';

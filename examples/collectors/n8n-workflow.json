@@ -12,12 +12,27 @@
       "name": "Webhook Receiver",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 1,
-      "position": [200, 300]
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Demo storage: appends the batch to the workflow's persistent\n// static data BEFORE the agent is acknowledged, so an\n// acknowledged batch is never simply dropped. Static data\n// survives between executions of an active workflow. For real\n// storage, attach database/sheet nodes here instead.\nconst store = $getWorkflowStaticData('global');\nstore.events = Array.isArray(store.events) ? store.events : [];\nconst body = $json.body || {};\nconst batch = Array.isArray(body.events) ? body.events : [body];\nstore.events.push(...batch);\n// Keep the demo bounded.\nif (store.events.length > 5000) store.events.splice(0, store.events.length - 5000);\nreturn [{ json: { stored: batch.length } }];"
+      },
+      "name": "Store Batch (demo)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        320,
+        300
+      ]
     },
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ JSON.stringify({ accepted: Array.isArray($json.body.events) ? $json.body.events.length : 1, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }}",
+        "responseBody": "={{ JSON.stringify({ accepted: $json.stored, duplicates: 0, invalid: 0, storageFailed: 0, errors: [] }) }}",
         "options": {
           "responseCode": 200
         }
@@ -25,7 +40,10 @@
       "name": "Acknowledge Batch",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1,
-      "position": [440, 300]
+      "position": [
+        440,
+        300
+      ]
     },
     {
       "parameters": {
@@ -35,7 +53,10 @@
       "name": "Split Out Events",
       "type": "n8n-nodes-base.splitOut",
       "typeVersion": 1,
-      "position": [680, 300]
+      "position": [
+        680,
+        300
+      ]
     },
     {
       "parameters": {
@@ -52,18 +73,56 @@
       "name": "Is Exception Request?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 1,
-      "position": [920, 300]
+      "position": [
+        920,
+        300
+      ]
     }
   ],
   "connections": {
     "Webhook Receiver": {
-      "main": [[{ "node": "Acknowledge Batch", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Store Batch (demo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Acknowledge Batch": {
-      "main": [[{ "node": "Split Out Events", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Split Out Events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Split Out Events": {
-      "main": [[{ "node": "Is Exception Request?", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Is Exception Request?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Batch (demo)": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   }
 }

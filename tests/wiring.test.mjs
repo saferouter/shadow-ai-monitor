@@ -90,9 +90,17 @@ test('the manifest CSP allows WebAssembly for the extension pages', () => {
   assert.doesNotMatch(csp, /https?:/, 'no remote script sources');
 });
 
-test('the manifest runs the content script in all frames', () => {
+test('the manifest runs the content script in all frames and inside origin-less editors', () => {
   const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url)));
   assert.equal(manifest.content_scripts[0].all_frames, true, 'embedded iframed chats must be covered');
+  // Editors embedded in about:blank / srcdoc frames take the creator
+  // origin: both fallback flags are needed for the content script to run
+  // there (content.js attributes the frame through ancestorOrigins).
+  assert.equal(manifest.content_scripts[0].match_about_blank, true);
+  assert.equal(manifest.content_scripts[0].match_origin_as_fallback, true);
+  const template = JSON.parse(fs.readFileSync(new URL('../manifest.template.json', import.meta.url)));
+  assert.equal(template.content_scripts[0].match_about_blank, true);
+  assert.equal(template.content_scripts[0].match_origin_as_fallback, true);
 });
 
 test('the version is declared once and agrees everywhere it is shipped', () => {
@@ -144,7 +152,7 @@ test('the managed schema uses only attributes Chrome validates', () => {
 });
 
 test('the loaded modules expose the content-script API', () => {
-  for (const m of ['pii-recognizers', 'detection', 'registry', 'policy', 'events', 'files', 'ocr']) {
+  for (const m of ['pii-recognizers', 'detection', 'secrets', 'registry', 'policy', 'events', 'files', 'ocr']) {
     require(`../src/${m}.js`);
   }
   const SR = globalThis.SR;

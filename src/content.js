@@ -13,7 +13,32 @@
   window.__SHADOW_AI_MONITOR__ = true;
 
   const SR = window.SR;
-  const host = location.hostname;
+  // The site this submission belongs to. Normal frames carry it in their
+  // own origin; editors embedded in `about:blank` / `srcdoc` frames are
+  // injected because of the *creator* origin (match_origin_as_fallback),
+  // which Chromium exposes through location.ancestorOrigins — attribute the
+  // frame to the registered ancestor the injection was authorized for,
+  // never to a blank origin.
+  function registeredHost() {
+    const inRegistry = (h) => h && (SR.REGISTRY || []).some(
+      (a) => h === a.domain || h.endsWith('.' + a.domain)
+    );
+    if (location.hostname && inRegistry(location.hostname)) return location.hostname;
+    let origins;
+    try { origins = location.ancestorOrigins; } catch (e) { origins = null; }
+    if (origins) {
+      // Walk from the direct parent outward: the creator origin is the one
+      // that authorized this injection.
+      for (let i = origins.length - 1; i >= 0; i--) {
+        try {
+          const h = new URL(String(origins[i])).hostname;
+          if (inRegistry(h)) return h;
+        } catch (err) { /* not an origin: skip */ }
+      }
+    }
+    return '';
+  }
+  const host = registeredHost();
   const app = (SR.REGISTRY || []).find((a) => host === a.domain || host.endsWith('.' + a.domain));
   if (!app) return;
 
@@ -381,19 +406,34 @@
   function handleText(type, text, prevent, opts) {
     if (!text) return;
     const forcedBlock = Boolean(opts && opts.forcedBlock);
-    const scanned = text.length > MAX_PASTE_CHARS ? text.slice(0, MAX_PASTE_CHARS) : text;
+    // Long pastes are scanned for their first 1 MiB (P3-5: the renderer
+    // must not be pinned by a hostile paste). The cap must not become a
+    // bypass: identifiers padded beyond the window are invisible to the
+    // scan, so an oversize submission is never silently allowed or audited
+    // — it is treated as at least a warn (recorded and shown), whatever
+    // the policy says, and the toast says the text was only partly
+    // checked. The bytes figure still describes the whole submission.
+    const oversize = text.length > MAX_PASTE_CHARS;
+    const scanned = oversize ? text.slice(0, MAX_PASTE_CHARS) : text;
     const { counts, total, strongCounts, strongTotal } = SR.scanPII(scanned);
-    if (!total && !forcedBlock) return;
+    if (!total && !forcedBlock && !oversize) return;
     const names = Object.keys(counts);
-    const bytes = new TextEncoder().encode(scanned).length;
-    const action = forcedBlock ? 'block' : SR.effectiveAction(policy, host, names);
+    // The bytes figure describes the whole submission, not the scanned
+    // window (a collector comparing bytes against counts must not be told
+    // the text ended at the scan cap).
+    const bytes = new TextEncoder().encode(text).length;
+    let action = forcedBlock ? 'block' : SR.effectiveAction(policy, host, names);
+    if (oversize && action !== 'block') action = SR.strictestAction(action, 'warn');
     if (action === 'block') prevent();
     const event = report(type, outcome(action), counts, bytes, {
       strongIdentifiers: strongTotal,
       strongClasses: strongCounts,
     });
+    const partialNote = oversize
+      ? ' Only the first 1 MiB of the submission was checked on-device.'
+      : '';
     if (forcedBlock) {
-      toast(startingMessage(total, names), 'block', {
+      toast(startingMessage(total, names) + partialNote, 'block', {
         action: 'blocked',
         classes: counts,
         bytes,
@@ -401,7 +441,7 @@
         contestable: false,
       });
     } else if (action !== 'allow' && action !== 'audit') {
-      toast(messageFor(action, total, names), action, {
+      toast(messageFor(action, total, names) + partialNote, action, {
         action: outcome(action),
         classes: counts,
         bytes,

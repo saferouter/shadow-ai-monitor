@@ -25,8 +25,16 @@ extension's scope.
 
 - Your settings (policy, endpoint, token, remote policy URL).
 - A random device id generated on first run.
+- An enrollment credential for the configured destination, when device
+  enrollment is used.
 
 That is all. Uninstalling the extension removes it.
+
+The token and the credential are stored encrypted at rest with a key that
+lives in the extension's own storage origin, which the monitored pages
+cannot reach; content scripts never receive them either (policy arrives
+without tokens). This layer addresses content-script reads, not a
+compromised browser renderer — see `src/secrets.js` for the exact scope.
 
 ## What is transmitted
 

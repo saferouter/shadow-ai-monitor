@@ -15,7 +15,7 @@
  * The remote document may shape policy but never the reporting
  * destination (governance keys are stripped before merging).
  */
-importScripts('pii-recognizers.js', 'detection.js', 'policy.js', 'events.js', 'reporter.js');
+importScripts('pii-recognizers.js', 'detection.js', 'secrets.js', 'policy.js', 'events.js', 'reporter.js');
 
 const SR = self.SR;
 const FLUSH_ALARM = 'sam-flush';
@@ -133,6 +133,89 @@ function credentialExpired(c) {
   return Number.isFinite(at) && at <= Date.now();
 }
 
+// --- secrets at rest -------------------------------------------------------
+//
+// storage.local is readable from content scripts by default, so the two
+// secret-bearing records — the device credential and the user-entered
+// governance tokens — are sealed with a WebCrypto key held in the
+// extension origin's IndexedDB (an origin content scripts cannot reach).
+// plaintext storage is only the graceful-degradation path (no WebCrypto /
+// IndexedDB: the tests' bare harnesses), never the Chrome behaviour.
+//
+// "Tokens never leave the worker" in the message sense: publicPolicy()
+// strips them from everything a content script receives; at rest they are
+// ciphertext. A compromised renderer is a different layer (see
+// src/secrets.js).
+
+let policySecrets = null; // unsealed { token, enrollmentToken, policyToken, policyToken? }
+
+// The local overrides as composePolicy sees them: the stored overrides
+// carry no tokens (they are sealed in policySecrets), so the unsealed
+// values are merged back in here — managed policy still wins over them
+// through the ordinary precedence.
+function localOverrides() {
+  return Object.assign({}, rawLocal, {
+    governance: Object.assign({}, (rawLocal && rawLocal.governance) || {}, policySecrets || {}),
+  });
+}
+
+const SECRET_TOKEN_KEYS = ['token', 'enrollmentToken', 'policyToken'];
+
+// Restore the credential from storage: a sealed record is opened, a legacy
+// plaintext record is migrated to a sealed one, and anything unreadable is
+// treated as absent (a restart then re-enrolls).
+async function restoreCredential(stored) {
+  const opened = await SR.openValue(stored);
+  const cred = normalizeCredential(opened);
+  if (stored && stored.v === 1 && !cred) {
+    // Sealed but unopenable: drop it, so enrollment state says why instead
+    // of sending a broken credential forever.
+    await chrome.storage.local.remove('deviceCredential').catch(() => {});
+  } else if (cred && (!stored || stored.v !== 1)) {
+    // Legacy plaintext: seal it now.
+    const sealed = await SR.sealValue(cred);
+    if (sealed) {
+      await chrome.storage.local.set({ deviceCredential: sealed }).catch(() => {});
+    }
+  }
+  return cred;
+}
+
+// Migrate legacy plaintext governance tokens out of policyOverrides into
+// the sealed policySecrets record, and (re)open whatever is stored. Runs
+// on every rebuild; it only writes when a migration actually happened.
+async function restorePolicySecrets(stored) {
+  const raw = stored.policySecrets;
+  if (raw && typeof raw === 'object' && raw.v === 1) {
+    policySecrets = await SR.openValue(raw);
+    if (!policySecrets) {
+      // Unopenable: drop the record rather than guess; the options page
+      // re-save restores the values.
+      policySecrets = null;
+      await chrome.storage.local.remove('policySecrets').catch(() => {});
+    }
+  } else {
+    policySecrets = null;
+  }
+  const overrides = stored.policyOverrides;
+  const gov = overrides && typeof overrides === 'object' && overrides.governance;
+  const legacy = gov && SECRET_TOKEN_KEYS.filter((k) => typeof gov[k] === 'string' && gov[k]);
+  if (legacy && legacy.length) {
+    // A pre-sealing install (or an old options save): move the tokens into
+    // the sealed record and strip them from the readable overrides.
+    const sealed = await SR.sealValue(
+      Object.fromEntries(legacy.map((k) => [k, gov[k]]))
+    );
+    const stripped = JSON.parse(JSON.stringify(overrides));
+    for (const k of legacy) delete stripped.governance[k];
+    await chrome.storage.local.set(
+      Object.assign({ policyOverrides: stripped }, sealed ? { policySecrets: sealed } : {})
+    ).catch(() => {});
+    if (sealed) policySecrets = Object.assign({}, policySecrets || {}, Object.fromEntries(legacy.map((k) => [k, gov[k]])));
+    rawLocal = stripped;
+  }
+}
+
 // The credential is only for the destination it was minted for: a moved
 // endpoint is a different organization until it enrolls again.
 function credentialFor(p) {
@@ -167,8 +250,16 @@ async function recordEnrollment(update) {
 async function persistCredential(next) {
   deviceCredential = next;
   try {
-    if (next) await chrome.storage.local.set({ deviceCredential: next });
-    else await chrome.storage.local.remove('deviceCredential');
+    if (next) {
+      // Sealed at rest: storage.local is readable from content scripts, so
+      // the credential never sits there in plaintext (WebCrypto key in the
+      // extension origin's IndexedDB). Sealing failure falls back to
+      // plaintext — durability beats the hardening.
+      const sealed = await SR.sealValue(next);
+      await chrome.storage.local.set({ deviceCredential: sealed || next });
+    } else {
+      await chrome.storage.local.remove('deviceCredential');
+    }
   } catch (e) { /* keep the in-memory credential; a restart re-enrolls */ }
 }
 
@@ -339,10 +430,13 @@ const reporter = SR.createReporter({
 });
 
 // The policy handed to content scripts and cached for the next page load:
-// tokens never leave the worker. The cache lets a content script act on
-// the last known policy during its policy-request round-trip instead of
-// having to stop the user's first submission (the previous cold-start
-// queue replayed inputs without replaying them to the page).
+// tokens never leave the worker *by message* — publicPolicy() strips them —
+// and at rest they are sealed ciphertext (see src/secrets.js): storage.local
+// is readable from content scripts, so a plaintext token never sits there.
+// The cache lets a content script act on the last known policy during its
+// policy-request round-trip instead of having to stop the user's first
+// submission (the previous cold-start queue replayed inputs without
+// replaying them to the page).
 function publicPolicy() {
   return Object.assign({}, policy, {
     governance: Object.assign({}, policy.governance, { token: '', policyToken: '', enrollmentToken: '' }),
@@ -453,9 +547,9 @@ async function rebuild() {
   // Compute the base governance first so the remote cache can be matched
   // against the URL that would be configured without it (governance is
   // never taken from a remote document).
-  const base = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: null }));
+  const base = sanitize(SR.composePolicy({ local: localOverrides(), managed: rawManaged, remote: null }));
   const remoteDoc = freshRemoteDoc(base.governance.policyUrl);
-  policy = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: remoteDoc }));
+  policy = sanitize(SR.composePolicy({ local: localOverrides(), managed: rawManaged, remote: remoteDoc }));
   await pruneEnrollment();
   const { quarantined, quarantineError } = await reporter.configure({
     endpoint: policy.governance.endpoint,
@@ -566,6 +660,7 @@ let storedMerged = false; // cold-start restore happens once per worker life
 async function rebuildBase() {
   const stored = await chrome.storage.local.get([
     'policyOverrides',
+    'policySecrets',
     'deviceId',
     'deviceCredential',
     'enrollmentHealth',
@@ -581,7 +676,7 @@ async function rebuildBase() {
   } else if (stored.deviceId && stored.deviceId !== deviceId) {
     deviceId = stored.deviceId;
   }
-  deviceCredential = normalizeCredential(stored.deviceCredential);
+  deviceCredential = await restoreCredential(stored.deviceCredential);
   const eh = stored.enrollmentHealth;
   if (eh && typeof eh === 'object') {
     enrollmentHealth = {
@@ -608,6 +703,7 @@ async function rebuildBase() {
     storedMerged = true;
   }
   rawLocal = stored.policyOverrides || {};
+  await restorePolicySecrets(stored);
   // The last good remote policy survives worker suspension: without this,
   // every restart composed policy from local overrides alone until the
   // fetch came back, and the first policy replies of a worker life could
@@ -764,7 +860,7 @@ async function refreshRemotePolicy(opts) {
     remotePolicyState = describeRemoteState(remotePolicyError);
     // If no fresh matching document remains in effect, stop composing any
     // expired/old-URL document immediately (P1-8).
-    const base = sanitize(SR.composePolicy({ local: rawLocal, managed: rawManaged, remote: null }));
+    const base = sanitize(SR.composePolicy({ local: localOverrides(), managed: rawManaged, remote: null }));
     if (!freshRemoteDoc(base.governance.policyUrl)) await rebuild();
   } finally {
     clearTimeout(timer);

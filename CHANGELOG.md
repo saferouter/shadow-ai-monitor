@@ -6,6 +6,33 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 
 ### Fixed
 
+- **Editors embedded in origin-less frames are monitored.** The manifest now
+  carries `match_about_blank` and `match_origin_as_fallback`, and the content
+  script attributes such frames to their creator origin (from
+  `location.ancestorOrigins`) instead of a blank host. Verified end to end
+  for `srcdoc` editors; script-populated `about:blank` frames depend on the
+  Chromium injection window and are documented as such.
+- **Padding a paste past the 1 MiB scan window is no longer a bypass.** The
+  first 1 MiB is scanned (P3-5 stands), but an oversize submission is never
+  silently allowed or audited: it is recorded and shown as **warned**
+  whatever the policy says, the toast says only the first 1 MiB was
+  checked, and the event's `bytes` describe the whole submission (they used
+  to describe the truncated window).
+- **The n8n example collector stores before it acknowledges.** A demo Code
+  node appends each batch to the workflow's persistent static data ahead of
+  the response node, so an acknowledged batch is never simply dropped; the
+  acknowledgement reports the stored count.
+- **Tokens and the device credential are sealed at rest.**
+  `chrome.storage.local` is readable from content scripts, so the
+  user-entered governance tokens and the device credential are now stored
+  encrypted (AES-GCM, key in the extension origin's IndexedDB — an origin
+  content scripts cannot reach), with a one-time migration for existing
+  installs and a plaintext fallback when WebCrypto/IndexedDB is
+  unavailable. "Tokens never leave the worker" is now precise: they never
+  ride messages, and they never sit in readable plaintext at rest — the
+  layer targets content-script reads; a compromised renderer remains
+  outside it (documented in `src/secrets.js` and `docs/PRIVACY.md`).
+
 - **Fresh installs now start on the scope the onboarding page promises.**
   The install hook writes the default configuration — India + Global,
   Recommended — from the same `SR.defaultDetectionConfig` model the

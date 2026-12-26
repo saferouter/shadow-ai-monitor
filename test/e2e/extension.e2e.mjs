@@ -541,6 +541,39 @@ test('a per-class upload block the site already received is recorded as warned',
   assert.equal(await page.inputValue('#attachment'), '', 'the selection was cleared best-effort');
 });
 
+// Editors embedded in `about:blank`/`srcdoc` iframes: the manifest's
+// origin fallback injects the content script there, and the host is
+// attributed to the creator origin — the editor is monitored like any
+// other frame on the registered site.
+test('an editor embedded in an about:srcdoc iframe is monitored', async (t) => {
+  // Registered AI sites commonly embed their editors in origin-less frames
+  // (srcdoc/about:blank). The manifest's match_origin_as_fallback injects
+  // the content script there — the frame has no origin of its own, so
+  // content.js attributes it through the creator origin.
+  const FRAME_HOST_PAGE = `<!doctype html><html><body>
+    <iframe id="editor" style="width:640px;height:220px;border:0"
+      srcdoc='<input id="composer" placeholder="say something"></input>'></iframe>
+  </body></html>`;
+  const { stub, worker, page } = await start(t, {});
+  await page.route('https://chatgpt.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: FRAME_HOST_PAGE }));
+  await page.goto('https://chatgpt.com/', { waitUntil: 'load' });
+  const frame = await pollFor(() =>
+    page.frames().find((f) => f !== page.mainFrame() && f.url().startsWith('about:')));
+  assert.ok(frame, 'the srcdoc editor frame exists');
+  await frame.waitForSelector('#composer', { timeout: 5000 });
+  // A real clipboard paste inside the embedded editor: the frame's
+  // document must be focused before the clipboard write.
+  await frame.click('#composer');
+  await frame.evaluate(() => navigator.clipboard.writeText('PAN ABCDE1234F'));
+  await page.keyboard.press('Control+V');
+  // The toast (and its closed shadow root) lives in the frame's document.
+  await frame.waitForSelector('#sam-toast', { state: 'attached', timeout: 5000 });
+  const event = await flushAndAwait(stub, worker, (e) => e.type === 'paste');
+  assert.equal(event.site, 'chatgpt.com', 'attributed to the creator origin, not the blank frame');
+  assert.equal(event.classes.pan, 1);
+});
+
 // The onboarding screen opens exactly once, on install — and the fresh
 // install really starts on the scope that screen promises: India + Global
 // Recommended, enforced by the scanner, displayed by the settings page.

@@ -47,7 +47,14 @@ function makeWorker(opts = {}) {
     AbortController,
     TextEncoder,
     TextDecoder,
-    crypto: { randomUUID: () => `uuid-${++uuids}` },
+    crypto: Object.assign(
+      { randomUUID: () => `uuid-${++uuids}` },
+      opts.secrets
+        ? { subtle: crypto.subtle, getRandomValues: crypto.getRandomValues.bind(crypto) }
+        : {}
+    ),
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
     fetch: async (url, o) => {
       state.fetches.push({ url, opts: o });
       return opts.fetch ? opts.fetch(url, o) : { ok: false, status: 599 };
@@ -147,6 +154,25 @@ function makeWorker(opts = {}) {
   ctx.importScripts = (...files) => {
     for (const f of files) vm.runInContext(read(f), ctx);
   };
+  // The secrets key holder must be in place before the worker runs: its
+  // first ready() migrates plaintext secrets, and a backend injected after
+  // that is too late (the strip has already consumed the plaintext).
+  // secrets.js is loaded directly here, so the backend survives the
+  // module's re-evaluation inside the worker's importScripts.
+  const secretKey = opts.keyHolder || { key: null };
+  if (opts.secrets) {
+    vm.runInContext(read('secrets.js'), ctx);
+    sandbox.SR.setSecretsBackend({
+      async getKey() {
+        if (!secretKey.key) {
+          secretKey.key = await crypto.subtle.generateKey(
+            { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+          );
+        }
+        return secretKey.key;
+      },
+    });
+  }
   vm.runInContext(read('background.js'), ctx);
 
   const send = (msg, sender = { tab: { id: 1 } }) =>
@@ -163,7 +189,7 @@ function makeWorker(opts = {}) {
   const storageChange = async (changes, area) => {
     for (const f of listeners.changed) await f(changes, area);
   };
-  return { state, listeners, send, settle, storageChange, SR: sandbox.SR };
+  return { state, listeners, send, settle, storageChange, SR: sandbox.SR, sandbox };
 }
 
 const pasteEvent = (id) => ({
@@ -230,6 +256,92 @@ test('an update neither re-runs onboarding nor writes a configuration', async ()
   const resolved = w.SR.resolveDetectionConfig(w.SR.legacyDetectionConfig());
   assert.ok(resolved.classes.includes('iec') && resolved.classes.includes('cin'),
     'the implicit upgrade scope is the pre-configuration full scope');
+});
+
+// ── Secrets at rest ───────────────────────────────────────────────────────
+//
+// storage.local is readable from content scripts, so the governance tokens
+// and the device credential are sealed with a WebCrypto key held in the
+// extension origin's IndexedDB. The harness injects a key holder so the
+// sealed path (not the plaintext fallback) is what these tests exercise.
+
+test('sealed secrets survive a worker restart and a fresh install stays plaintext-free', async () => {
+  // One key holder = one browser profile: both workers share it.
+  const keyHolder = { key: null };
+  const w = makeWorker({
+    secrets: true,
+    keyHolder,
+    stored: {
+      policyOverrides: {
+        governance: { endpoint: 'https://gov.example', enrollmentToken: 'enroll-tok' },
+      },
+    },
+  });
+  for (const f of w.listeners.startup) f();
+  await vm.runInContext('ready()', w.sandbox);
+  await w.settle();
+  assert.ok(w.state.local.policySecrets && w.state.local.policySecrets.v === 1,
+    'a migrated record is sealed');
+  const sharedKey = w.state.local.policySecrets;
+
+  // A worker restart on the same profile: the sealed record opens again.
+  const w2 = makeWorker({
+    secrets: true,
+    keyHolder,
+    stored: {
+      policyOverrides: w.state.local.policyOverrides,
+      policySecrets: sharedKey,
+    },
+  });
+  await vm.runInContext('ready()', w2.sandbox);
+  await w2.settle();
+  const resp = await w2.send({ type: 'sam:policy-request' });
+  assert.equal(resp.policy.governance.endpoint, 'https://gov.example');
+  // The enrollment state proves the token reached the worker unsealed:
+  // enrollmentConfigured requires endpoint + enrollmentToken.
+  const enrollmentConfigured = await vm.runInContext(
+    'enrollmentConfigured(policy)', w2.sandbox
+  );
+  assert.equal(enrollmentConfigured, true, 'the sealed token opened across a restart');
+  assert.equal(JSON.stringify(w2.state.local.policyOverrides).includes('enroll-tok'), false,
+    'the readable overrides stay plaintext-free across restarts');
+});
+
+test('legacy plaintext tokens and credentials are migrated to sealed records', async () => {
+  const w = makeWorker({
+    secrets: true,
+    stored: {
+      policyOverrides: {
+        governance: { endpoint: 'https://gov.example', token: 'shared-tok', enrollmentToken: 'enroll-tok' },
+      },
+      deviceCredential: { credential: 'cred-xyz', destination: 'https://gov.example/' },
+    },
+  });
+  for (const f of w.listeners.startup) f(); // the wake that runs rebuildBase
+  await vm.runInContext('ready()', w.sandbox);
+  await w.settle(); // the migration completed with ready()
+
+  const stored = w.state.local;
+  assert.ok(stored.policySecrets && stored.policySecrets.v === 1,    'the tokens moved into a sealed record');
+  assert.ok(!JSON.stringify(stored.policySecrets).includes('shared-tok'),
+    'no plaintext token survives at rest');
+  assert.equal(stored.policyOverrides.governance.token, undefined,
+    'the readable overrides carry no tokens any more');
+  assert.equal(stored.policyOverrides.governance.endpoint, 'https://gov.example',
+    'non-secret settings stay put');
+  assert.ok(stored.deviceCredential && stored.deviceCredential.v === 1,
+    'the credential is sealed too');
+  assert.ok(!JSON.stringify(stored.deviceCredential).includes('cred-xyz'));
+
+  // And the composed policy still carries the values (the worker keeps the
+  // unsealed forms in memory only): a delivery would authenticate with the
+  // migrated token, and the restored credential resolves for the
+  // destination.
+  const resp = await w.send({ type: 'sam:policy-request' });
+  assert.equal(resp.policy.governance.endpoint, 'https://gov.example');
+  assert.equal(resp.policy.governance.token, '', 'tokens never ride messages either');
+  const cred = await vm.runInContext('credentialFor(policy)', w.sandbox);
+  assert.equal(cred, 'cred-xyz', 'the credential survived the migration and the restart');
 });
 
 test('a cold wake does not drop the first event', async () => {

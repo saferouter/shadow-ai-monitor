@@ -25,6 +25,8 @@
   "content_scripts": [
     {
       "matches": [],
+      "match_about_blank": true,
+      "match_origin_as_fallback": true,
       "js": [
         "src/pii-recognizers.js",
         "src/detection.js",
