@@ -210,6 +210,12 @@ test('the onboarding page exists, is self-contained and opens once on install', 
   }
   // No remote scripts: the tour is local like everything else.
   assert.doesNotMatch(html, /src="https?:/, 'onboarding loads no remote scripts');
+  // The adapter needs the recognizer bundle: the package must load first,
+  // in this page like in every other one that uses detection.js.
+  assert.ok(
+    html.indexOf('src="pii-recognizers.js"') < html.indexOf('src="detection.js"'),
+    'onboarding loads the recognizer bundle before the adapter'
+  );
   // The worker opens it once, on install only, guarded by storage.
   const worker = fs.readFileSync(path.join(root, 'src/background.js'), 'utf8');
   assert.match(worker, /reason === 'install'/, 'onboarding opens on install only');
@@ -238,6 +244,10 @@ test('the popup exposes monitoring scope and reporting state', () => {
   const js = fs.readFileSync(path.join(root, 'src/popup.js'), 'utf8');
   assert.match(js, /resolveDetectionConfig/, 'popup resolves the stored configuration');
   assert.match(js, /legacyDetectionConfig/, 'popup falls back to the upgrade default');
+  assert.match(js, /normalizeDetectionConfig/, 'popup normalizes stored values like the scanner');
+  // ...and so does the settings page: what is displayed is what is enforced.
+  const options = fs.readFileSync(path.join(root, 'src/options.js'), 'utf8');
+  assert.match(options, /normalizeDetectionConfig/, 'options normalizes stored values like the scanner');
 });
 
 test('manifest match patterns cover subdomains as well as the apex (P2-7)', () => {

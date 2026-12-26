@@ -1108,9 +1108,12 @@ function handle(msg, sender, respond) {
     // Flush through flushNow so a failed enqueue-time delivery is recorded
     // in reporterHealth — otherwise the popup shows nothing until the next
     // alarm (up to a minute later) and a delivery outage starts invisible.
+    // Local-only mode (no endpoint) is not a persistence failure: nothing
+    // is queued by design, and saying so on every submission would just be
+    // console noise.
     reporter.enqueue(event).then((enqueued) => {
       if (enqueued.queued) flushNow(false);
-      if (!enqueued.durable) {
+      if (enqueued.queued && !enqueued.durable) {
         // Storage failed under us: the popup must not claim an event
         // count the next restart cannot confirm. Logged for the console;
         // the queue keeps the event in memory for the next save.

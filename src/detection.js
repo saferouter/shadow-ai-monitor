@@ -417,19 +417,23 @@
   // whenever it changes — no restart, no reinstall. Outside a browser
   // (tests, non-Chrome harnesses) nothing is wired and callers apply
   // configurations directly, which the tests do.
-  function normalizeStored(value) {
+  //
+  // The normalizer is shared: the popup and the settings page resolve the
+  // same stored value through it, so every surface agrees with the scanner
+  // even when storage holds something malformed.
+  SR.normalizeDetectionConfig = function (value) {
     if (value && typeof value === 'object' && !Array.isArray(value)) return value;
     return undefined; // malformed → upgrade default
-  }
+  };
 
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && chrome.storage.onChanged) {
     try {
       chrome.storage.local.get('detectionConfig', ({ detectionConfig } = {}) => {
-        SR.applyDetectionConfig(normalizeStored(detectionConfig), 'stored');
+        SR.applyDetectionConfig(SR.normalizeDetectionConfig(detectionConfig), 'stored');
       });
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local' || !Object.prototype.hasOwnProperty.call(changes, 'detectionConfig')) return;
-        SR.applyDetectionConfig(normalizeStored(changes.detectionConfig.newValue), 'stored');
+        SR.applyDetectionConfig(SR.normalizeDetectionConfig(changes.detectionConfig.newValue), 'stored');
       });
     } catch (e) {
       // A storage failure must not disable detection: the upgrade default

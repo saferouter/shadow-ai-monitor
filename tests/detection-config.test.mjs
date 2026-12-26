@@ -253,6 +253,14 @@ test('malformed stored values fall back to the upgrade default', () => {
     assert.ok(state.unconfigured, `${JSON.stringify(bad)} behaves as unconfigured`);
     assert.ok(state.classes.includes('pan'), 'legacy scope still in force');
   }
+  // The shared normalizer is what makes every surface agree with the
+  // scanner: the popup and settings page resolve stored values through it.
+  assert.equal(SR.normalizeDetectionConfig('nonsense'), undefined);
+  assert.equal(SR.normalizeDetectionConfig(7), undefined);
+  assert.equal(SR.normalizeDetectionConfig([]), undefined);
+  assert.equal(SR.normalizeDetectionConfig(undefined), undefined);
+  const cfg = SR.defaultDetectionConfig();
+  assert.deepEqual(JSON.parse(JSON.stringify(SR.normalizeDetectionConfig(cfg))), cfg);
 });
 
 test('applyDetectionConfig switches scope immediately and reversibly', () => {

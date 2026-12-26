@@ -18,6 +18,7 @@ import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 export const EXT_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
 
@@ -97,11 +98,12 @@ export const MOCK_PAGE = `<!doctype html><html><body>
 
 // Launch a persistent context with the real extension loaded. New-headless
 // Chromium (channel 'chromium') supports MV3 service workers and extensions.
-export async function launchWithExtension({ chromium, profileDir }) {
+export async function launchWithExtension({ chromium, profileDir, extensionDir }) {
   // CI installs the exact browser Playwright expects. Locally a cached
   // Chromium may be a different revision; SAM_CHROMIUM_PATH overrides the
   // executable without affecting the default path.
   const executablePath = process.env.SAM_CHROMIUM_PATH || undefined;
+  const extRoot = extensionDir || EXT_ROOT;
   const context = await chromium.launchPersistentContext(profileDir, {
     ...(executablePath ? { executablePath } : { channel: 'chromium' }),
     headless: true,
@@ -109,8 +111,8 @@ export async function launchWithExtension({ chromium, profileDir }) {
     args: [
       '--no-sandbox',
       '--disable-dev-shm-usage',
-      `--disable-extensions-except=${EXT_ROOT}`,
-      `--load-extension=${EXT_ROOT}`,
+      `--disable-extensions-except=${extRoot}`,
+      `--load-extension=${extRoot}`,
       '--ignore-certificate-errors',
     ],
   });
@@ -238,6 +240,39 @@ export async function pollFor(fn, { tries = 60, ms = 100 } = {}) {
 
 export function tmpdir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+// Minimal ZIP extractor for the release package: a zip our own packager
+// wrote (deflate/store, no zip64), read straight from the central
+// directory — no external unzip tool needed, in CI or anywhere.
+export function unzipTo(zipPath, dir) {
+  const buf = fs.readFileSync(zipPath);
+  let eocd = buf.length - 22;
+  for (; eocd >= 0; eocd--) {
+    if (buf.readUInt32LE(eocd) === 0x06054b50) break;
+  }
+  if (eocd < 0) throw new Error('not a zip archive');
+  const count = buf.readUInt16LE(eocd + 10);
+  let off = buf.readUInt32LE(eocd + 16);
+  for (let i = 0; i < count; i++) {
+    if (buf.readUInt32LE(off) !== 0x02014b50) throw new Error('corrupt central directory');
+    const method = buf.readUInt16LE(off + 10);
+    const compressedSize = buf.readUInt32LE(off + 20);
+    const nameLen = buf.readUInt16LE(off + 28);
+    const extraLen = buf.readUInt16LE(off + 30);
+    const commentLen = buf.readUInt16LE(off + 32);
+    const localOff = buf.readUInt32LE(off + 42);
+    const name = buf.subarray(off + 46, off + 46 + nameLen).toString('utf8');
+    off += 46 + nameLen + extraLen + commentLen;
+    const localNameLen = buf.readUInt16LE(localOff + 26);
+    const localExtraLen = buf.readUInt16LE(localOff + 28);
+    const dataStart = localOff + 30 + localNameLen + localExtraLen;
+    const data = buf.subarray(dataStart, dataStart + compressedSize);
+    const out = method === 0 ? data : zlib.inflateRawSync(data);
+    const dest = path.join(dir, name);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, out);
+  }
 }
 
 // ---------------------------------------------------------------------------

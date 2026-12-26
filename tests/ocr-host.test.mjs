@@ -128,8 +128,7 @@ function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
     sandbox.pdfjsLib = state.pdf;
   }
   vm.createContext(sandbox);
-  if (pdf) {
-    vm.runInContext(
+  if (pdf) {    vm.runInContext(
       fs.readFileSync(path.join(root, 'src/pii-recognizers.js'), 'utf8'),
       sandbox,
       { filename: 'src/pii-recognizers.js' }
@@ -147,10 +146,33 @@ function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
       reject(new Error('host did not handle the message'));
     }
   });
-  return { state, send };
+  return { state, send, sandbox };
 }
 
 const settle = () => new Promise((r) => setImmediate(r));
+
+test('the OCR host judges pages with the configured detection scope', async () => {
+  // The offscreen page loads pii-recognizers.js + detection.js for real;
+  // its stopping rule must obey the same configuration every other surface
+  // uses. With detection configured to nothing, a PAN-only page is as
+  // clean as a blank one.
+  const { state, send, sandbox } = makeHost({ pdf: { numPages: 4 }, autoText: () => PAN });
+  vm.runInContext(
+    'SR.applyDetectionConfig({ schemaVersion: 1, regions: {}, global: "" }, "test");',
+    sandbox
+  );
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.pagesScanned, 2, 'an identifier the configuration excludes reads as a clean page');
+  // And with the upgrade default in force the same page holds the scan.
+  const { state: state2, send: send2, sandbox: sandbox2 } = makeHost({ pdf: { numPages: 4 }, autoText: () => PAN });
+  vm.runInContext('SR.applyDetectionConfig(undefined, "test");', sandbox2);
+  const resp2 = await send2({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
+  assert.equal(resp2.ok, true);
+  assert.equal(resp2.pagesScanned, 4, 'the full scope keeps reading while identifiers turn up');
+  assert.deepEqual(pages(state2).map((m) => m.page), [1, 2, 3, 4]);
+  void state;
+});
 
 test('the host answers the readiness ping synchronously', async () => {
   const { state, send } = makeHost();

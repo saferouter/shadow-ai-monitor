@@ -9,6 +9,7 @@
 // chatgpt.com while nothing leaves the machine.
 //
 // Run: npm run test:e2e   (needs a Playwright Chromium; see the CI job)
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -18,7 +19,7 @@ import { chromium } from 'playwright';
 
 import {
   EXT_ROOT, MOCK_PAGE, configurePolicy, flush, launchWithExtension, makeCert,
-  pasteTrusted, pollFor, setInputFilesTrusted, startStub, tmpdir,
+  pasteTrusted, pollFor, setInputFilesTrusted, startStub, tmpdir, unzipTo,
 } from './helpers.mjs';
 import { createLocalCollector } from '../../examples/collectors/local/server.mjs';
 
@@ -525,4 +526,92 @@ test('a fresh install opens the plain-language onboarding and starts on the prom
   assert.equal(event.classes.iec, undefined, 'IEC is not in the Recommended profile');
   assert.equal(event.classes.bank, 1, 'the 10-digit shape is still weakly bank-shaped, as ever');
   assert.ok(!('cin' in event.classes), 'other comprehensive-only classes stay off too');
+});
+
+// Configuration propagation without a restart: a change saved in the
+// settings page governs a submission whose text only exists after OCR —
+// the extraction pipeline must classify with the live scope, not one
+// baked in at inject time.
+test('a detection-config change governs OCR-extracted text without a restart', {
+  skip: ocrPackaged ? false : 'vendored OCR engine not packaged',
+}, async (t) => {
+  const { stub, worker, page, context } = await start(t, {});
+  // The drawing: canvas-rendered text, the cleanest raster the engine gets.
+  const dataUrl = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 520;
+    canvas.height = 200;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 520, 200);
+    ctx.fillStyle = '#000000';
+    ctx.font = 'bold 36px sans-serif';
+    ctx.fillText('PAN ABCDE1234F', 30, 90);
+    return canvas.toDataURL('image/png');
+  });
+  const image = {
+    name: 'screenshot.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(String(dataUrl).split(',')[1], 'base64'),
+  };
+
+  // Turn everything off through the real settings UI, while the page (and
+  // its content script) stays open.
+  const options = await context.newPage();
+  await options.goto(worker.url().replace(/src\/background\.js$/, '') + 'src/options.html');
+  await options.evaluate(() => {
+    // Uncheck every scope: nothing at all is detected.
+    for (const cb of document.querySelectorAll('#regions input[type=checkbox]')) {
+      if (cb.checked) cb.click();
+    }
+  });
+  await options.click('#saveDetection');
+  await options.waitForFunction(() =>
+    document.getElementById('detectionStatus').textContent.includes('Saved'));
+  await options.close();
+
+  await setInputFilesTrusted(page, '#attachment', image);
+  await new Promise((r) => setTimeout(r, 250));
+  await flush(worker);
+  const event = await pollFor(
+    () => allEvents(stub).find((e) => e.type === 'upload' && e.classes),
+    { tries: 300, ms: 100 }
+  );
+  assert.ok(event, 'the image was still OCR-read and reported');
+  assert.deepEqual(event.classes, {}, 'with an empty scope, the OCR text counts nothing');
+  assert.equal(event.totalIdentifiers, 0);
+});
+
+// The release artifact itself: `npm run package` output, extracted to a
+// clean directory and loaded as an unpacked extension — the exact steps a
+// non-developer follows. It must install, start, and detect locally with
+// nothing configured and nothing running beyond the browser.
+test('the packaged zip installs and detects as an unpacked extension', async (t) => {  const pkg = spawnSync('node', ['scripts/package.mjs'], { cwd: EXT_ROOT, encoding: 'utf8' });
+  assert.equal(pkg.status, 0, `packaging must succeed: ${pkg.stderr}`);
+  const version = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, 'manifest.json'), 'utf8')).version;
+  const zipPath = path.join(EXT_ROOT, 'dist', `shadow-ai-monitor-${version}.zip`);
+  const dir = tmpdir('sam-e2e-zip-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  unzipTo(zipPath, dir);
+
+  const { context, worker } = await launchWithExtension({ chromium, profileDir: tmpdir('sam-e2e-zip-profile-'), extensionDir: dir });
+  t.after(async () => { await context.close(); });
+  assert.ok(worker, 'the packaged extension started its service worker');
+  // Warm the worker the way the other tests do: a paste racing the worker's
+  // first policy load is stopped with a retry notice (that cold-start race
+  // has its own tests); this test verifies the artifact's steady state.
+  await worker.evaluate(() => ready().then(() => (typeof rebuildBase === 'function' ? rebuildBase() : undefined)));
+
+  // Local-only mode: no governance endpoint, no stub — and a paste on a
+  // registered AI site is still inspected and warned about.
+  const page = await context.newPage();
+  await page.route('https://chatgpt.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: MOCK_PAGE }));
+  await page.goto('https://chatgpt.com/', { waitUntil: 'load' });
+  await pasteTrusted(page, '#composer', 'PAN ABCDE1234F');
+  await page.waitForSelector('#sam-toast', { state: 'attached', timeout: 5000 });
+  await new Promise((r) => setTimeout(r, 150)); // the native paste settles
+  // The default action is warn: the submission goes through.
+  const value = await page.evaluate(() => document.getElementById('composer').value);
+  assert.match(value, /ABCDE1234F/, 'warn policy lets the submission through');
 });

@@ -278,7 +278,9 @@
 
   async function loadDetection() {
     const { detectionConfig } = await chrome.storage.local.get('detectionConfig');
-    readStoredConfig(detectionConfig);
+    // Same normalization the scanner applies, so what the settings page
+    // shows is what is enforced.
+    readStoredConfig(window.SR.normalizeDetectionConfig(detectionConfig));
     buildDetectionUI();
   }
 

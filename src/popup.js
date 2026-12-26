@@ -11,7 +11,11 @@
       chrome.storage.local.get('detectionConfig', ({ detectionConfig } = {}) => {
         const el = $('scope');
         try {
-          const resolved = window.SR.resolveDetectionConfig(detectionConfig || window.SR.legacyDetectionConfig());
+          // The same normalization the scanner applies, so the popup can
+          // never disagree with what is enforced.
+          const resolved = window.SR.resolveDetectionConfig(
+            window.SR.normalizeDetectionConfig(detectionConfig) || window.SR.legacyDetectionConfig()
+          );
           const parts = resolved.regions.map((r) => window.SR.REGION_LABELS[r] || r);
           if (resolved.profiles.global) parts.push('Global');
           const names = parts.length ? parts.join(', ') : 'nothing selected';
