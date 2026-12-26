@@ -3,6 +3,7 @@
 // mismatch and events.js missing from the manifest).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -174,25 +175,32 @@ test('the bundled recognizer is generated from the pinned dependency', () => {
   // src/pii-recognizers.js is a build artefact (scripts/build.mjs copies the
   // pinned package's classic build over it). It is committed so the
   // extension loads without an npm step, and this test keeps the copy from
-  // drifting: it must be byte-identical to the installed pinned dependency.
-  const fs2 = fs;
+  // drifting. The expected content is pinned by CHECKSUM, not by comparing
+  // against node_modules: a stale or swapped node_modules copy must fail
+  // here, not pass against itself. (Recompute the constant only when
+  // moving the pin: sha256 of the pinned bundle.)
+  const PINNED_BUNDLE_SHA256 = 'b5a936949a225f048e86de676ffb3590db3f926fc225dc74bf354ae496f266bc';
+  const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
   const root2 = path.join(new URL('..', import.meta.url).pathname);
   const installed = path.join(root2, 'node_modules/@saferouter/pii-recognizers/js/pii-recognizers.global.js');
   const generated = path.join(root2, 'src/pii-recognizers.js');
-  if (!fs2.existsSync(installed)) {
+  if (!fs.existsSync(installed)) {
     // The dependency is not installed in a bare checkout; the CI step that
     // regenerates and diffs the artefact covers the currency check there.
     return;
   }
-  const generatedBody = fs2.readFileSync(generated, 'utf8').replace(/^\/\*.*?\*\/\n/s, '');
-  const installedBody = fs2.readFileSync(installed, 'utf8');
-  assert.equal(generatedBody, installedBody, 'src/pii-recognizers.js is stale — run npm run build');
-  const pkg = JSON.parse(fs2.readFileSync(new URL('../package.json', import.meta.url)));
+  assert.equal(sha256(fs.readFileSync(installed)), PINNED_BUNDLE_SHA256,
+    'the installed recognizer package is not the pinned content');
+  const generatedBody = fs.readFileSync(generated, 'utf8').replace(/^\/\*.*?\*\/\n/s, '');
+  const installedBody = fs.readFileSync(installed, 'utf8');
+  assert.equal(sha256(Buffer.from(generatedBody)), PINNED_BUNDLE_SHA256,
+    'src/pii-recognizers.js is stale — run npm run build');
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url)));
   const spec = pkg.devDependencies['@saferouter/pii-recognizers'] || '';
   const pin = spec.slice(spec.indexOf('#') + 1);
   assert.match(pin, /^[0-9a-f]{40}$/, 'the recognizer dependency is pinned to a commit SHA');
   assert.ok(
-    fs2.readFileSync(generated, 'utf8').includes(pin),
+    fs.readFileSync(generated, 'utf8').includes(pin),
     'the generated bundle names the commit it was generated from'
   );
 });

@@ -6,6 +6,15 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 
 ### Fixed
 
+- **The recognizer bundle cannot silently drift from its pin.** The
+  committed `src/pii-recognizers.js` is now checksum-pinned (the expected
+  bundle SHA-256 is asserted in the wiring test and CI regenerates and
+  diffs against the pinned dependency), so a stale or swapped installed
+  copy fails the build instead of passing a comparison against itself.
+  One commit in this series briefly carried a bundle generated from an
+  uncommitted recognizer working tree; it is reverted here to the pinned
+  revision's content.
+
 - **Saving the options page no longer erases settings the form does not
   manage.** The save merges over the stored overrides instead of
   rebuilding them: `policyToken`, `refreshMinutes`, `reportVisits` and
