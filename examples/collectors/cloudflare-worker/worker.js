@@ -38,11 +38,15 @@ export default {
     if (url.pathname !== '/events') return json(404, { error: 'not found' });
 
     const given = (/^bearer\s+(.+)$/i.exec(request.headers.get('authorization') || '') || [])[1] || '';
-    if (!env.COLLECTOR_TOKEN && !env.COLLECTOR_ALLOW_OPEN) {
+    // Explicit opt-in only: env vars are strings, so a truthy check would
+    // let COLLECTOR_ALLOW_OPEN="false" — or any stray text — open the
+    // ingest. Require a deliberate value.
+    const allowOpen = env.COLLECTOR_ALLOW_OPEN === '1' || env.COLLECTOR_ALLOW_OPEN === 'true';
+    if (!env.COLLECTOR_TOKEN && !allowOpen) {
       // Fail closed: an unconfigured deployment is a misconfiguration, not
-      // an open endpoint. Set COLLECTOR_TOKEN, or set COLLECTOR_ALLOW_OPEN
+      // an open endpoint. Set COLLECTOR_TOKEN, or set COLLECTOR_ALLOW_OPEN=1
       // explicitly to accept anonymous events.
-      return json(503, { error: 'collector not configured: set COLLECTOR_TOKEN (or COLLECTOR_ALLOW_OPEN to accept anonymous events)' });
+      return json(503, { error: 'collector not configured: set COLLECTOR_TOKEN (or COLLECTOR_ALLOW_OPEN=1 to accept anonymous events)' });
     }
     if (env.COLLECTOR_TOKEN && given !== env.COLLECTOR_TOKEN) {
       return json(401, { error: 'unauthorized' });

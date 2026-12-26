@@ -143,12 +143,18 @@ test('the n8n template is valid JSON with a complete acknowledgement', () => {
 
 test('the cloudflare worker refuses to run open unless explicitly allowed', async () => {
   // An unconfigured deployment is a misconfiguration, not an open ingest.
-  const noToken = await worker.fetch(post(envelope([event()])), env({ COLLECTOR_TOKEN: undefined }));
-  assert.equal(noToken.status, 503, 'no token, no explicit allow: refused');
-  assert.match((await noToken.json()).error, /COLLECTOR_TOKEN/);
-  // Explicitly allowed: anonymous events are accepted (token explicitly unset).
-  const allowed = await worker.fetch(post(envelope([event()])), env({ COLLECTOR_TOKEN: undefined, COLLECTOR_ALLOW_OPEN: '1' }));
-  assert.equal(allowed.status, 200);
+  // Env vars are strings: the opt-in must be a deliberate value, so
+  // COLLECTOR_ALLOW_OPEN="false" (or any stray text) still refuses.
+  for (const value of [undefined, '', 'false', '0', 'no', 'TRUE ']) {
+    const res = await worker.fetch(post(envelope([event()])), env({ COLLECTOR_TOKEN: undefined, COLLECTOR_ALLOW_OPEN: value }));
+    assert.equal(res.status, 503, `COLLECTOR_ALLOW_OPEN=${JSON.stringify(value)} must not open the ingest`);
+    assert.match((await res.json()).error, /COLLECTOR_TOKEN/);
+  }
+  // Explicitly enabled: anonymous events are accepted.
+  for (const value of ['1', 'true']) {
+    const res = await worker.fetch(post(envelope([event()])), env({ COLLECTOR_TOKEN: undefined, COLLECTOR_ALLOW_OPEN: value }));
+    assert.equal(res.status, 200, `COLLECTOR_ALLOW_OPEN=${JSON.stringify(value)} opts in`);
+  }
 });
 
 test('the local collector acks, dedupes and writes NDJSON', async (t) => {

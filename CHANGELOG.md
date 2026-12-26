@@ -23,7 +23,9 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
   scripts); the popup remains the only discard path.
 - **The Cloudflare example collector refuses to run open.** Without
   `COLLECTOR_TOKEN` it answers 503 with configuration guidance, unless
-  `COLLECTOR_ALLOW_OPEN` is set explicitly.
+  `COLLECTOR_ALLOW_OPEN=1` (or `true`) is set explicitly — a deliberate
+  value, not any truthy string: env vars are strings, so `="false"` must
+  not open the ingest.
 - Removed the unused `unescapePdfString` helper from `files.js`.
 
 - **Editors embedded in origin-less frames are monitored.** The manifest now
