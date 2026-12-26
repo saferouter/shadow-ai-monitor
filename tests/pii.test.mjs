@@ -84,8 +84,28 @@ test('the enabled scope carries the Indian identifier classes', () => {
   }
 });
 
-test('the upgrade-default scope keeps global email, card and DOB; the rest of the package stays off', () => {
-  // The package ships US/Singapore/EU regional classes and generic phone /
+test('glued numbers no longer hide identifiers (upstream ffb8cf5/3b1290b)', () => {
+  // The regex guards used to refuse a match followed by a separator plus a
+  // digit, so a glued number absorbed the identifier or hid it entirely.
+  // The run-maximal patterns plus the engine's narrow() hook fix that;
+  // these prove the fix reaches the Monitor's adapter (run-maximal scan,
+  // narrowed span counted, redaction leaves the glued number alone).
+  for (const [className, text] of [
+    ['creditcard', 'card 4111 1111 1111 1111 12/27'],
+    ['creditcard', 'card 4111111111111111 123'],
+    ['aadhaar', 'Aadhaar 2345 6789 0124 2026'],
+    ['creditcard', 'card 4111 1111 1111 1111 12345678901234567890'],
+  ]) {
+    const counts = SR.scanPII(text).counts;
+    assert.equal(counts[className], 1, `${className} hidden by a glued number: ${text}`);
+  }
+  // The narrowed span is what gets redacted: the glued digits survive.
+  const redacted = SR.redact('card 4111 1111 1111 1111 12/27', 'X');
+  assert.match(redacted, /12\/27/, 'the glued number is not redacted away');
+  assert.equal(redacted.split('X').length - 1, 1, 'only the card span is replaced');
+});
+
+test('the upgrade-default scope keeps global email, card and DOB; the rest of the package stays off', () => {  // The package ships US/Singapore/EU regional classes and generic phone /
   // IBAN recognizers. The Monitor's scope (its configuration and its
   // upgrade default) never enables them, so no off-scope class may appear
   // in a count (a bare ≥9-digit run is legitimately bank-shaped and stays

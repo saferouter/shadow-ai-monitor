@@ -120,10 +120,16 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 
 ### Changed
 
-- **Recognizer dependency refreshed to `443d10ce572f65871d4e1615e24743df0b333365`**
-  — upstream's legacy-interface cleanup plus the DOB configuration fixes.
-  The Monitor already used only the canonical API; the regenerated bundle
-  and the full test suite confirm behaviour is unchanged.
+- **Recognizer dependency refreshed to `3b1290b8a6faa3b5bd263fbd24de6a0b4d0c9a82`**
+  — two upstream detection fixes: trailing glued numbers no longer hide
+  digit-run identifiers (a card followed by `12/27`, a reference number or
+  any glued digit run was previously absorbed or missed entirely; the
+  run-maximal patterns plus the engine's new `narrow` hook re-find the
+  identifier inside the run, and redaction leaves the glued number in
+  place), and the card run pattern is unbounded above with validated
+  narrow-offset validation. Regression tests prove the glued-number cases
+  through the Monitor's adapter; the bundle checksum was recomputed for
+  the new pin.
 
 ### Fixed
 
