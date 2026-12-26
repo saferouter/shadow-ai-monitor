@@ -66,6 +66,44 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
   — upstream's legacy-interface cleanup plus the DOB configuration fixes.
   The Monitor already used only the canonical API; the regenerated bundle
   and the full test suite confirm behaviour is unchanged.
+
+### Fixed
+
+- **An input-only site can no longer receive files ahead of a block.** The
+  browser fires `input` before `change` for a file selection; only
+  `change` was intercepted, so a page reading files in an `input` handler
+  received them even under `uploadAction: block`. Both events are now
+  intercepted with one handler and deduplicated by the selected File
+  objects, and the paired event meets the same decision. Covered by unit
+  tests and an end-to-end test with an `input`-only page.
+- **Per-class upload escalation is recorded honestly.** When a
+  block-level class turns up after the site already received the file
+  (site action warn, per-class block), the input clearing is best-effort —
+  the File objects may already be held — so the event and the toast now
+  say **warned** with wording that says so, never "blocked". The
+  synchronous upload-wide stop is unaffected and still records blocked.
+  The delta addendum event's action changes from `blocked` to `warned`
+  (no schema change; the action values are unchanged).
+- **The OCR host is no longer stuck on the upgrade default.** An offscreen
+  document has no `chrome.storage`, so its detection adapter could never
+  read the user's configuration — a US/Singapore/EU user's scanned pages
+  counted as clean and the PDF job stopped early, unread. The worker now
+  hands the effective scope (canonical class ids) to the host with the
+  job, and the host applies it before judging pages.
+- **Partly read files no longer pose as fully scanned.** A PDF whose text
+  was found but which also carries image-only or unreadable streams (a
+  typed cover page over a scanned ID), and an Office document with a part
+  skipped over the decompression cap (a large worksheet or shared-strings
+  table), now count as not fully scanned (`unscannedFiles`) with the
+  reason recorded in `skipped`. The text-extraction stream scanner also
+  no longer mis-slices every stream after the first (`endstream`
+  containment bug), so multi-stream PDFs are read completely.
+- **A managed deployment's destinations and credentials are
+  administrative.** Under managed policy a locally entered endpoint,
+  shared token, enrollment token or enrollment URL can no longer fill a
+  gap the managed document left — previously a monitored user with
+  storage write access could point an administrator-issued enrollment
+  token at an address of their choosing.
 - **Recognizer dependency: the on-device engine is now consumed from
   `@saferouter/pii-recognizers`** — SafeRouter's canonical recognizer
   repository — **pinned to commit

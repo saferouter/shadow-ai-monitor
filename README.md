@@ -198,7 +198,9 @@ Stated plainly, verified in code (see
   submission is scanned, PDFs stop at the first two consecutive
   identifier-free pages (never past five), OCR runs under a pixel budget,
   and files that cannot be inspected are reported as *unscanned* — never
-  silently treated as clean.
+  silently treated as clean. A document that was only partly readable (a
+  typed page over a scanned one, an Office part over the decompression
+  cap) is also reported as not fully scanned, with the reason recorded.
 - **Detection is statistical, not verification.** A check digit confirms
   the number is self-consistent, not that it was issued; heuristic classes
   (addresses, names) need nearby context keywords.

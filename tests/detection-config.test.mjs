@@ -295,3 +295,28 @@ test('detection state never includes matched content', () => {
   assert.ok(!json.includes('ABCDE1234F'), 'no matched value leaks into state');
   assert.ok(!json.includes('Rahul'), 'no scanned text leaks into state');
 });
+
+test('the effective scope crosses to surfaces without storage as canonical ids', () => {
+  // The OCR host (an offscreen document) has no chrome.storage; the worker
+  // hands it the effective scope. detectionScopeIds returns the canonical
+  // package ids a detect() classes filter accepts; applyDetectionClasses
+  // validates and applies them directly.
+  SR.applyDetectionConfig(SR.defaultDetectionConfig());
+  const ids = SR.detectionScopeIds();
+  assert.ok(ids.includes('pan') && ids.includes('credit_card'), 'canonical ids, not Monitor names');
+  assert.ok(!ids.includes('creditcard'), 'no Monitor-facing name leaks into the scope list');
+  assert.deepEqual([...ids].sort(), [...new Set(ids)].sort(), 'no duplicates');
+
+  SR.applyDetectionClasses(ids, 'test');
+  assert.deepEqual(SR.detectionState().classes.sort(),
+    SR.monitorClassNames(ids).sort(), 'the applied list is exactly the handed scope');
+  // Unknown entries are dropped, never thrown; a handed list may span
+  // regions (a resolved configuration is a union), so membership in the
+  // registry is the only test.
+  SR.applyDetectionClasses(['pan', 'not_a_class', 42, 'ssn'], 'test');
+  assert.deepEqual(SR.detectionState().classes.sort(), ['pan', 'ssn']);
+  // And a configuration reapplied after a host-message state restores
+  // region/profile bookkeeping.
+  SR.applyDetectionConfig(SR.defaultDetectionConfig());
+  assert.deepEqual(SR.detectionState().regions, ['IN']);
+});

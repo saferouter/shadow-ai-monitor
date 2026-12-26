@@ -93,7 +93,7 @@
           <option value="audit">Record silently</option>
           <option value="allow">Allow</option>
         </select>
-        <div class="hint">Applied synchronously, before any content is read — this is the reliable stop for uploads. Per-identifier blocks (below) can only fire after the on-device scan finishes, so a site that uploads the moment a file is selected may have already sent it.</div>
+        <div class="hint">Applied synchronously, before any content is read — this is the reliable stop for uploads. Per-identifier blocks (below) can only fire after the on-device scan finishes, so a site that uploads the moment a file is selected may have already sent it; such a submission is recorded and shown as <strong>warned</strong> — best-effort enforcement — never as blocked.</div>
       </div>
     </div>
     <label for="perSite">Per-site overrides (JSON)</label>

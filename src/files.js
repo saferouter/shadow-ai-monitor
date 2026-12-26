@@ -191,6 +191,11 @@
     const raw = latin1(bytes);
     const joinedUnits = [];
     const separatedUnits = [];
+    // Coverage decisions, surfaced by the caller: a stream that was never
+    // read, and a stream that draws an image XObject but shows no text —
+    // an image-only page the text extraction can never read. A document
+    // carrying either was only partly scanned even when text was found.
+    const skipped = { pdfStreamsUnread: 0, pdfImageStreams: 0 };
     let total = 0;
     const streamRe = /stream\r?\n/g;
     let m;
@@ -198,13 +203,17 @@
       const start = m.index + m[0].length;
       const end = raw.indexOf('endstream', start);
       if (end < 0) break;
-      streamRe.lastIndex = end;
+      // Advance past the 'endstream' keyword itself: the next search must
+      // not match the 'stream\n' inside 'endstream\n', which would
+      // mis-slice every stream after the first (a two-page PDF's second
+      // page was never read).
+      streamRe.lastIndex = end + 9;
       let slice = bytes.subarray(start, end);
       // strip the EOL that terminates the stream keyword
       let e = slice.length;
       while (e > 0 && (slice[e - 1] === 10 || slice[e - 1] === 13)) e--;
       slice = slice.subarray(0, e);
-      if (!slice.length || slice.length > caps.stream) continue;
+      if (!slice.length || slice.length > caps.stream) { skipped.pdfStreamsUnread += 1; continue; }
       let content = null;
       try {
         content = await inflate(slice, caps.stream);
@@ -214,15 +223,23 @@
         const asText = latin1(slice);
         if (/\bT[jJ]\b/.test(asText)) content = asText;
       }
-      if (!content) continue;
+      if (!content) { skipped.pdfStreamsUnread += 1; continue; }
       total += content.length;
       const { joined, separated } = pdfContentLines(content);
       for (const line of joined) if (line.trim()) joinedUnits.push(line);
       for (const piece of separated) if (piece.trim()) separatedUnits.push(piece);
+      if (!joined.length && !separated.length && /\bDo\b/.test(content)) {
+        // An image-only page's content stream: it draws an XObject and
+        // shows no text. The raster content is beyond text extraction —
+        // with no per-page OCR fallback here, the page's content was not
+        // read and the file's coverage is partial.
+        skipped.pdfImageStreams += 1;
+      }
     }
     return {
       joined: cleanPdfUnits(joinedUnits),
       separated: cleanPdfUnits(separatedUnits),
+      skipped,
     };
   }
 
@@ -694,9 +711,13 @@
     }
     const parts = [];
     // Decisions about entries that will not be read, kept for the
-    // aggregate: only `encrypted` exists today. Counted for the text parts
-    // alone — a non-text entry was never going to be read either way.
-    const skipped = { encrypted: 0 };
+    // aggregate: `encrypted` entries are never inflated, and an
+    // office text part that could not be inflated (a part over the
+    // stream cap, a corrupt or unsupported entry) is skipped — counted so
+    // a file whose text came from its other parts cannot pose as fully
+    // scanned. Counted for the text parts alone — a non-text entry was
+    // never going to be read either way.
+    const skipped = { encrypted: 0, officePartsUnread: 0 };
     let total = 0;
     for (let n = 0; n < count && ptr + 46 <= bytes.length; n++) {
       if (view.getUint32(ptr, true) !== 0x02014b50) break;
@@ -717,17 +738,29 @@
       if (flag & 1 || method === 99) { skipped.encrypted++; continue; }
       // Local header: its name/extra lengths can differ from the central
       // entry's, so the data offset must come from the local record.
-      if (localOff + 30 > bytes.length || view.getUint32(localOff, true) !== 0x04034b50) continue;
+      if (localOff + 30 > bytes.length || view.getUint32(localOff, true) !== 0x04034b50) {
+        skipped.officePartsUnread += 1;
+        continue;
+      }
       const dataAt = localOff + 30 + view.getUint16(localOff + 26, true) + view.getUint16(localOff + 28, true);
       const raw = bytes.subarray(dataAt, dataAt + compSize);
-      if (raw.length < compSize) continue;
+      if (raw.length < compSize) { skipped.officePartsUnread += 1; continue; }
       let text = null;
       if (method === 0) {
         text = utf8(raw); // stored
       } else if (method === 8) {
-        try { text = await inflateRaw(raw, caps.stream); } catch (e) { continue; }
+        try { text = await inflateRaw(raw, caps.stream); } catch (e) {
+          // Over the stream cap (a large worksheet or shared-strings
+          // table), or corrupt: this part's text is not read. Recorded so
+          // the file's coverage is partial when other parts yield text.
+          skipped.officePartsUnread += 1;
+          continue;
+        }
+      } else {
+        skipped.officePartsUnread += 1;
+        continue;
       }
-      if (text === null) continue;
+      if (text === null) { skipped.officePartsUnread += 1; continue; }
       // OOXML parts are UTF-8 by spec; inflated bytes are decoded as UTF-8
       // by inflateRaw's final step as well.
       total += text.length;
@@ -918,6 +951,16 @@
         result.total = found.total;
         result.strongCounts = found.strongCounts;
         result.strongTotal = found.strongTotal;
+        // Text was found — but that is not the whole document if any
+        // stream was never read or held only raster content (a typed cover
+        // page over a scanned ID is the classic case). The file's coverage
+        // is partial: it counts as unscanned, with the decision recorded,
+        // so a "fully scanned" event cannot hide an unread ID.
+        const unread = (extracted.skipped.pdfStreamsUnread || 0) + (extracted.skipped.pdfImageStreams || 0);
+        if (unread > 0) {
+          result.unscanned = true;
+          result.skipped = Object.assign(result.skipped || {}, extracted.skipped);
+        }
         return result;
       }
       if (kind === 'docx' || kind === 'xlsx' || kind === 'pptx') {
@@ -941,6 +984,11 @@
         result.total = found.total;
         result.strongCounts = found.strongCounts;
         result.strongTotal = found.strongTotal;
+        // Text came from some parts — but a part that was skipped (over
+        // the stream cap, corrupt) means the document was only partly
+        // read: a large worksheet or shared-strings table must not
+        // disappear into a "fully scanned" verdict.
+        if ((skipped.officePartsUnread || 0) > 0) result.unscanned = true;
         return result;
       }
       // text-like file: scan up to the cap

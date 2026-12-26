@@ -153,12 +153,19 @@
       // out a value the options page bootstrapped.
       const gov = Object.assign({}, local.governance);
       if (managed) {
-        // A managed deployment's policy source is administrative: a locally
-        // entered policyUrl/policyToken must never become the remote
-        // policy source (or supply an administrative subject) just because
-        // managed set only its endpoint (P2-11).
+        // A managed deployment's destinations and credentials are
+        // administrative: a locally entered endpoint, token, enrollment
+        // pair or policy source must never fill a gap the managed document
+        // left. Otherwise a monitored user with storage write access could
+        // point an administrator-issued token (or enroll for a credential)
+        // at an address of their choosing (P2-11 covers the policy
+        // source; this covers the event and enrollment destinations).
         delete gov.policyUrl;
         delete gov.policyToken;
+        delete gov.endpoint;
+        delete gov.token;
+        delete gov.enrollmentToken;
+        delete gov.enrollmentUrl;
       }
       for (const k of Object.keys(admin.governance)) {
         const v = admin.governance[k];

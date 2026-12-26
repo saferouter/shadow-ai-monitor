@@ -492,6 +492,55 @@ test('detection regions chosen in the settings page drive real scans', async (t)
   assert.equal(event.classes.creditcard, undefined, 'global profile is custom: only email rides');
 });
 
+// An `input`-only site: the browser fires `input` before `change` for a
+// file selection, so a page that reads files in an `input` handler must be
+// governed by the same decision — under block it receives nothing, and the
+// paired change carries the same fate.
+test('an input-only file reader is governed like a change one', async (t) => {
+  // The page records what its own handlers received — never the content
+  // script's view — so the assertion is about what the SITE got.
+  const INPUT_ONLY_PAGE = `<!doctype html><html><body>
+    <input id="attachment" type="file">
+    <pre id="received"></pre>
+    <script>
+      const log = (tag) => (e) => {
+        const n = (e.target.files || []).length;
+        document.getElementById('received').textContent += tag + ':' + n + ' ';
+      };
+      document.getElementById('attachment').addEventListener('input', log('input'));
+      document.getElementById('attachment').addEventListener('change', log('change'));
+    </script></body></html>`;
+  const { worker, page, context } = await start(t, { uploadAction: 'block' });
+  await page.route('https://chatgpt.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: INPUT_ONLY_PAGE }));
+  await page.goto('https://chatgpt.com/', { waitUntil: 'load' });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  await setInputFilesTrusted(page, '#attachment', { name: 'shot.png', mimeType: 'image/png', buffer: png });
+  const seen = await page.evaluate(() => document.getElementById('received').textContent);
+  assert.ok(!/:\d*[1-9]/.test(seen), `the site never received a file (handler log: "${seen.trim()}")`);
+  assert.equal(await page.inputValue('#attachment'), '', 'the selection was cleared');
+  void context;
+  void worker;
+});
+
+// A per-identifier block on an upload the site already received is
+// best-effort: the record and the toast say warned, never blocked.
+test('a per-class upload block the site already received is recorded as warned', async (t) => {
+  const { stub, worker, page } = await start(t, { uploadAction: 'warn', perClass: { pan: 'block' } });
+  const csv = 'name,id\nPriya,ABCDE1234F\n';
+  await setInputFilesTrusted(page, '#attachment', {
+    name: 'clients.csv', mimeType: 'text/csv', buffer: Buffer.from(csv),
+  });
+  await new Promise((r) => setTimeout(r, 300));
+  await flush(worker);
+  const event = await pollFor(() => allEvents(stub).find((e) => e.type === 'upload'));
+  assert.ok(event, 'the upload was reported');
+  assert.equal(event.action, 'warned', 'the submission was not stopped: warned, not blocked');
+  assert.deepEqual({ ...event.classes }, { pan: 1 });
+  // The block was still enforced where it can be: the input was cleared.
+  assert.equal(await page.inputValue('#attachment'), '', 'the selection was cleared best-effort');
+});
+
 // The onboarding screen opens exactly once, on install — and the fresh
 // install really starts on the scope that screen promises: India + Global
 // Recommended, enforced by the scanner, displayed by the settings page.

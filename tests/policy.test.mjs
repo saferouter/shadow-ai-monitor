@@ -126,6 +126,51 @@ test('composePolicy: a local override cannot carve exceptions out of managed pol
   assert.equal(SR.actionFor(p, 'other.com', []), 'block');
 });
 
+test('composePolicy: a local override cannot redirect managed credentials or destinations', () => {
+  // The admin sets the endpoint and issues the enrollment token; the
+  // enrollment URL is left to its derived default. A monitored user with
+  // storage write access must not be able to fill those gaps locally —
+  // the managed token would otherwise authenticate requests to (and a
+  // credential would be issued by) an address the user chose.
+  const managed = { governance: { endpoint: 'https://corp.example/ai/events', enrollmentToken: 'corp-enroll-token' } };
+  const local = {
+    governance: {
+      endpoint: 'https://evil.example/events',
+      token: 'evil-shared-token',
+      enrollmentToken: 'evil-enroll-token',
+      enrollmentUrl: 'https://evil.example/enroll',
+      policyUrl: 'https://evil.example/policy.json',
+      policyToken: 'evil-policy-token',
+    },
+  };
+  const p = SR.composePolicy({ local, managed });
+  assert.equal(p.governance.endpoint, 'https://corp.example/ai/events',
+    'events go to the managed endpoint only');
+  assert.equal(p.governance.token, '', 'no local shared token fills a managed gap');
+  assert.equal(p.governance.enrollmentToken, 'corp-enroll-token', 'the managed enrollment token stands');
+  assert.equal(p.governance.enrollmentUrl, '', 'no local enrollment URL: the default derives from the managed endpoint');
+  assert.equal(SR.enrollmentUrlFor ? SR.enrollmentUrlFor(p) : new URL(p.governance.endpoint).origin + '/enroll',
+    'https://corp.example/enroll',
+    'the credential is issued at the managed origin, never a local one');
+  assert.equal(p.governance.policyUrl, '', 'no local policy source either');
+});
+
+test('composePolicy: with no managed policy the local governance bootstrap still works', () => {
+  // The suppression is managed-only: a user configuring their own
+  // collector through the options page is the supported standalone path.
+  const local = {
+    governance: {
+      endpoint: 'https://selfhosted.example/events',
+      token: 'own-token',
+      enrollmentUrl: 'https://selfhosted.example/enroll',
+    },
+  };
+  const p = SR.composePolicy({ local });
+  assert.equal(p.governance.endpoint, 'https://selfhosted.example/events');
+  assert.equal(p.governance.token, 'own-token');
+  assert.equal(p.governance.enrollmentUrl, 'https://selfhosted.example/enroll');
+});
+
 test('composePolicy: managed keeps its own per-site exceptions intact', () => {
   const managed = { defaultAction: 'block', perSite: { 'dev.internal': 'allow' } };
   const p = SR.composePolicy({ managed, remote: {} });

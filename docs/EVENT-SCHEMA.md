@@ -86,7 +86,9 @@ emitters already do:
 - **A submission reports at most two `upload` events** — the settled
   report (budget, `pagehide`, or scan end), plus, only when a block-level
   match was found after that report went out, one final addendum with
-  action `blocked`, the same `bytes` (the submission's file sizes, not a
+  action `warned` (the submission was not stopped; clearing the input is
+  best-effort — a per-identifier decision cannot un-send what the site
+  already received), the same `bytes` (the submission's file sizes, not a
   scan metric), and **delta amounts**: delta per-class counts, delta
   `scannedBytes` (bytes scanned after the first report), and
   `unscannedFiles` 0 — every file the first event could not scan was

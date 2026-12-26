@@ -204,6 +204,16 @@
 
   async function runPdfJob(msg, deadline, enginePromise) {
     const started = Date.now();
+    // The host document has no chrome.storage (offscreen documents expose
+    // only chrome.runtime), so its detection adapter cannot read the user's
+    // configuration: it would fall back to the upgrade default and judge
+    // pages with the wrong scope. The worker hands this job the effective
+    // scope with the message; without one (an old worker, or the test
+    // harness applying a configuration directly) whatever the adapter
+    // holds stands.
+    if (Array.isArray(msg.classes)) {
+      try { SR.applyDetectionClasses(msg.classes, 'host-message'); } catch (e) { /* keep the current scope */ }
+    }
     // Init failure or a deadline during init ends this job the same way an
     // image job's would (runJob's catch disposes the instance).
     const worker = await Promise.race([enginePromise, deadline]);

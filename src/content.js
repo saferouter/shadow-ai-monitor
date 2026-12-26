@@ -350,6 +350,17 @@
     return `Shadow AI Monitor: ${what}. You are sending personal information to an AI service — remove it, or use an approved tool.`;
   }
 
+  // A block-level rule matched after the submission was already handed to
+  // the site (a per-identifier decision can only fire after the scan).
+  // The record is honest — warned — and so is the wording: clearing the
+  // input cannot take back File objects the page already holds.
+  function bestEffortMessage(total, names) {
+    const what = total
+      ? `${total} identifier${total === 1 ? '' : 's'} (${names.join(', ')}) detected`
+      : 'sensitive information';
+    return `Shadow AI Monitor: ${what} detected after the submission was sent. The selected files were cleared from the page where possible, but the site may still hold them. Per-identifier blocking is best-effort; "Block the upload" is the action that stops before any content is read.`;
+  }
+
   function stopEvent(e) {
     try { if (e && typeof e.preventDefault === 'function') e.preventDefault(); } catch (err) { /* ignore */ }
     try {
@@ -508,6 +519,13 @@
     let lateHandled = false;
     let timer = null;
     let snapshot = null;
+    // Whether this submission was actually stopped at the event: a block
+    // decided synchronously (upload-wide) or a cold-start capture stop.
+    // Per-class escalation after the scan CANNOT un-send what the page
+    // already received — clearing the input takes back the file objects
+    // the page handed over at best — so such a submission is reported as
+    // warned (best-effort enforcement), never as blocked.
+    const stopped = decided === 'block' || forcedBlock;
     function settle(mode) {
       if (reported) return;
       reported = true;
@@ -534,8 +552,13 @@
           try { input.value = ''; } catch (err) { /* detached input */ }
         }
       }
+      // The enforcement record must not claim more than happened: a block
+      // reached after the site already received the submission is
+      // best-effort (the input was cleared, the File objects may still be
+      // held) and is recorded as warned.
       reportedAction = action;
-      const event = report(type, outcome(action), classes, bytes, Object.assign(
+      const effectiveOutcome = action === 'block' && !stopped ? 'warned' : outcome(action);
+      const event = report(type, effectiveOutcome, classes, bytes, Object.assign(
         snap
           ? {
               scannedBytes: snap.scannedBytes || 0,
@@ -550,9 +573,15 @@
         { submissionId }
       ));
       if (action !== 'allow' && action !== 'audit') {
-        const message = forcedBlock ? startingMessage(total, names) : messageFor(action, total, names);
+        const bestEffort = action === 'block' && !stopped;
+        const message = forcedBlock
+          ? startingMessage(total, names)
+          : bestEffort
+            ? bestEffortMessage(total, names)
+            : messageFor(action, total, names);
+        const kind = bestEffort ? 'warn' : action;
         const ctx = {
-          action: outcome(action),
+          action: effectiveOutcome,
           classes,
           bytes,
           eventId: event && event.eventId,
@@ -567,7 +596,7 @@
           // screen is clear, in which case the completion (the only toast
           // that carries the false-positive link) is shown once
           // (showToast's `resurrect`).
-          toast(message, action, ctx, {
+          toast(message, kind, ctx, {
             token,
             update: true,
             force: action !== decided,
@@ -579,20 +608,22 @@
           // and show the complete toast), or it was gated/throttled away —
           // a warn for this tab is already visible or just was, and the
           // event still carries the counts. Nothing is resurrected.
-          finalToast = { message, kind: action, ctx };
+          finalToast = { message, kind, ctx };
         }
       }
       return event;
     }
     // The report went out on the budget with what was known; the scan
     // keeps running past it. A block-level match found after that is still
-    // enforced — the input is cleared — and recorded, as a second and
-    // final event for this submission carrying only what the scan found
-    // after the report: delta per-class counts (a collector summing
-    // per-class counts across events must not double-count what the first
-    // event already carried), delta scanned bytes, and no new unscanned
-    // files (the first event already claimed those). Once: further matches
-    // ride on the same enforcement, not on more events.
+    // enforced where it can be — the input is cleared — and recorded, as a
+    // second and final event for this submission carrying only what the
+    // scan found after the report: delta per-class counts (a collector
+    // summing per-class counts across events must not double-count what
+    // the first event already carried), delta scanned bytes, and no new
+    // unscanned files (the first event already claimed those). It is
+    // recorded as warned — the submission was not stopped, and clearing
+    // the input cannot un-send it. Once: further matches ride on the same
+    // enforcement, not on more events.
     function escalateLate(snap) {
       if (!reported || lateHandled || !input || forcedBlock) return;
       const classes = (snap && snap.classes) || {};
@@ -615,7 +646,10 @@
         const added = Number(n) - Number(beforeStrong[klass] || 0);
         if (added > 0) { deltaStrong[klass] = added; deltaStrongTotal += added; }
       }
-      const event = report(type, 'blocked', delta, bytes, {
+      const event = report(type, 'warned', delta, bytes, {
+        // Reported as warned, not blocked: like the settled report, this
+        // escalation ran after the site already received the submission —
+        // clearing the input is best-effort, never an un-send.
         // Delta here too: the bytes scanned after the report. The first
         // event already carried the bytes read by then — sending the
         // absolute total would have a collector that sums events across
@@ -636,9 +670,9 @@
       });
       if (event) {
         toast(
-          messageFor('block', deltaTotal, Object.keys(delta)),
-          'block',
-          { action: 'blocked', classes: delta, bytes, eventId: event.eventId, contestable: true },
+          bestEffortMessage(deltaTotal, Object.keys(delta)),
+          'warn',
+          { action: 'warned', classes: delta, bytes, eventId: event.eventId, contestable: true },
           { token, update: true, force: true }
         );
       }
@@ -721,21 +755,56 @@
   }
 
   // ---- file input -------------------------------------------------------
+  // The browser fires `input` and then `change` for one file selection; a
+  // site that reads files in an `input` handler would otherwise receive
+  // them before any block decision. Both events are intercepted with the
+  // same handler and deduplicated by the selected File objects: the first
+  // event (`input`) is acted on and the trailing `change` carrying the
+  // same files meets the same decision — stopped when the input was
+  // stopped — while a browser (or scripted flow) that fires `change`
+  // alone, or a new selection with fresh File objects, is still handled.
+  const inputHandled = new WeakMap(); // input -> { files, decided } acted on via `input`
+
   function onFileInputChange(e) {
     if (!e || e.isTrusted !== true) return;
     const input = e.target;
     if (!input || input.tagName !== 'INPUT' || input.type !== 'file') return;
     const files = Array.from(input.files || []);
     if (!files.length) return;
+    if (e.type === 'input') {
+      // The paired `change` for this selection will carry the same File
+      // objects; remember the selection so it can be given the same fate.
+      inputHandled.set(input, { files, decided: null });
+    } else {
+      const prior = inputHandled.get(input);
+      inputHandled.delete(input);
+      if (prior && prior.files.length === files.length &&
+          prior.files.every((f, i) => f === files[i])) {
+        // The same selection, already handled via `input`. The browser
+        // still dispatches this `change` to the page's own listeners, so
+        // it must meet the same decision: stop it exactly when the input
+        // event was stopped.
+        if (prior.decided === 'block') stopEvent(e);
+        return;
+      }
+    }
     let bytes = 0;
     for (const f of files) bytes += f.size || 0;
     if (!policyReady) {
+      // Fail closed: the selection is stopped and cleared, and the marker
+      // records the forced block so the trailing change is stopped too.
+      const marker = inputHandled.get(input);
+      if (marker) marker.decided = 'block';
       stopEvent(e);
       try { input.value = ''; } catch (err) { /* detached input */ }
       pendingSubmissions.push({ kind: 'change', files, bytes, input });
       return;
     }
     const action = SR.uploadDecision(policy, host);
+    {
+      const marker = inputHandled.get(input);
+      if (marker) marker.decided = action;
+    }
     if (action === 'block') stopEvent(e);
     handleUpload('upload', files, bytes, { decided: action, input });
   }
@@ -779,6 +848,7 @@
       shadowListened.add(root);
       inspectChildren = true;
       try { root.addEventListener('change', onFileInputChange, true); } catch (e) { /* ignore */ }
+      try { root.addEventListener('input', onFileInputChange, true); } catch (e) { /* ignore */ }
     }
     if (!shadowObserved.has(root)) {
       shadowObserved.add(root);
@@ -887,6 +957,11 @@
   window.addEventListener('paste', onPaste, true);
   window.addEventListener('drop', onDrop, true);
   window.addEventListener('change', onFileInputChange, true);
+  // `input` fires before `change` for a file selection; intercepting both
+  // (deduplicated by the selected File objects) means a site that reads
+  // files in an `input` handler cannot receive them ahead of the block
+  // decision either.
+  window.addEventListener('input', onFileInputChange, true);
   // A page that leaves while an upload's scan is still running still
   // reports that upload (2026-12-21 recheck, item 1): the site-level
   // decision and whatever the scan has counted so far, with the files it

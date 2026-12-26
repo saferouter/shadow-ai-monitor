@@ -383,6 +383,34 @@
     };
   };
 
+  // The effective scope as canonical package ids — what a detect() classes
+  // filter accepts directly. The OCR host is an offscreen document where
+  // chrome.storage does not exist, so the service worker passes this list
+  // in the ocr-pdf message and the host applies it before judging pages.
+  SR.detectionScopeIds = function () {
+    const e = effective || SR.applyDetectionConfig(undefined, 'default');
+    return e.classes.slice();
+  };
+
+  // Apply a resolved class list directly (validated against the registry).
+  // Used by the OCR host for the scope the worker handed it; unknown ids
+  // are dropped, never thrown.
+  SR.applyDetectionClasses = function (ids, source) {
+    const all = registry();
+    const valid = [];
+    for (const id of Array.isArray(ids) ? ids : []) {
+      if (typeof id === 'string' && Object.prototype.hasOwnProperty.call(all, id)) {
+        valid.push(id);
+      }
+    }
+    setState(
+      { classes: [...new Set(valid)].sort(), regions: [], profiles: {}, ignored: [] },
+      source || 'host-message',
+      false
+    );
+    return effective;
+  };
+
   // ── The count-oriented adapter content.js / files.js / ocr-host use ────
   //
   // { counts, total, strongCounts, strongTotal } keyed by the Monitor's
@@ -428,8 +456,12 @@
 
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && chrome.storage.onChanged) {
     try {
-      chrome.storage.local.get('detectionConfig', ({ detectionConfig } = {}) => {
+      chrome.storage.local.get('detectionConfig').then(({ detectionConfig } = {}) => {
         SR.applyDetectionConfig(SR.normalizeDetectionConfig(detectionConfig), 'stored');
+      }).catch(() => {
+        // A storage failure must not disable detection: the upgrade
+        // default stays in force until the next load or change.
+        SR.applyDetectionConfig(undefined, 'default');
       });
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local' || !Object.prototype.hasOwnProperty.call(changes, 'detectionConfig')) return;

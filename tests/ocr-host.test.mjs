@@ -174,6 +174,25 @@ test('the OCR host judges pages with the configured detection scope', async () =
   void state;
 });
 
+test('the worker hands the job the live scope: the host is not stuck on the upgrade default', async () => {
+  // The offscreen document has no chrome.storage, so the host's own
+  // adapter can never read the user's configuration — the scope arrives
+  // in the job message and is applied before any page is judged.
+  const { send, sandbox } = makeHost({ pdf: { numPages: 4 }, autoText: () => PAN });
+  // The host itself holds the upgrade default (India full scope): a
+  // US-only scope must still win, because the message says so.
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, classes: ['ssn', 'us_bank_account'] });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.pagesScanned, 2, 'PAN is outside the handed scope: the page reads as clean');
+  // And the reverse: a US user's scope handed over sees SSNs where the
+  // adapter's own default would see nothing.
+  const { send: send2 } = makeHost({ pdf: { numPages: 4 }, autoText: () => 'SSN 123-45-6789' });
+  const resp2 = await send2({ type: 'sam:ocr-pdf', pdf: PDF_B64, classes: ['ssn'] });
+  assert.equal(resp2.ok, true);
+  assert.equal(resp2.pagesScanned, 4, 'the handed scope keeps reading while SSNs turn up');
+  void sandbox;
+});
+
 test('the host answers the readiness ping synchronously', async () => {
   const { state, send } = makeHost();
   const resp = await send({ type: 'sam:ocr-ping' });

@@ -139,6 +139,48 @@ test('office documents are scanned: docx text parts', async () => {
   assert.equal(scan.unscannedFiles, 0);
 });
 
+test('a PDF with a typed page and an image-only page is reported as partly read', async () => {
+  // The classic mixed document: a typed cover page (text operators) and a
+  // scanned ID (an image XObject, no text). Text extraction reads page 1
+  // and can never read page 2 — the file must not pose as fully scanned.
+  const textPage = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q';
+  const imagePage = 'q 550 0 0 210 0 0 cm /Im0 Do Q';
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from('1 0 obj\n<< /Length 40 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync(textPage),
+    Buffer.from('\nendstream\nendobj\n'),
+    Buffer.from('2 0 obj\n<< /Length 40 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync(imagePage),
+    Buffer.from('\nendstream\nendobj\n%%EOF\n'),
+  ]);
+  const scan = await SR.scanFiles([file('mixed.pdf', [bytes], 'application/pdf')]);
+  assert.equal(scan.classes.pan, 1, 'the typed page was read');
+  assert.equal(scan.unscannedFiles, 1, 'the file counts as not fully scanned');
+  assert.ok(scan.skipped.pdfImageStreams >= 1, 'the image-only page is named');
+});
+
+test('a fully textual PDF is not marked partly read', async () => {
+  const scan = await SR.scanFiles([pdf('BT /F1 12 Tf (PAN ABCDE1234F) Tj ET')]);
+  assert.equal(scan.classes.pan, 1);
+  assert.equal(scan.unscannedFiles, 0, 'no image streams, no unread streams: full coverage');
+  assert.ok(!scan.skipped.pdfImageStreams);
+});
+
+test('an office part over the stream cap does not vanish from a scanned document', async () => {
+  // A shared-strings table inflating past the per-stream cap is skipped;
+  // with another part yielding text the file used to count as fully
+  // scanned. The skipped part must surface.
+  const big = `<sst>${'<si><t>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</t></si>'.repeat(140000)}</sst>`;
+  assert.ok(big.length > 8 * 1024 * 1024, 'the part really inflates past the cap');
+  const scan = await SR.scanFiles([xlsx(
+    big,
+    '<worksheet><row><c><v>PAN ABCDE1234F</v></c></row></worksheet>'
+  )]);
+  assert.ok(scan.skipped.officePartsUnread >= 1, 'the over-cap part is recorded');
+  assert.equal(scan.unscannedFiles, 1, 'the file counts as not fully scanned');
+});
+
 test('xlsx: shared strings and sheet values', async () => {
   const scan = await SR.scanFiles([xlsx(
     '<sst><si><t>call 9876543210</t></si></sst>',

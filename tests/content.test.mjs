@@ -302,7 +302,119 @@ test('a scan-escalated upload offers a contest linked to the upload event (§1-t
   assert.equal(contest.relatedEventId, upload.eventId, 'the contest references the stored upload');
   assert.deepEqual({ ...contest.classes }, { pan: 1 }, 'classes is the counts object, not a names array');
   assert.equal(contest.totalIdentifiers, 1);
-  assert.equal(contest.action, 'blocked', 'the contested action rides along');
+  assert.equal(contest.action, 'warned',
+    'the contested action is the recorded outcome — best-effort enforcement on a submission the site already received');
+});
+
+test('a per-class escalation on an upload the site already received is recorded as warned', async () => {
+  // The whole point of the honest record: uploadAction warn lets the
+  // change event through, the scan then finds a block-level class, the
+  // input is cleared — but the File objects are already with the page.
+  // The event and the toast must not claim a block.
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+    uploadAction: 'warn',
+    perClass: { pan: 'block' },
+  }));
+  await settle();
+  const csv = 'name,id\nPriya,ABCDE1234F\n';
+  const file = {
+    name: 'clients.csv', size: csv.length, type: 'text/csv',
+    slice: () => ({ arrayBuffer: async () => new TextEncoder().encode(csv).buffer }),
+  };
+  const input = { tagName: 'INPUT', type: 'file', files: [file], value: 'x' };
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  await settle();
+  const upload = page.sent.find((ev) => ev.type === 'upload');
+  assert.equal(upload.action, 'warned', 'the submission was not stopped: recorded as warned');
+  assert.equal(input.value, '', 'the selection was still cleared, best-effort');
+});
+
+test('an upload-wide block on the change event is still recorded as blocked', async () => {
+  // The synchronous stop DID prevent the submission: blocked is the truth.
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+    uploadAction: 'block',
+  }));
+  await settle();
+  const csv = 'nothing sensitive';
+  const file = {
+    name: 'notes.txt', size: csv.length, type: 'text/plain',
+    slice: () => ({ arrayBuffer: async () => new TextEncoder().encode(csv).buffer }),
+  };
+  const input = { tagName: 'INPUT', type: 'file', files: [file], value: 'x' };
+  let stopped = 0;
+  page.fire('change', { isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { stopped++; } });
+  assert.equal(stopped, 1, 'the event was stopped synchronously');
+  await settle();
+  const upload = page.sent.find((ev) => ev.type === 'upload');
+  assert.equal(upload.action, 'blocked', 'a stopped submission is recorded as blocked');
+});
+
+test('an input-only site cannot receive files ahead of the block decision', async () => {
+  // The browser fires `input` before `change` for a file selection; a site
+  // reading files in an `input` handler must be governed by the same
+  // decision, and the paired `change` must not double-report.
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    governance: { endpoint: 'https://gov.example', token: 't' },
+    uploadAction: 'block',
+  }));
+  await settle();
+  const csv = 'name,id\nPriya,ABCDE1234F\n';
+  const file = {
+    name: 'clients.csv', size: csv.length, type: 'text/csv',
+    slice: () => ({ arrayBuffer: async () => new TextEncoder().encode(csv).buffer }),
+  };
+  const input = { tagName: 'INPUT', type: 'file', files: [file], value: 'x' };
+  let stopped = 0;
+  const evt = (type) => ({ type, isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { stopped++; } });
+  page.fire('input', evt('input'));
+  assert.equal(stopped, 1, 'the input event was stopped synchronously');
+  assert.equal(page.sent.length, 0, 'nothing reported yet (same as change)');
+  // The browser still dispatches the trailing change to the page's own
+  // listeners, so it is stopped too — the site cannot receive the files
+  // through its change handler either.
+  page.fire('change', evt('change'));
+  assert.equal(stopped, 2, 'the trailing change was stopped as well');
+  await settle();
+  assert.equal(page.sent.length, 1, 'exactly one upload reported for one selection');
+  assert.equal(input.value, '', 'the selection was cleared');
+  assert.equal(page.sent[0].action, 'blocked', 'a stopped submission is recorded as blocked');
+});
+
+test('a change-only flow and a fresh selection are still handled after an input event', async () => {
+  // Deduplication by the selected File objects: a browser that fires
+  // `change` alone, or a new selection with fresh File objects, is not
+  // swallowed by the `input` handling.
+  const page = makePage(SR.defaultPolicy());
+  await settle();
+  const mk = (name) => {
+    const text = 'no identifiers here';
+    return {
+      name, size: text.length, type: 'text/plain',
+      slice: () => ({ arrayBuffer: async () => new TextEncoder().encode(text).buffer }),
+    };
+  };
+  const input = { tagName: 'INPUT', type: 'file', files: [mk('a.txt')], value: 'x' };
+  const evt = (type) => ({ type, isTrusted: true, target: input, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  page.fire('input', evt('input'));
+  await settle();
+  assert.equal(page.sent.length, 1, 'the input event was handled');
+  // The paired change (same File objects) is deduplicated.
+  page.fire('change', evt('change'));
+  await settle();
+  assert.equal(page.sent.length, 1, 'the paired change did not double-report');
+  // A change without a preceding input (some flows) is handled.
+  input.files = [mk('b.txt')];
+  page.fire('change', evt('change'));
+  await settle();
+  assert.equal(page.sent.length, 2, 'a change-only selection is still handled');
+  // A new selection that fires both events again.
+  input.files = [mk('c.txt')];
+  page.fire('input', evt('input'));
+  page.fire('change', evt('change'));
+  await settle();
+  assert.equal(page.sent.length, 3, 'the next selection is handled exactly once');
 });
 
 test('a pasted file is reported as an upload, not a paste (§1-ter-2)', async () => {
@@ -751,14 +863,17 @@ test('a block-level match is enforced the moment the scan finds it, budget or no
   await new Promise((r) => setTimeout(r, 120)); // the budget expires
   await settle();
   assert.equal(page.sent.length, 1);
-  assert.equal(page.sent[0].action, 'blocked', 'the report carries the block, not the site-level warn');
+  assert.equal(page.sent[0].action, 'warned',
+    'the block-level escalation is best-effort — the site already received the file — so the record says warned, not blocked');
   assert.equal(page.sent[0].unscannedFiles, 1, 'the image the OCR never finished is counted unscanned');
 });
 
 test('a block-level match found after the budget is enforced and recorded once', async () => {
   // Reported at the budget with nothing known, the scan keeps running.
   // Its late block match still clears the input and is recorded as a
-  // second and final event carrying only the delta counts.
+  // second and final event carrying only the delta counts — as warned:
+  // the submission was not stopped, and clearing the input cannot un-send
+  // File objects the page already holds.
   const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
     governance: { endpoint: 'https://gov.example', token: 't' },
     uploadAction: 'warn',
@@ -782,7 +897,7 @@ test('a block-level match found after the budget is enforced and recorded once',
   assert.equal(input.value, '', 'the late match cleared the selection');
   assert.equal(page.sent.length, 2, 'the late block is recorded, not swallowed');
   const late = page.sent[1];
-  assert.equal(late.action, 'blocked');
+  assert.equal(late.action, 'warned', 'the late escalation is best-effort enforcement, recorded as warned');
   assert.equal(late.submissionId, page.sent[0].submissionId, 'both events name the same submission');
   assert.notEqual(late.eventId, page.sent[0].eventId, 'each event keeps its own eventId');
   assert.deepEqual({ ...late.classes }, { pan: 1 }, 'the delta counts only — the first event carried none');
@@ -832,7 +947,7 @@ test('a scanned PDF block match is enforced when its page arrives, not when the 
   await settle();
   assert.equal(page.sent.length, 1);
   const event = page.sent[0];
-  assert.equal(event.action, 'blocked', 'the settled report carries the block found mid-scan');
+  assert.equal(event.action, 'warned', 'the mid-scan block is best-effort (the change event went through) and is recorded as warned');
   assert.deepEqual({ ...event.classes }, { pan: 1 }, 'the page-1 identifiers are in the report');
   assert.equal(event.scannedBytes, Math.round(4096 / 4), 'coverage is the fraction of pages read so far');
   assert.equal(event.unscannedFiles, 1, 'the unfinished job is counted unscanned');

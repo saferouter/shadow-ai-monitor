@@ -1146,7 +1146,14 @@ function handle(msg, sender, respond) {
     // moment it is read instead of waiting for the whole job.
     const tabId = sender && sender.tab && sender.tab.id;
     if (tabId != null && msg.job != null) pdfJobTabs.set(msg.job, tabId);
-    handleOcr(msg, respond, { type: 'sam:ocr-pdf', pdf: msg.pdf, job: msg.job }, () => {
+    // The offscreen document has no chrome.storage (only chrome.runtime),
+    // so its detection adapter would fall back to the upgrade default and
+    // judge pages with the wrong scope — a US user's SSN pages would read
+    // as clean and stop the job after two pages. The worker holds the live
+    // configuration, so it hands the host the effective scope with the job.
+    handleOcr(msg, respond, {
+      type: 'sam:ocr-pdf', pdf: msg.pdf, job: msg.job, classes: SR.detectionScopeIds(),
+    }, () => {
       if (msg.job != null) pdfJobTabs.delete(msg.job);
     });
     return;

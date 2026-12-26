@@ -798,6 +798,31 @@ test('moving the destination back to the queue clears a persisted quarantine pau
 // to be re-armed only by whichever job finished LAST — an alarm armed by
 // an earlier job could fire MID-JOB and close the document under it.
 
+test('the ocr-pdf job carries the live detection scope to the host', async () => {
+  // The offscreen document has no chrome.storage, so the host's adapter
+  // cannot read the configuration itself: the worker must hand the
+  // effective scope over with the job, or a US user's pages would be
+  // judged with the upgrade default (an SSN on page 3 would never be
+  // read).
+  const w = makeWorker({
+    stored: {
+      detectionConfig: { schemaVersion: 1, regions: { US: 'comprehensive' }, global: 'recommended', custom: {} },
+    },
+  });
+  await w.settle();
+  const resp = await w.send({
+    type: 'sam:ocr-pdf', pdf: Buffer.from('%PDF-1.4 x').toString('base64'), job: 'j1',
+  });
+  await w.settle();
+  assert.equal(resp.ok, true);
+  const msg = w.state.hostMessages.find((m) => m.type === 'sam:ocr-pdf');
+  assert.ok(msg, 'the job was ferried to the offscreen host');
+  assert.ok(Array.isArray(msg.classes) && msg.classes.includes('ssn'),
+    'US comprehensive rides with the job');
+  assert.ok(!msg.classes.includes('creditcard'), 'canonical package ids, not Monitor-facing names');
+  assert.ok(!msg.classes.includes('iec'), 'classes outside the scope do not ride along');
+});
+
 test('an OCR job clears the idle alarm at start and re-arms it when it finishes', async () => {
   const w = makeWorker({ managed: { governance: { endpoint: 'https://gov.example' } } });
   await w.settle();
