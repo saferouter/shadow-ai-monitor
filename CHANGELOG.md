@@ -4,6 +4,27 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 
 ## 0.8.0 — Unreleased
 
+### Fixed
+
+- **Fresh installs now start on the scope the onboarding page promises.**
+  The install hook writes the default configuration — India + Global,
+  Recommended — from the same `SR.defaultDetectionConfig` model the
+  settings page resolves with, only when no configuration exists, so a
+  saved (or an upgrading user's implicit) scope is never overwritten.
+  Previously a fresh install silently ran the pre-configuration full scope
+  while onboarding claimed Recommended. Covered by an explicit
+  install-vs-upgrade matrix in the service-worker tests and an e2e test
+  that scans with the Recommended scope on a fresh profile.
+- **Recommended profiles validate scope membership** exactly like Custom
+  selections (existence and region ownership in the recognizer registry),
+  so a curated list that drifts upstream is reported and dropped, never
+  mis-scoped. Regions are now **derived from the recognizer registry**
+  (`SR.knownRegions()`), so a region added upstream appears without a
+  Monitor change; only display labels are local, with a code-fallback
+  (`SR.regionLabel`) for unlabelled regions, and a region without a
+  curated Recommended list falls back to the registry's high-sensitivity
+  classes instead of silently detecting nothing.
+
 ### Added
 
 - **User-configurable detection: choose regions and how deeply to look in

@@ -74,10 +74,13 @@ detection profile:
 - **Custom** — pick individual identifiers from a plain-language list
   (each shows what it detects and its region).
 
-Out of the box (and when upgrading) the extension detects the full Indian
-set plus global email, payment-card and date-of-birth identifiers — the
-original behaviour. The first-run screen offers India + Global Recommended
-as a starting point.
+Out of the box a fresh install starts with **India + Global
+(Recommended)** — written at install time from the same model the settings
+page displays, so what you see is what the scanner enforces. An
+installation upgrading from an earlier version keeps its previous scope
+(the full Indian set plus global email, payment-card and date-of-birth
+identifiers) until you change it; a saved configuration is never
+overwritten.
 
 Classes the profiles enable always come from the recognizer registry —
 enabling a region never silently enables recognizers that do not belong to

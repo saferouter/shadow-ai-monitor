@@ -2,7 +2,11 @@
  * Shadow AI Monitor — service worker.
  *
  * Owns configuration, the device id, policy refresh and the reporter.
- * Classic worker: imports the shared modules with importScripts.
+ * Classic worker: imports the shared modules with importScripts. The
+ * recognizer package and the detection adapter come first: the install
+ * hook writes a fresh install's default detection configuration from the
+ * same model the settings UI uses (SR.defaultDetectionConfig), so the
+ * worker, the onboarding promise and the scanner can never disagree.
  *
  * Policy sources: defaults, the user's local overrides, managed policy
  * (enterprise) and a remote policy document. Once an administrative
@@ -11,7 +15,7 @@
  * The remote document may shape policy but never the reporting
  * destination (governance keys are stripped before merging).
  */
-importScripts('policy.js', 'events.js', 'reporter.js');
+importScripts('pii-recognizers.js', 'detection.js', 'policy.js', 'events.js', 'reporter.js');
 
 const SR = self.SR;
 const FLUSH_ALARM = 'sam-flush';
@@ -826,17 +830,39 @@ async function flushNow(force) {
 }
 
 chrome.runtime.onInstalled.addListener((details) => {
-  // First run: open the plain-language onboarding once. An update or a
-  // re-enable never re-runs the tour; an upgrade keeps whatever detection
-  // configuration (or its implicit default) the user already had.
+  // First run: open the plain-language onboarding once, and start a fresh
+  // install on the scope that page promises. An update or a re-enable
+  // never re-runs the tour and never touches the configuration: an
+  // upgrade keeps whatever detection configuration — or its implicit
+  // upgrade default — the user already had.
   if (details && details.reason === 'install') {
+    // The tour opens once: the storage flag also makes a duplicate install
+    // event harmless. Every browser call is guarded individually — an
+    // unopenable tab must not stop the configuration write below.
     try {
-      chrome.storage.local.get('onboardedAt', ({ onboardedAt } = {}) => {
-        if (!onboardedAt) {
-          chrome.tabs.create({ url: chrome.runtime.getURL('src/onboarding.html') });
-        }
-      });
-    } catch (e) { /* a tab could not be opened: the popup still explains */ }
+      chrome.storage.local.get('onboardedAt').then(({ onboardedAt } = {}) => {
+        try {
+          if (!onboardedAt && chrome.runtime.getURL && chrome.tabs && chrome.tabs.create) {
+            chrome.tabs.create({ url: chrome.runtime.getURL('src/onboarding.html') });
+          }
+        } catch (e) { /* a tab could not be opened: the popup still explains */ }
+      }).catch(() => {});
+    } catch (e) { /* storage unavailable */ }
+    // Fresh install: adopt the onboarding default (India + Global,
+    // Recommended) from the same model the settings UI uses —
+    // SR.defaultDetectionConfig, loaded above. Only a missing
+    // configuration is written, so an existing user's saved scope (or a
+    // deliberately unset one) is never overwritten. Until this write
+    // lands, a content script briefly runs the upgrade default, which is
+    // broader, never narrower.
+    try {
+      chrome.storage.local.get('detectionConfig').then(({ detectionConfig } = {}) => {
+        if (detectionConfig !== undefined && detectionConfig !== null) return;
+        Promise.resolve(SR.defaultDetectionConfig())
+          .then((cfg) => chrome.storage.local.set({ detectionConfig: cfg }))
+          .catch(() => { /* the upgrade default stays in force */ });
+      }).catch(() => {});
+    } catch (e) { /* storage unavailable */ }
   }
   ready();
 });

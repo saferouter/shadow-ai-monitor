@@ -491,8 +491,10 @@ test('detection regions chosen in the settings page drive real scans', async (t)
   assert.equal(event.classes.creditcard, undefined, 'global profile is custom: only email rides');
 });
 
-// The onboarding screen opens exactly once, on install.
-test('a fresh install opens the plain-language onboarding', async (t) => {
+// The onboarding screen opens exactly once, on install — and the fresh
+// install really starts on the scope that screen promises: India + Global
+// Recommended, enforced by the scanner, displayed by the settings page.
+test('a fresh install opens the plain-language onboarding and starts on the promised scope', async (t) => {
   const { stub, worker, page, context } = await start(t, {});
   const onboard = await pollFor(() =>
     context.pages().find((p) => p.url().endsWith('src/onboarding.html')));
@@ -502,10 +504,25 @@ test('a fresh install opens the plain-language onboarding', async (t) => {
     assert.ok(text.includes(phrase), `onboarding mentions "${phrase}"`);
   }
   await onboard.close();
-  // And it is never repeated: re-firing ready() is not an install.
-  const before = context.pages().length;
-  await worker.evaluate(() => ready());
-  await new Promise((r) => setTimeout(r, 300));
-  assert.ok(context.pages().filter((p) => p.url().endsWith('src/onboarding.html')).length === 0,
-    'no second onboarding tab without a new install');
+
+  // The install wrote the promised configuration (a missing one only —
+  // nothing else may write it), and the settings page displays it.
+  const stored = await worker.evaluate(() =>
+    new Promise((resolve) => chrome.storage.local.get('detectionConfig', resolve)));
+  assert.equal(stored.detectionConfig.regions.IN, 'recommended');
+  assert.equal(stored.detectionConfig.global, 'recommended');
+  const options = await context.newPage();
+  await options.goto(worker.url().replace(/src\/background\.js$/, '') + 'src/options.html');
+  assert.equal(await options.isChecked('#region-IN'), true, 'India shown as selected');
+  assert.equal(await options.inputValue('#profile-IN'), 'recommended', 'India shown as Recommended');
+  await options.close();
+
+  // And the scanner enforces it, not the legacy full scope: an IEC code is
+  // off the Recommended list, so the shape falls through to the (weak)
+  // bank class instead of being counted as IEC.
+  await pasteText(page, 'IEC 0505001234');
+  const event = await flushAndAwait(stub, worker, (e) => e.type === 'paste');
+  assert.equal(event.classes.iec, undefined, 'IEC is not in the Recommended profile');
+  assert.equal(event.classes.bank, 1, 'the 10-digit shape is still weakly bank-shaped, as ever');
+  assert.ok(!('cin' in event.classes), 'other comprehensive-only classes stay off too');
 });

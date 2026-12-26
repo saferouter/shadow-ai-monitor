@@ -101,7 +101,7 @@
   function defaultCustomFor(scopeId) {
     // A fresh Custom profile starts from the Recommended set — sensible,
     // and one the user can then trim. Stored custom selections always win.
-    return new Set(window.SR.RECOMMENDED_CLASSES[scopeId] || []);
+    return new Set(window.SR.recommendedFor(scopeId));
   }
 
   function readStoredConfig(cfg) {
@@ -141,7 +141,7 @@
       const scope = catalogue.find((s) => s.id === scopeId);
       return scope ? scope.count : 0;
     }
-    if (st.profile === 'recommended') return (window.SR.RECOMMENDED_CLASSES[scopeId] || []).length;
+    if (st.profile === 'recommended') return window.SR.recommendedFor(scopeId).length;
     return st.custom.size;
   }
 

@@ -47,10 +47,11 @@
   const PROFILES = Object.freeze(['recommended', 'comprehensive', 'custom']);
   SR.DETECTION_PROFILES = PROFILES;
 
-  // Region ids come from the recognizer registry; this list mirrors
-  // SR.knownRegions() minus GLOBAL (global has its own profile slot).
-  const REGION_REGIONS = Object.freeze(['IN', 'US', 'SG', 'EU']);
-
+  // Regions come from the recognizer registry — SR.knownRegions() minus
+  // GLOBAL (global has its own profile slot) — so a region added upstream
+  // appears here without a Monitor change. Only the display labels are
+  // maintained locally (SR.regionLabel falls back to the region code, so an
+  // unlabelled region is still selectable and honest about it).
   const REGION_LABELS = Object.freeze({
     IN: 'India',
     US: 'United States',
@@ -58,6 +59,10 @@
     EU: 'European Union',
   });
   SR.REGION_LABELS = REGION_LABELS;
+
+  const regionList = () => SR.knownRegions().filter((r) => r !== 'GLOBAL');
+
+  SR.regionLabel = (region) => REGION_LABELS[region] || region;
 
   // Plain-language labels for the registry's own categories.
   const CATEGORY_LABELS = Object.freeze({
@@ -123,11 +128,13 @@
   // Recommended profile: a sensible, high-confidence subset per scope —
   // commonly encountered classes with checksum validation, structural
   // validators or context-required heuristics that hold up in practice.
-  // Everything here is a registry id; an id the live registry no longer
-  // knows is dropped at resolve time (graceful degradation, never an
-  // error). Business-registration codes, low-signal heuristics (address,
-  // name) and rarely relevant shapes (landline, pincode, E.164 phone,
-  // IBAN) are left to Comprehensive or Custom.
+  // Everything here is a registry id; at resolve time every id is checked
+  // for existence AND scope membership, exactly like a Custom selection,
+  // so a curated list that drifts from the registry is reported and
+  // dropped rather than silently mis-scoped. Business-registration codes,
+  // low-signal heuristics (address, name) and rarely relevant shapes
+  // (landline, pincode, E.164 phone, IBAN) are left to Comprehensive or
+  // Custom.
   const RECOMMENDED = Object.freeze({
     global: Object.freeze(['email', 'credit_card', 'dob']),
     IN: Object.freeze([
@@ -146,6 +153,21 @@
     ]),
   });
   SR.RECOMMENDED_CLASSES = RECOMMENDED;
+
+  // The classes a scope's Recommended profile enables. Curated lists cover
+  // the regions the Monitor has reviewed; for a region the registry knows
+  // but the Monitor has not curated, Recommended falls back to a
+  // registry-metadata rule — the classes the package itself marks
+  // high-sensitivity — so a new upstream region is never silently
+  // detected-nothing.
+  SR.recommendedFor = function (scope) {
+    const curated = RECOMMENDED[scope];
+    if (curated) return curated.slice();
+    return Object.values(registry())
+      .filter((spec) => spec.region === scope && spec.sensitivity === 'high')
+      .map((spec) => spec.id)
+      .sort();
+  };
 
   // The configuration a fresh install is offered (onboarding writes it when
   // the user accepts the defaults): India + Global, Recommended profiles.
@@ -185,7 +207,7 @@
   }
 
   SR.detectionRegions = function () {
-    return REGION_REGIONS.slice();
+    return regionList();
   };
 
   // Catalogue for the settings UI: every scope the user can pick, its
@@ -196,8 +218,8 @@
   // Global profile detects both without duplication).
   SR.detectionCatalogue = function () {
     const scopes = [{ id: 'global', label: 'Global' }];
-    for (const region of REGION_REGIONS) {
-      scopes.push({ id: region, label: REGION_LABELS[region] });
+    for (const region of regionList()) {
+      scopes.push({ id: region, label: SR.regionLabel(region) });
     }
     return scopes.map((scope) => {
       const categories = [];
@@ -218,7 +240,7 @@
           sensitivity: spec.sensitivity,
           contextRequired: spec.contextRequired,
           checksumValidated: spec.checksumValidated,
-          recommended: (RECOMMENDED[scope.id] || []).includes(spec.id),
+          recommended: SR.recommendedFor(scope.id).includes(spec.id),
         });
       }
       return { id: scope.id, label: scope.label, categories, count: specs.length };
@@ -252,9 +274,21 @@
           }
         }
       } else if (profile === 'recommended') {
-        for (const id of RECOMMENDED[scope] || []) {
-          if (known(id)) chosen.add(id);
-          else ignored.push(`${scope}: recommended class ${id} is not in the recognizer registry`);
+        // Validated like a Custom selection: existence AND scope
+        // membership, so a curated list that drifts from the registry is
+        // reported, never mis-scoped.
+        for (const id of SR.recommendedFor(scope)) {
+          if (!known(id)) {
+            ignored.push(`${scope}: recommended class ${id} is not in the recognizer registry`);
+            continue;
+          }
+          const spec = all[id];
+          const inScope = scope === 'global' ? spec.region === 'GLOBAL' : spec.region === scope;
+          if (!inScope) {
+            ignored.push(`${scope}: recommended class ${id} does not belong to this region`);
+            continue;
+          }
+          chosen.add(id);
         }
       } else { // custom
         const list = (config.custom && config.custom[scope]) || [];
@@ -279,7 +313,7 @@
     if (config && typeof config === 'object' && !Array.isArray(config)) {
       if (config.regions && typeof config.regions === 'object' && !Array.isArray(config.regions)) {
         for (const scope of Object.keys(config.regions)) {
-          if (!REGION_REGIONS.includes(scope)) {
+          if (!regionList().includes(scope)) {
             ignored.push(`unknown region ${scope}`);
             continue;
           }

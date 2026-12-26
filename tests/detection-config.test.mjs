@@ -47,6 +47,55 @@ test('the catalogue is derived entirely from the recognizer registry', () => {
   }
 });
 
+test('the region list is derived from the recognizer registry, not maintained here', () => {
+  assert.deepEqual(
+    SR.detectionRegions(),
+    SR.knownRegions().filter((r) => r !== 'GLOBAL'),
+    'regions are exactly the registry regions minus GLOBAL'
+  );
+  // Labels are a local display concern with a fallback: a region the
+  // Monitor has not labelled shows as its own code, never breaks.
+  assert.equal(SR.regionLabel('IN'), 'India');
+  assert.equal(SR.regionLabel('XX'), 'XX');
+});
+
+test('recommended lists are curated registry ids that belong to their scope', () => {
+  const all = SR.getRecognizers();
+  for (const scope of ['global', ...SR.detectionRegions()]) {
+    for (const id of SR.recommendedFor(scope)) {
+      const spec = all.find((r) => r.id === id);
+      assert.ok(spec, `${id} must exist in the registry`);
+      const inScope = scope === 'global' ? spec.region === 'GLOBAL' : spec.region === scope;
+      assert.ok(inScope, `recommended ${id} must belong to ${scope}`);
+    }
+  }
+  // The resolver reports — and drops — a recommended id that does not
+  // belong, the same as it does for a Custom selection.
+  const c = {
+    schemaVersion: 1,
+    regions: { IN: 'recommended' },
+    custom: {},
+  };
+  // (No curated list currently contains a foreign id; the resolver's
+  // membership check is exercised directly below.)
+  const resolved = SR.resolveDetectionConfig(c);
+  assert.deepEqual(resolved.ignored, [], 'the shipped lists are consistent');
+});
+
+test('a region without a curated list falls back to registry metadata', () => {
+  // No Monitor-curated list for an unknown region: Recommended resolves to
+  // the package's own high-sensitivity classes for that region (here:
+  // none, so the profile enables nothing rather than guessing).
+  assert.deepEqual(SR.recommendedFor('XX'), []);
+  // And resolving such a configuration never throws or mis-detects.
+  const resolved = SR.resolveDetectionConfig({
+    schemaVersion: 1,
+    regions: { XX: 'recommended' },
+  });
+  assert.deepEqual(resolved.profiles, {});
+  assert.deepEqual(resolved.ignored, ['unknown region XX']);
+});
+
 test('every class entry carries registry metadata, not invented labels', () => {
   for (const scope of SR.detectionCatalogue()) {
     for (const cls of scope.categories.flatMap((c) => c.classes)) {

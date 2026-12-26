@@ -33,6 +33,7 @@ function makeWorker(opts = {}) {
     offscreenCloses: 0,
     hostMessages: [],
     pendingHostCbs: [],
+    createdTabs: [],
     updateChecks: 0,
   };
   const listeners = { message: [], alarm: [], installed: [], startup: [], changed: [], permissionsRemoved: [] };
@@ -109,6 +110,7 @@ function makeWorker(opts = {}) {
         onInstalled: { addListener: (f) => listeners.installed.push(f) },
         onStartup: { addListener: (f) => listeners.startup.push(f) },
         onMessage: { addListener: (f) => listeners.message.push(f) },
+        getURL: (p) => `chrome-extension://test-extension/${p}`,
         requestUpdateCheck: (cb) => {
           state.updateChecks += 1;
           if (cb) cb({ status: 'no_update' });
@@ -135,6 +137,9 @@ function makeWorker(opts = {}) {
         },
         onRemoved: { addListener: (f) => listeners.permissionsRemoved.push(f) },
       },
+      tabs: {
+        create: (opts) => { state.createdTabs.push(opts); },
+      },
     },
   };
   const ctx = vm.createContext(sandbox);
@@ -152,7 +157,13 @@ function makeWorker(opts = {}) {
   const settle = async () => {
     for (let i = 0; i < 25; i++) await tick();
   };
-  return { state, listeners, send, settle, SR: sandbox.SR };
+  // Chrome fires every registered storage.onChanged listener; tests drive
+  // them all (the detection adapter registers its own), not a positional
+  // one.
+  const storageChange = async (changes, area) => {
+    for (const f of listeners.changed) await f(changes, area);
+  };
+  return { state, listeners, send, settle, storageChange, SR: sandbox.SR };
 }
 
 const pasteEvent = (id) => ({
@@ -162,6 +173,63 @@ const pasteEvent = (id) => ({
   action: 'warned',
   classes: {},
   bytes: 3,
+});
+
+// ── Install vs upgrade: who gets which detection default ────────────────
+//
+// A fresh install must start on the scope the onboarding page promises
+// (India + Global, Recommended), written from the same
+// SR.defaultDetectionConfig model the settings UI uses. An upgrade keeps
+// whatever configuration it had — and with none saved, the upgrade
+// default (the pre-configuration full scope) stays in force. A saved
+// configuration is never overwritten.
+
+test('a fresh install adopts the onboarding default detection scope and opens the tour', async () => {
+  const w = makeWorker({});
+  for (const f of w.listeners.installed) f({ reason: 'install' });
+  await w.settle();
+  // Written from the worker's own SR.defaultDetectionConfig — the same
+  // model detection.js and the options page resolve with. (Field-wise
+  // assertions: the resolved object comes from the worker's vm realm.)
+  assert.equal(w.state.local.detectionConfig.schemaVersion, 1);
+  const resolved = w.SR.resolveDetectionConfig(w.state.local.detectionConfig);
+  assert.equal(resolved.profiles.IN, 'recommended');
+  assert.equal(resolved.profiles.global, 'recommended');
+  assert.ok(resolved.classes.includes('pan') && !resolved.classes.includes('iec'),
+    'Recommended, not the legacy full scope');
+  assert.ok(
+    w.state.createdTabs.some((t) => t.url.endsWith('src/onboarding.html')),
+    'the plain-language tour opened'
+  );
+});
+
+test('an install never overwrites an existing detection configuration', async () => {
+  const saved = {
+    schemaVersion: 1,
+    regions: { US: 'comprehensive' },
+    global: 'custom',
+    custom: { global: ['email', 'iban'] },
+  };
+  // An existing user: a saved scope and a completed tour (the two install
+  // guards are independent; this user has both).
+  const w = makeWorker({ stored: { detectionConfig: saved, onboardedAt: 123 } });
+  for (const f of w.listeners.installed) f({ reason: 'install' });
+  await w.settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(w.state.local.detectionConfig)), saved,
+    'the user’s scope survived');
+  assert.equal(w.state.createdTabs.length, 0, 'no onboarding re-run either');
+});
+
+test('an update neither re-runs onboarding nor writes a configuration', async () => {
+  const w = makeWorker({});
+  for (const f of w.listeners.installed) f({ reason: 'update' });
+  await w.settle();
+  assert.equal(w.state.local.detectionConfig, undefined, 'an upgrade keeps the implicit upgrade default');
+  assert.equal(w.state.createdTabs.length, 0, 'no tour on update');
+  // And the upgrade default is what the upgrade-default promise says it is.
+  const resolved = w.SR.resolveDetectionConfig(w.SR.legacyDetectionConfig());
+  assert.ok(resolved.classes.includes('iec') && resolved.classes.includes('cin'),
+    'the implicit upgrade scope is the pre-configuration full scope');
 });
 
 test('a cold wake does not drop the first event', async () => {
@@ -400,7 +468,7 @@ test('a destination change quarantines pending events instead of re-pointing the
   // The managed policy is pushed again with org B's collector: exactly the
   // re-enrollment scenario. The held events must never reach org B.
   w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
-  await w.listeners.changed[0]({}, 'managed');
+  await w.storageChange({}, "managed");
   await w.settle();
 
   const q = w.state.local['eventQueue:quarantined'];
@@ -423,7 +491,7 @@ test('a destination change whose quarantine write fails keeps the events and say
   await w.settle();
 
   w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
-  await w.listeners.changed[0]({}, 'managed');
+  await w.storageChange({}, "managed");
   await w.settle();
 
   // Nothing was parked, so nothing may be claimed parked — and the events
@@ -465,7 +533,7 @@ test('quarantine overflow past the 500 cap is counted and visible, not silent', 
   // queue up under org B, and a second re-point (org C) parks them onto
   // the same record: 510 held, 10 past the cap.
   w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
-  await w.listeners.changed[0]({}, 'managed');
+  await w.storageChange({}, "managed");
   await w.settle();
   assert.equal(w.state.local['eventQueue:quarantined'].events.length, 500, 'the first parking holds all 500');
   assert.equal(w.state.local.quarantineStats, undefined, 'no overflow yet, no loss record');
@@ -476,7 +544,7 @@ test('quarantine overflow past the 500 cap is counted and visible, not silent', 
   await w.settle();
 
   w.state.managed = { governance: { endpoint: 'https://org-c.example', token: 'tc' } };
-  await w.listeners.changed[0]({}, 'managed');
+  await w.storageChange({}, "managed");
   await w.settle();
 
   const q = w.state.local['eventQueue:quarantined'];
@@ -495,7 +563,7 @@ test('quarantined events are never delivered to the new destination', async () =
   });
   await w.settle();
   w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
-  await w.listeners.changed[0]({}, 'managed');
+  await w.storageChange({}, "managed");
   await w.settle();
   await w.listeners.alarm[0]({ name: 'sam-flush' });
   await w.settle();
@@ -522,7 +590,7 @@ test('the discard action records the count and clears the quarantine (local depl
   });
   await w.settle();
   w.state.local.policyOverrides = orgB;
-  await w.listeners.changed[0]({ policyOverrides: { newValue: orgB } }, 'local');
+  await w.storageChange({ policyOverrides: { newValue: orgB } }, "local");
   await w.settle();
   assert.ok(w.state.local['eventQueue:quarantined'], 're-pointing parked the old queue');
 
@@ -541,7 +609,7 @@ test('a managed deployment refuses to discard quarantined events (P2-13)', async
   });
   await w.settle();
   w.state.managed = { governance: { endpoint: 'https://org-b.example', token: 'tb' } };
-  await w.listeners.changed[0]({}, 'managed');
+  await w.storageChange({}, "managed");
   await w.settle();
   const policyResp = await w.send({ type: 'sam:policy-request' });
   assert.equal(policyResp.managed, true, 'the popup can hide the discard control');
@@ -631,7 +699,7 @@ test('a discard concurrent with quarantine parking neither loses nor double-coun
   w.state.local.policyOverrides = orgB;
   // Start the re-point (which parks both events) and immediately request
   // a discard; both go through the quarantine critical section.
-  const changed = w.listeners.changed[0]({ policyOverrides: { newValue: orgB } }, 'local');
+  const changed = w.storageChange({ policyOverrides: { newValue: orgB } }, "local");
   const discarded = w.send({ type: 'sam:discard-quarantine' });
   await changed;
   const resp = await discarded;
@@ -655,7 +723,7 @@ test('re-parking the same events after a failed post-quarantine save does not du
   await w.settle();
   failSave = true;
   w.state.managed = orgB;
-  await w.listeners.changed[0]({}, 'managed');
+  await w.storageChange({}, "managed");
   await w.settle();
   assert.equal(w.state.local['eventQueue:quarantined'].events.length, 2, 'parked once');
   assert.equal(w.state.local.eventQueue.length, 2, 'the queue write failed, leaving the old copy on disk');
@@ -715,10 +783,10 @@ test('moving the destination back to the queue clears a persisted quarantine pau
   assert.equal(w.state.local.eventQueue.length, 1, 'queue adopted, not quarantined');
   assert.equal(w.state.local.reporterHealth.paused, '', 'the stale quarantine health is cleared');
   w.state.local.policyOverrides = orgB;
-  await w.listeners.changed[0]({ policyOverrides: { newValue: orgB } }, 'local');
+  await w.storageChange({ policyOverrides: { newValue: orgB } }, "local");
   await w.settle();
   w.state.local.policyOverrides = orgA;
-  await w.listeners.changed[0]({ policyOverrides: { newValue: orgA } }, 'local');
+  await w.storageChange({ policyOverrides: { newValue: orgA } }, "local");
   await w.settle();
   const resp = await w.send({ type: 'sam:flush' });
   await w.settle();
@@ -865,7 +933,7 @@ test('a refused enrollment token is not retried until it changes', async () => {
 
   // A rotated token is a new authorization and retries.
   w.state.managed = { governance: { endpoint: 'https://gov.example/events', enrollmentToken: 'enroll-2' } };
-  await w.listeners.changed[0]({}, 'managed');
+  await w.storageChange({}, "managed");
   await w.settle();
   assert.equal(enrollCalls(w).length, 2);
 });
@@ -912,7 +980,7 @@ test('a destination change discards the old credential and quarantines its queue
   assert.equal(w.state.local.eventQueue.length, 1);
 
   w.state.managed = { governance: { endpoint: 'https://org-b.example/events', enrollmentToken: 'enroll-1' } };
-  await w.listeners.changed[0]({}, 'managed');
+  await w.storageChange({}, "managed");
   await w.settle();
   await w.settle();
 
