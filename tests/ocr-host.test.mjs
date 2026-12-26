@@ -82,8 +82,8 @@ function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
   };
   if (pdf) {
     // The offscreen page's DOM (only canvas is used) and the vendored
-    // renderer, faked; pii-classes.js is loaded for real so the page
-    // policy judges text with the production recognizer.
+    // renderer, faked; pii-recognizers.js + detection.js are loaded for
+    // real so the page policy judges text with the production recognizer.
     sandbox.document = {
       createElement: (tag) => {
         if (tag !== 'canvas') throw new Error('unexpected element: ' + tag);
@@ -130,9 +130,14 @@ function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
   vm.createContext(sandbox);
   if (pdf) {
     vm.runInContext(
-      fs.readFileSync(path.join(root, 'src/pii-classes.js'), 'utf8'),
+      fs.readFileSync(path.join(root, 'src/pii-recognizers.js'), 'utf8'),
       sandbox,
-      { filename: 'src/pii-classes.js' }
+      { filename: 'src/pii-recognizers.js' }
+    );
+    vm.runInContext(
+      fs.readFileSync(path.join(root, 'src/detection.js'), 'utf8'),
+      sandbox,
+      { filename: 'src/detection.js' }
     );
   }
   vm.runInContext(hostSource, sandbox, { filename: 'src/ocr-host.js' });

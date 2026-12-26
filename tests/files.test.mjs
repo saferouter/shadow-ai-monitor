@@ -6,7 +6,8 @@ import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-require('../src/pii-classes.js');
+require('../src/pii-recognizers.js');
+require('../src/detection.js');
 require('../src/policy.js');
 require('../src/events.js');
 require('../src/files.js');

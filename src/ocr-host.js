@@ -34,8 +34,8 @@
 
   // Scanned (image-only) PDFs are read here, where the renderer lives.
   // Pages are judged by identifier counts — the same recognizer the
-  // content script uses, loaded with pii-classes.js into this document —
-  // under the stopping rule (2026-12-22): pages are read in order and the
+  // content script uses, loaded with pii-recognizers.js + detection.js
+  // into this document — under the stopping rule (2026-12-22): pages are read in order and the
   // job stops at the first two consecutive pages that hold no
   // identifiers — a clean cover page never ends the scan — and never past
   // five pages of one document, whatever those pages hold. A one-page
@@ -279,7 +279,7 @@
         };
         const hits = (t) => {
           try {
-            return !!(SR && typeof SR.countMatches === 'function' && SR.countMatches(t).total > 0);
+            return !!(SR && typeof SR.scanPII === 'function' && SR.scanPII(t).total > 0);
           } catch (e) { return false; }
         };
         // The stopping rule: read pages in order, stop at the first two

@@ -17,9 +17,10 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+require('../src/pii-recognizers.js');
+require('../src/detection.js');
 require('../src/policy.js');
 require('../src/events.js');
-require('../src/pii-classes.js');
 require('../src/files.js');
 const SR = globalThis.SR;
 
@@ -119,7 +120,7 @@ function makePage(policy, opts = {}) {
   sandbox.window = sandbox;
   const ctx = vm.createContext(sandbox);
   // the shared modules self-install onto SR in a bare context
-  for (const f of ['policy.js', 'events.js', 'pii-classes.js', 'files.js']) {
+  for (const f of ['pii-recognizers.js', 'detection.js', 'policy.js', 'events.js', 'files.js']) {
     vm.runInContext(read(f), ctx);
   }
   // Test hooks that must live INSIDE the sandbox realm (they mutate the

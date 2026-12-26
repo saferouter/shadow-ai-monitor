@@ -13,7 +13,8 @@ test('manifest loads every module content.js needs', () => {
   const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url)));
   const js = manifest.content_scripts[0].js;
   for (const need of [
-    'src/pii-classes.js',
+    'src/pii-recognizers.js',
+    'src/detection.js',
     'src/registry.js',
     'src/policy.js',
     'src/events.js',
@@ -23,6 +24,13 @@ test('manifest loads every module content.js needs', () => {
   ]) {
     assert.ok(js.includes(need), `${need} missing from manifest content scripts`);
   }
+  // The recognizer bundle is generated from the pinned dependency and the
+  // adapter must sit between it and everything that consumes counts.
+  assert.ok(
+    js.indexOf('src/pii-recognizers.js') < js.indexOf('src/detection.js') &&
+      js.indexOf('src/detection.js') < js.indexOf('src/content.js'),
+    'recognizer bundle, then adapter, before content.js'
+  );
   // ocr.js must come after files.js only matters for readability — both run
   // before any event — but it must come BEFORE content.js, which dispatches
   // the submissions files.js scans.
@@ -40,7 +48,8 @@ test('the OCR host is declared and the engine is packaged', () => {
     'src/offscreen.html',
     'src/ocr-host.js',
     'src/pdf-glue.mjs',
-    'src/pii-classes.js',
+    'src/pii-recognizers.js',
+    'src/detection.js',
     'vendor/ocr/tesseract.min.js',
     'vendor/ocr/worker.min.js',
     'vendor/ocr/tesseract-core-simd-lstm.wasm.js',
@@ -56,7 +65,8 @@ test('the OCR host is declared and the engine is packaged', () => {
   // The host page loads the vendored main script and the host module.
   const html = fs.readFileSync(path.join(root, 'src/offscreen.html'), 'utf8');
   assert.ok(html.includes('../vendor/ocr/tesseract.min.js'), 'offscreen.html must load the vendored engine');
-  assert.ok(html.includes('pii-classes.js'), 'offscreen.html must load the shared recognizer');
+  assert.ok(html.includes('pii-recognizers.js'), 'offscreen.html must load the bundled recognizer');
+  assert.ok(html.includes('detection.js'), 'offscreen.html must load the scope adapter');
   assert.ok(html.includes('pdf-glue.mjs'), 'offscreen.html must load the pdf.js bridge');
   assert.ok(html.includes('ocr-host.js'), 'offscreen.html must load the host module');
   // The host loads the pinned core variant by file (verbatim corePath, no
@@ -134,13 +144,14 @@ test('the managed schema uses only attributes Chrome validates', () => {
 });
 
 test('the loaded modules expose the content-script API', () => {
-  for (const m of ['pii-classes', 'registry', 'policy', 'events', 'files', 'ocr']) {
+  for (const m of ['pii-recognizers', 'detection', 'registry', 'policy', 'events', 'files', 'ocr']) {
     require(`../src/${m}.js`);
   }
   const SR = globalThis.SR;
   assert.ok(Array.isArray(SR.REGISTRY) && SR.REGISTRY.length > 0, 'SR.REGISTRY missing');
   assert.equal(typeof SR.buildEvent, 'function', 'SR.buildEvent missing');
-  assert.equal(typeof SR.countMatches, 'function', 'SR.countMatches missing');
+  assert.equal(typeof SR.detect, 'function', 'SR.detect missing (the recognizer package API)');
+  assert.equal(typeof SR.scanPII, 'function', 'SR.scanPII missing (the Monitor adapter)');
   assert.equal(typeof SR.effectiveAction, 'function', 'SR.effectiveAction missing');
   assert.equal(typeof SR.uploadDecision, 'function', 'SR.uploadDecision missing');
   assert.equal(typeof SR.uploadScanDecision, 'function', 'SR.uploadScanDecision missing');
@@ -149,6 +160,33 @@ test('the loaded modules expose the content-script API', () => {
   assert.equal(typeof SR.ocrRecognizeImage, 'function', 'SR.ocrRecognizeImage missing');
   assert.equal(typeof SR.ocrPlanPixels, 'function', 'SR.ocrPlanPixels missing');
   assert.equal(typeof SR.OCR_TIMEOUT_MS, 'number', 'SR.OCR_TIMEOUT_MS missing');
+});
+
+test('the bundled recognizer is generated from the pinned dependency', () => {
+  // src/pii-recognizers.js is a build artefact (scripts/build.mjs copies the
+  // pinned package's classic build over it). It is committed so the
+  // extension loads without an npm step, and this test keeps the copy from
+  // drifting: it must be byte-identical to the installed pinned dependency.
+  const fs2 = fs;
+  const root2 = path.join(new URL('..', import.meta.url).pathname);
+  const installed = path.join(root2, 'node_modules/@saferouter/pii-recognizers/js/pii-recognizers.global.js');
+  const generated = path.join(root2, 'src/pii-recognizers.js');
+  if (!fs2.existsSync(installed)) {
+    // The dependency is not installed in a bare checkout; the CI step that
+    // regenerates and diffs the artefact covers the currency check there.
+    return;
+  }
+  const generatedBody = fs2.readFileSync(generated, 'utf8').replace(/^\/\*.*?\*\/\n/s, '');
+  const installedBody = fs2.readFileSync(installed, 'utf8');
+  assert.equal(generatedBody, installedBody, 'src/pii-recognizers.js is stale — run npm run build');
+  const pkg = JSON.parse(fs2.readFileSync(new URL('../package.json', import.meta.url)));
+  const spec = pkg.devDependencies['@saferouter/pii-recognizers'] || '';
+  const pin = spec.slice(spec.indexOf('#') + 1);
+  assert.match(pin, /^[0-9a-f]{40}$/, 'the recognizer dependency is pinned to a commit SHA');
+  assert.ok(
+    fs2.readFileSync(generated, 'utf8').includes(pin),
+    'the generated bundle names the commit it was generated from'
+  );
 });
 
 test('manifest match patterns cover subdomains as well as the apex (P2-7)', () => {

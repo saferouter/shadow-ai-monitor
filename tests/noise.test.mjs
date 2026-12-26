@@ -1,24 +1,34 @@
 /*
- * Detector hygiene: the measured false-positive rates documented next to the
- * regexes in src/pii-classes.js.
+ * Detector hygiene: the measured false-positive rates of the recognizers
+ * the Monitor enables.
  *
- * The corpus is deterministic (a seeded PRNG, tests/fixtures/noise-corpus.mjs),
- * so these are stable numbers, not flaky statistical bounds. Re-measure with
- * `npm run noise`; if a rule changes on purpose, update the comment table and
+ * The corpus is deterministic (a seeded PRNG, shipped by the recognizer
+ * package), so these are stable numbers, not flaky statistical bounds.
+ * Re-measure with `npm run noise`; if a rule changes on purpose, update
  * the bounds here in the same commit.
  *
- * src/pii-classes.js and the corpus are vendored from pii-recognizers,
- * where this same measurement runs (js/noise.test.mjs); scripts/sync-pii.mjs
- * keeps both copies current.
+ * The corpus lives in @saferouter/pii-recognizers, where this same
+ * measurement runs (js/noise.test.mjs); it is imported from the pinned
+ * Git dependency so the two never drift.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { makeCorpora } from './fixtures/noise-corpus.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-require('../src/pii-classes.js');
+require('../src/pii-recognizers.js');
+require('../src/detection.js');
 const SR = globalThis.SR;
+
+// The package entry point is js/index.js; the corpus sits next to it. The
+// pin in package.json freezes that layout.
+const corpusPath = path.join(
+  path.dirname(fileURLToPath(import.meta.resolve('@saferouter/pii-recognizers'))),
+  'noise-corpus.mjs'
+);
+const { makeCorpora } = await import(pathToFileURL(corpusPath).href);
 
 const corpora = makeCorpora();
 const N = 1000; // deterministic; enough for the rates below to be stable
@@ -27,7 +37,7 @@ function measure(gen) {
   const any = {};
   const strong = {};
   for (let i = 0; i < N; i++) {
-    const r = SR.countMatches(gen());
+    const r = SR.scanPII(gen());
     for (const c of Object.keys(r.counts)) any[c] = (any[c] || 0) + 1;
     for (const c of Object.keys(r.strongCounts)) strong[c] = (strong[c] || 0) + 1;
   }
@@ -104,7 +114,7 @@ test('the noise corpora do not hide real identifiers', () => {
     'UPI priya@okhdfcbank',
     'mobile +91 9876543210',
   ].join(', ');
-  const r = SR.countMatches(text);
+  const r = SR.scanPII(text);
   for (const c of ['pan', 'aadhaar', 'creditcard', 'gstin', 'ifsc', 'email', 'upi', 'mobile91']) {
     assert.ok(r.counts[c] >= 1, `${c} is still detected`);
   }

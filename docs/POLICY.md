@@ -33,7 +33,7 @@ remote policy document is merged on top. The defaults:
 
 ## Identifier classes
 
-`perClass` keys are the classes the vendored on-device recognizer reports —
+`perClass` keys are the classes the on-device recognizer reports —
 26 of them at this release:
 
 ```text
@@ -50,9 +50,12 @@ validate shape or plausible structure only. Eight classes are
 context-required (`din`, `iec`, `utr`, `landline`, `pincode`, `dob`, `name`,
 `address`) and produce no count at all without a relevant keyword nearby
 (±40 characters), which keeps ordinary 8-digit runs, six-digit numbers,
-dates and capitalised phrases from becoming policy matches. See the
-recognizers' README (vendored as `src/pii-classes.js`) for each class's
-format, validation and over-matching behaviour.
+dates and capitalised phrases from becoming policy matches. These class
+names come from the recognizer dependency
+(`@saferouter/pii-recognizers`, pinned to an exact commit — see the README's
+"recognizer dependency" section); the canonical package's identifiers are
+mapped onto them in `src/detection.js`. See that package's README for each
+class's format, validation and over-matching behaviour.
 
 ## Precedence
 

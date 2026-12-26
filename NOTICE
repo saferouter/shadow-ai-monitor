@@ -3,10 +3,11 @@ Copyright 2026 SafeRouter (https://saferouter.in)
 
 This product includes software developed by SafeRouter.
 
-The identifier classes and validators in src/pii-classes.js mirror the
-pii-recognizers package (Apache-2.0), also published by SafeRouter.
-Verhoeff, Luhn and the GSTIN mod-36 check are public algorithms; their
-implementations here are original.
+The identifier classes and validators in src/pii-recognizers.js are the
+@saferouter/pii-recognizers package (Apache-2.0), also maintained by
+SafeRouter (https://github.com/saferouter/pii-recognizers), consumed as a
+Git dependency pinned to an exact commit and bundled into this extension by
+scripts/build.mjs.
 
 This product bundles the Tesseract.js OCR engine (Apache-2.0) in
 vendor/ocr/ — tesseract.js and tesseract.js-core by the Tesseract.js

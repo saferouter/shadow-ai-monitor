@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-require('../src/pii-classes.js');
+require('../src/pii-recognizers.js');
+require('../src/detection.js');
 require('../src/ocr.js');
 const SR = globalThis.SR;
 

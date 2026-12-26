@@ -76,7 +76,12 @@ AI application does not automatically determine how employees can use it. See
 
 ### 2. Detects sensitive information on-device
 
-Recognises 26 supported Indian PII and financial identifier classes:
+Recognition runs on the browser-native recognizers from
+[`@saferouter/pii-recognizers`](https://github.com/saferouter/pii-recognizers)
+— pinned to an exact commit, bundled into the extension at build time and
+executed entirely on-device. The Monitor enables the Indian identifier
+classes plus the global email, payment-card and date-of-birth recognizers
+(26 classes):
 
 PAN · Aadhaar · GSTIN · Passport · Voter ID (EPIC) · driving licence · CIN ·
 LLPIN · TAN · DIN · IEC · UTR · UPI IDs · IFSC codes · bank account numbers ·
@@ -273,7 +278,44 @@ npm test
 ```
 
 The build generates the extension manifest and AI application registry from
-the source registry. End-to-end browser tests: `npm run test:e2e`.
+the source registry, and copies the recognizer bundle from the pinned
+`@saferouter/pii-recognizers` dependency into `src/pii-recognizers.js`.
+End-to-end browser tests: `npm run test:e2e`.
+
+### 2a. The recognizer dependency
+
+PII recognition comes from SafeRouter's canonical recognizer package,
+[`saferouter/pii-recognizers`](https://github.com/saferouter/pii-recognizers),
+consumed as a **Git dependency pinned to an exact commit** — it is not an
+npm release and nothing is installed from or published to the npm registry
+at recognition time.
+
+- The pin lives in `package.json`
+  (`@saferouter/pii-recognizers` → commit `26339893f1f1e9933c854cdee3c9dce077f65a07`)
+  with `package-lock.json` recording the same resolution.
+- `npm run build` copies the package's classic (IIFE) build into
+  `src/pii-recognizers.js`, which the manifest, `src/offscreen.html` and the
+  tests load as a **local extension file**. Recognition never fetches
+  JavaScript from GitHub, a CDN or any other remote origin, and works
+  offline after installation.
+- `src/detection.js` is the single adapter: it lists the enabled classes
+  (`SR.DETECTION_CLASSES` — the Indian classes plus the global email,
+  payment-card and date-of-birth recognizers) and maps canonical package
+  identifiers back to the Monitor's stable class names
+  (`SR.CLASS_MAP`, e.g. `credit_card` → `creditcard`). Other regions
+  (US, Singapore, EU) and other global classes (phone, IBAN) ship in the
+  package but stay disabled until `SR.DETECTION_CLASSES` is widened
+  deliberately.
+- The copy is committed and guarded twice: `tests/wiring.test.mjs` and the
+  CI "generated files are current" step rebuild from the pinned dependency
+  and diff, so the bundle cannot drift from the pin.
+
+**Updating the recognizer deliberately:** pick the upstream commit, update
+the pinned SHA in `package.json`, run `npm install` (refreshing
+`package-lock.json`), run `npm run build` (regenerating
+`src/pii-recognizers.js`), run `npm test` (detection regression and noise
+suites included), and commit the result together. Never point the pin at a
+moving branch.
 
 ### 3. Load the extension
 
@@ -443,20 +485,20 @@ shadow-ai-monitor/
 │   ├── registry.json        the AI application catalogue (contribute here)
 │   └── schema.json          registry entry schema
 ├── scripts/
-│   ├── build.mjs            registry -> src/registry.js + manifest.json
+│   ├── build.mjs            registry -> src/registry.js + manifest.json; bundles the recognizer dependency into src/pii-recognizers.js
 │   ├── coverage.mjs         generates docs/COVERAGE.md from the registry
 │   ├── noise.mjs            detector false-positive report over a seeded corpus (npm run noise)
-│   ├── sync-pii.mjs         refresh src/pii-classes.js from the upstream recognizers repo
 │   └── chrome-pass.mjs      real-browser acceptance checks (Playwright)
 ├── src/
 │   ├── background.js        config, device id, policy refresh, reporter, OCR routing
 │   ├── content.js           paste / drop / file-input watcher
+│   ├── detection.js         detection scope + result adapter for the recognizer package
 │   ├── files.js             upload content extraction (text, PDF, Office)
 │   ├── ocr.js               OCR client: pixel budget, image prep, transport
 │   ├── ocr-host.js          OCR engine host (runs in the offscreen document)
 │   ├── offscreen.html       the extension-owned page that owns the engine
 │   ├── pdf-glue.mjs         pdf.js module bridge for the offscreen document
-│   ├── pii-classes.js       identifier classes + validators (on-device)
+│   ├── pii-recognizers.js   generated from @saferouter/pii-recognizers — do not edit
 │   ├── policy.js            policy model and merge rules
 │   ├── events.js            metadata event envelope
 │   ├── reporter.js          batched, bounded delivery

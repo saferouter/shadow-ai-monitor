@@ -91,7 +91,8 @@
         "https://you.com/*"
       ],
       "js": [
-        "src/pii-classes.js",
+        "src/pii-recognizers.js",
+        "src/detection.js",
         "src/registry.js",
         "src/policy.js",
         "src/events.js",

@@ -812,7 +812,7 @@
           return result;
         }
         result.scannedBytes = file.size;
-        const found = SR.countMatches(o && typeof o.text === 'string' ? o.text : '');
+        const found = SR.scanPII(o && typeof o.text === 'string' ? o.text : '');
         result.counts = found.counts;
         result.total = found.total;
         result.strongCounts = found.strongCounts;
@@ -851,7 +851,7 @@
                   // Sum semantics, exactly like scanFiles merges files:
                   // each page's counts are new content, not a re-read of
                   // the same text (mergeCounts' max would drop repeats).
-                  const found = SR.countMatches(typeof pageText === 'string' ? pageText : '');
+                  const found = SR.scanPII(typeof pageText === 'string' ? pageText : '');
                   for (const [klass, count] of Object.entries(found.counts || {})) {
                     result.counts[klass] = (result.counts[klass] || 0) + count;
                   }
@@ -907,9 +907,9 @@
           return result;
         }
         result.scannedBytes = file.size;
-        const joinedFound = extracted.joined ? SR.countMatches(extracted.joined) : null;
+        const joinedFound = extracted.joined ? SR.scanPII(extracted.joined) : null;
         const separatedFound = extracted.separated && extracted.separated !== extracted.joined
-          ? SR.countMatches(extracted.separated)
+          ? SR.scanPII(extracted.separated)
           : null;
         const found = joinedFound && separatedFound
           ? mergeCounts(joinedFound, separatedFound)
@@ -936,7 +936,7 @@
           return result;
         }
         result.scannedBytes = file.size;
-        const found = SR.countMatches(text);
+        const found = SR.scanPII(text);
         result.counts = found.counts;
         result.total = found.total;
         result.strongCounts = found.strongCounts;
@@ -954,7 +954,7 @@
         return result;
       }
       result.scannedBytes = size;
-      const found = SR.countMatches(text);
+      const found = SR.scanPII(text);
       result.counts = found.counts;
       result.total = found.total;
       result.strongCounts = found.strongCounts;
@@ -967,7 +967,7 @@
 
   // Scan a submission's files and aggregate. Resolves with
   // { classes, total, strongCounts, strongTotal, bytes, scannedBytes,
-  //   unscannedFiles, skipped, kinds } — mirrors countMatches so upload
+  //   unscannedFiles, skipped, kinds } — mirrors SR.scanPII so upload
   // events read like paste events. `unscannedFiles` counts files that were
   // expected to be scannable but were not scanned — yielded nothing
   // (binary noise, a PDF with no extractable text, an image the OCR could

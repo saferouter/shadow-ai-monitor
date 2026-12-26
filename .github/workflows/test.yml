@@ -15,15 +15,18 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      # The recognizer dependency is a pinned Git commit (@saferouter/
+      # pii-recognizers). npm records the resolution as git+ssh; rewrite it
+      # to HTTPS so a runner without SSH credentials can still fetch it.
+      - name: Fetch git dependencies anonymously (ssh -> https)
+        run: git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+      - name: Install dependencies
+        run: npm ci
       - name: Build manifest and run the suite
         run: npm test
       - name: Generated files are committed and current
-        run: git diff --exit-code -- manifest.json src/registry.js docs/COVERAGE.md
-      - name: Vendored PII implementation is current (recognizers 4cb4dd4)
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/saferouter/pii-recognizers/4cb4dd4b55cd4f8265e23b878b018b19e23296af/js/indian-pii.js -o /tmp/indian-pii.js
-          diff -u /tmp/indian-pii.js src/pii-classes.js
-      - name: Vendored event contract is current (shadow-ai-collector ac42478)
+        run: git diff --exit-code -- manifest.json src/registry.js src/pii-recognizers.js docs/COVERAGE.md
+      - name: Event contract is current (shadow-ai-collector ac42478)
         run: |
           curl -fsSL https://raw.githubusercontent.com/saferouter/shadow-ai-collector/ac42478cc5989785eeef63d87b31bf50595ebf3c/spec/event-envelope.schema.json -o /tmp/event-envelope.schema.json
           diff -u /tmp/event-envelope.schema.json tests/fixtures/event-envelope.schema.json
@@ -45,6 +48,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      - name: Fetch git dependencies anonymously (ssh -> https)
+        run: git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
       - name: Install dependencies (including the playwright package)
         run: npm ci
       - name: Install Playwright Chromium (with system deps)
@@ -64,6 +69,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      - name: Fetch git dependencies anonymously (ssh -> https)
+        run: git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
       - name: Install dependencies
         run: npm ci
       - name: Install Playwright Chromium (with system deps)

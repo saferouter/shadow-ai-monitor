@@ -371,7 +371,7 @@
     if (!text) return;
     const forcedBlock = Boolean(opts && opts.forcedBlock);
     const scanned = text.length > MAX_PASTE_CHARS ? text.slice(0, MAX_PASTE_CHARS) : text;
-    const { counts, total, strongCounts, strongTotal } = SR.countMatches(scanned);
+    const { counts, total, strongCounts, strongTotal } = SR.scanPII(scanned);
     if (!total && !forcedBlock) return;
     const names = Object.keys(counts);
     const bytes = new TextEncoder().encode(scanned).length;

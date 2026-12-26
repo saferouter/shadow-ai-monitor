@@ -6,9 +6,35 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 
 ### Changed
 
-- **Vendored detector refreshed to `pii-recognizers` (formerly
-  `indian-pii-recognizers`) `4cb4dd4`**
-  (via `scripts/sync-pii.mjs`; the CI pin now tracks that commit). The
+- **Recognizer dependency: the on-device engine is now consumed from
+  `@saferouter/pii-recognizers`** — SafeRouter's canonical recognizer
+  repository — **pinned to commit
+  `26339893f1f1e9933c854cdee3c9dce077f65a07`** as a build-time Git
+  dependency in `package.json`/`package-lock.json` (not an npm release).
+  The vendored copy (`src/pii-classes.js`) and its sync script
+  (`scripts/sync-pii.mjs`) are removed; `scripts/build.mjs` now copies the
+  package's classic build into the generated `src/pii-recognizers.js`,
+  which the manifest, the offscreen OCR document and the tests load as a
+  local extension file. Recognition stays fully on-device and offline:
+  no recognizer JavaScript is fetched at runtime. The CI vendoring diff is
+  replaced by a generated-file currency check against the pinned commit.
+- **Detection scope is explicit** (`src/detection.js`, new): the Monitor
+  enables the Indian identifier classes plus the package's global email,
+  payment-card and date-of-birth recognizers — the same 26 classes as
+  before. Other regions (US, Singapore, EU) and the generic phone and IBAN
+  recognizers ship in the package but stay disabled until widened
+  deliberately. The adapter maps the package's renamed identifiers back to
+  the Monitor's stable class names (`credit_card` → `creditcard`), so the
+  event `classes` keys, `perClass` policy keys and the Collector contract
+  are unchanged; DOB recognition now runs through the package's global DOB
+  recognizer with the same class key (`dob`) and calendar validation.
+  The count API the extension consumes is `SR.scanPII` (same return shape
+  as the old `SR.countMatches`); span-level detection, strength semantics,
+  context-required classes, negative-context disqualification and the
+  Verhoeff/Luhn/mod-36 filters all come from the canonical package, whose
+  own suite and noise corpora (imported from the pinned dependency, no
+  longer vendored as a fixture) confirm identical detection parity.
+- **Detector expanded to `pii-recognizers` `4cb4dd4`** (then vendored). The
   on-device engine grows from 14 to 26 identifier classes: it now also
   counts Passport, Voter ID (EPIC), driving licence, CIN, LLPIN, TAN, DIN,
   IEC, UTR, landline, ABHA address, PIN code, date of birth and heuristic

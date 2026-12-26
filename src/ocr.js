@@ -2,7 +2,7 @@
  * Shadow AI Monitor — OCR client (content-script side).
  *
  * Images submitted to a monitored AI service are OCR'd on-device and the
- * extracted text is classified by the same engine as pastes (SR.countMatches).
+ * extracted text is classified by the same engine as pastes (SR.scanPII).
  * The engine itself never runs here: this side owns image acquisition
  * (pixel budget from the image header, a decode bounded by it, JPEG
  * re-encode) and the transport to an extension-owned offscreen document.
@@ -14,7 +14,7 @@
  * (chrome.offscreen, reason WORKERS) is an extension page — the engine's
  * WebAssembly compiles under the extension's own CSP, identically on every
  * site. This module is also the seam that keeps the engine interchangeable:
- * pii-classes, policy and the event envelope never learn which engine ran.
+ * pii-recognizers, policy and the event envelope never learn which engine ran.
  *
  * Privacy shape: the image is read only to produce text, the text only to
  * count identifier classes; neither is retained past the call, and nothing
