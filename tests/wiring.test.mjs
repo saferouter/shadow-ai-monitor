@@ -179,7 +179,7 @@ test('the bundled recognizer is generated from the pinned dependency', () => {
   // against node_modules: a stale or swapped node_modules copy must fail
   // here, not pass against itself. (Recompute the constant only when
   // moving the pin: sha256 of the pinned bundle.)
-  const PINNED_BUNDLE_SHA256 = '2b6074444f8bc8a165da3d2489bc321b6b743eeb253160369de31244c219cf1a';
+  const PINNED_BUNDLE_SHA256 = '732c720312f2cbba44eea4163d4783cf9faa7ce032665f291e022eb30e29eeaf';
   const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
   const root2 = path.join(new URL('..', import.meta.url).pathname);
   const installed = path.join(root2, 'node_modules/@saferouter/pii-recognizers/js/pii-recognizers.global.js');

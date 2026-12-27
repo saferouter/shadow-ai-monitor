@@ -136,6 +136,47 @@ test('validated identifiers and account runs win over run-narrowed shapes (upstr
   );
 });
 
+test('short-preceding-number cards and the NANP decline (upstream 538dd1a/be3ffc4)', () => {
+  // A card behind a short preceding number: short runs used to consider
+  // only prefixes from position 0, so the card starting at a group
+  // boundary was missed (or the run went to a weak bank claim). Mid-run
+  // starts open up when the run cannot itself be a card — here a
+  // lone-digit leading group.
+  assert.deepEqual(
+    SR.scanPII('2 4111 1111 1111 1111').counts,
+    { creditcard: 1 },
+    'the card is detected behind a lone preceding digit'
+  );
+  assert.deepEqual(
+    SR.scanPII('card 2 4111 1111 1111 1111').counts,
+    { creditcard: 1 },
+    'the card is detected behind a lone preceding digit with card context'
+  );
+  // The legacy ABHA run keeps prefix-only candidates: a 14-digit
+  // Luhn-valid span is coincidentally valid inside it and must not claim
+  // (upstream negative-control).
+  assert.deepEqual(
+    SR.scanPII('ABHA 12-3456-7890-1234-56 78').counts,
+    { abha: 1 },
+    'the coincidental card span does not steal the ABHA run'
+  );
+  // The NANP phone shape declines a bank-context run that holds more
+  // digits than the phone — the Monitor scope keeps us_phone off, so
+  // enable it explicitly: before the fix the first 10 digits were
+  // reported as a US phone and the tail was left behind.
+  assert.deepEqual(
+    SR.detect('bank account 9876543210 1234', { classes: ['mobile', 'us_phone', 'bank'] }).map((m) => m.class + ':' + m.text),
+    ['bank:9876543210 1234'],
+    'us_phone defers the bank-context run to the bank recognizer'
+  );
+  // Away from bank context the NANP shape is unchanged.
+  assert.deepEqual(
+    SR.detect('call 4155552671', { classes: ['us_phone'] }).map((m) => m.class + ':' + m.text),
+    ['us_phone:4155552671'],
+    'NANP detection away from bank context is unchanged'
+  );
+});
+
 test('the upgrade-default scope keeps global email, card and DOB; the rest of the package stays off', () => {  // The package ships US/Singapore/EU regional classes and generic phone /
   // IBAN recognizers. The Monitor's scope (its configuration and its
   // upgrade default) never enables them, so no off-scope class may appear

@@ -154,19 +154,20 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 
 ### Changed
 
-- **Recognizer dependency refreshed to `462d6159e3dca3313fba26e22ce68887802d0be5`**
-  — validated identifiers and account runs win over run-narrowed shapes:
-  a checksum-valid Aadhaar beside a phone word is reported whole (the
-  8-digit Singapore-phone shape used to claim the run first and leave the
-  last group behind), a card after a long preceding number is found
-  (mid-run starts open up for runs longer than 19 digits), mobile declines
-  bank-context account runs, and narrow-offset validation tightened
-  upstream in the same series. Regression tests cover the cases through
-  the Monitor's adapter; the bundle checksum was recomputed for the new
-  pin. Known upstream gaps (documented, not worked around here): a card
-  behind a *short* preceding number is still claimed by the bank shape,
-  and an Aadhaar whose run does not start with a Singapore-phone digit can
-  still be cut by that shape mid-run.
+- **Recognizer dependency refreshed to `be3ffc43f8aa24a0ca04ed4d69bffb55fd4ee626`**
+  — closes the two detection gaps the previous pin documented: a card
+  behind a *short* preceding number is found (short runs open mid-run
+  candidate starts when the run cannot itself be a card — longer than 19
+  digits, or led by a single-digit group — so `2 4111 1111 1111 1111`
+  reports the card, while the legacy ABHA run keeps prefix-only
+  candidates and a coincidental Luhn span cannot steal it), and an
+  Aadhaar beside a phone word is reported whole regardless of which
+  digit the run starts with (the enclosing run bounds, not the matched
+  substring, drive the decline). The NANP phone shape now declines a
+  bank-context run that holds more digits than the phone, matching the
+  Indian mobile claims, so a US phone scope no longer splits an account
+  run. Regression tests cover the cases through the Monitor's adapter;
+  the bundle checksum was recomputed for the new pin.
 
 ### Fixed
 
