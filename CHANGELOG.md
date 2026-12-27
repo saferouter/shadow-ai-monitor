@@ -154,16 +154,19 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 
 ### Changed
 
-- **Recognizer dependency refreshed to `3b1290b8a6faa3b5bd263fbd24de6a0b4d0c9a82`**
-  — two upstream detection fixes: trailing glued numbers no longer hide
-  digit-run identifiers (a card followed by `12/27`, a reference number or
-  any glued digit run was previously absorbed or missed entirely; the
-  run-maximal patterns plus the engine's new `narrow` hook re-find the
-  identifier inside the run, and redaction leaves the glued number in
-  place), and the card run pattern is unbounded above with validated
-  narrow-offset validation. Regression tests prove the glued-number cases
-  through the Monitor's adapter; the bundle checksum was recomputed for
-  the new pin.
+- **Recognizer dependency refreshed to `462d6159e3dca3313fba26e22ce68887802d0be5`**
+  — validated identifiers and account runs win over run-narrowed shapes:
+  a checksum-valid Aadhaar beside a phone word is reported whole (the
+  8-digit Singapore-phone shape used to claim the run first and leave the
+  last group behind), a card after a long preceding number is found
+  (mid-run starts open up for runs longer than 19 digits), mobile declines
+  bank-context account runs, and narrow-offset validation tightened
+  upstream in the same series. Regression tests cover the cases through
+  the Monitor's adapter; the bundle checksum was recomputed for the new
+  pin. Known upstream gaps (documented, not worked around here): a card
+  behind a *short* preceding number is still claimed by the bank shape,
+  and an Aadhaar whose run does not start with a Singapore-phone digit can
+  still be cut by that shape mid-run.
 
 ### Fixed
 

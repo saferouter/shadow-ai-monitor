@@ -105,6 +105,37 @@ test('glued numbers no longer hide identifiers (upstream ffb8cf5/3b1290b)', () =
   assert.equal(redacted.split('X').length - 1, 1, 'only the card span is replaced');
 });
 
+test('validated identifiers and account runs win over run-narrowed shapes (upstream 462d615)', () => {
+  // A checksum-valid Aadhaar beside a phone word is reported whole — the
+  // 8-digit SG-phone shape used to claim the run first (priority 95) and
+  // leave the last group behind.
+  assert.deepEqual(
+    SR.detect('call 8345 6789 0123', { classes: SR.detectionScopeIds() }).map((m) => m.class + ':' + m.text),
+    ['aadhaar:8345 6789 0123'],
+    'the Aadhaar wins over the SG-phone shape'
+  );
+  // A card after a long preceding number: mid-run starts open up for runs
+  // longer than 19 digits, so the card is found instead of being buried in
+  // a bank-shaped run.
+  assert.deepEqual(
+    SR.scanPII('ref 9876543210123456 4111 1111 1111 1111').counts,
+    { creditcard: 1 },
+    'the card is detected after a preceding number'
+  );
+  // Bank context keeps mobile from splitting an account run; a run exactly
+  // the phone's length stays with mobile (upstream cross-class pin).
+  assert.deepEqual(
+    SR.scanPII('bank account 9876543210 1234').counts,
+    { bank: 1 },
+    'the account run is claimed whole'
+  );
+  assert.deepEqual(
+    SR.scanPII('call 9876543210 123').counts,
+    { mobile: 1 },
+    'mobile detection away from bank context is unchanged'
+  );
+});
+
 test('the upgrade-default scope keeps global email, card and DOB; the rest of the package stays off', () => {  // The package ships US/Singapore/EU regional classes and generic phone /
   // IBAN recognizers. The Monitor's scope (its configuration and its
   // upgrade default) never enables them, so no off-scope class may appear
