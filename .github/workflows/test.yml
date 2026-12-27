@@ -28,7 +28,7 @@ jobs:
         run: git diff --exit-code -- manifest.json src/registry.js src/pii-recognizers.js docs/COVERAGE.md
       - name: Event contract is current (shadow-ai-collector ac42478)
         run: |
-          curl -fsSL https://raw.githubusercontent.com/saferouter/shadow-ai-collector/ac42478cc5989785eeef63d87b31bf50595ebf3c/spec/event-envelope.schema.json -o /tmp/event-envelope.schema.json
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 10 https://raw.githubusercontent.com/saferouter/shadow-ai-collector/ac42478cc5989785eeef63d87b31bf50595ebf3c/spec/event-envelope.schema.json -o /tmp/event-envelope.schema.json
           diff -u /tmp/event-envelope.schema.json tests/fixtures/event-envelope.schema.json
 
   e2e:
