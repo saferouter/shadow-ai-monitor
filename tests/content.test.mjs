@@ -113,8 +113,18 @@ function makePage(policy, opts = {}) {
       },
       storage: {
         local: {
-          get: (key, cb) => setImmediate(() => cb(storage)),
+          // Both styles, like Chrome: the policy hydrate uses the callback,
+          // detection.js the promise. Resolved on a microtask — later than
+          // any synchronous fire, so the cold-start window (before the
+          // detection settings and policy have loaded) is exercisable;
+          // pass opts.policyReplyDelayMs to keep the policy reply pending
+          // past it.
+          get: (key, cb) => {
+            const deliver = () => { if (typeof cb === 'function') cb(storage); };
+            return Promise.resolve().then(() => { deliver(); return storage; });
+          },
         },
+        onChanged: { addListener: () => {} },
       },
     },
   };
@@ -565,18 +575,45 @@ test('blocking listeners live on window and stop immediate propagation (P2-8)', 
   assert.ok(page.listeners.change && page.listeners.change.length === 1);
 });
 
-test('a harmless paste during the cold start flows without being cancelled', async () => {
-  // Blocking is content-conditional (P3-1): a paste with no detected
-  // identifier is never acted on under any policy, so the cold-start fail
-  // closed stop must not apply to it — cancelling harmless text used to
-  // inflate the block record with submissions the site never received.
-  const page = makePage(SR.defaultPolicy());
-  // Fire before either the cache read or the policy reply has run.
+test('a harmless paste flows once the detection settings have loaded, even without policy', async () => {
+  // The early-paste path waits for the detection settings AND fails closed
+  // before them (a paste judged under the wrong scope would silently pass
+  // an off-default identifier). Once the settings are in — even while the
+  // policy reply is still pending — a paste with no detected identifier is
+  // never acted on under any policy (blocking is content-conditional,
+  // P3-1), so it flows without being cancelled.
+  assert.ok(typeof SR.detectionReady === 'function', 'the adapter exposes its readiness');
+  const page = makePage(SR.defaultPolicy(), { policyReplyDelayMs: 400 });
+  await settle(); // detection settings loaded; the policy reply is still pending
   const event = pasteEvent({ getData: () => 'nothing sensitive here' });
   page.fire('paste', event);
   await settle();
   assert.equal(event.prevented, 0, 'a harmless paste is not cancelled');
   assert.equal(page.sent.length, 0, 'and not reported (there is nothing to report)');
+});
+
+test('a paste during the cold start fails closed until the detection settings have loaded', async () => {
+  // Review #4: an early paste must not be judged under the upgrade-default
+  // scope — a US-only scope would see an SSN where the default sees
+  // nothing. Until the settings arrive, everything fails closed (P3-4);
+  // once they land, the queued submission is judged under the real scope.
+  const page = makePage(SR.defaultPolicy(), {
+    policyReplyDelayMs: 400,
+    storage: {
+      detectionConfig: { schemaVersion: 1, regions: { US: 'comprehensive' }, global: 'recommended', custom: {} },
+    },
+  });
+  // The paste fires before anything has loaded.
+  const event = pasteEvent({ getData: () => 'SSN 123-45-6789' });
+  page.fire('paste', event);
+  assert.ok(event.stopped >= 1, 'fail closed while the detection settings are unknown');
+  await new Promise((r) => setTimeout(r, 600)); // the policy reply lands → the queue drains
+  await settle();
+  const sent = page.sent.find((ev) => ev.type === 'paste');
+  assert.ok(sent, 'recorded once the settings are in');
+  assert.equal(sent.action, 'blocked', 'the stopped submission is recorded as blocked');
+  assert.deepEqual({ ...sent.classes }, { ssn: 1 },
+    'judged under the stored US scope, not the upgrade default');
 });
 
 test('early submissions fail closed and are reported blocked with a retry message (P3-4)', async () => {

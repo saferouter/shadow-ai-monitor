@@ -168,11 +168,15 @@ async function restoreCredential(stored) {
   const opened = await SR.openValue(stored);
   const cred = normalizeCredential(opened);
   if (stored && stored.v === 1 && !cred) {
-    // Sealed but unopenable: drop it, so enrollment state says why instead
-    // of sending a broken credential forever.
-    await chrome.storage.local.remove('deviceCredential').catch(() => {});
+    // Sealed but unopenable — a key mismatch or a transient IndexedDB
+    // failure. The record STAYS on disk so a later rebuild can retry the
+    // open; the worker simply runs without a credential meanwhile (events
+    // hold, enrollment state says why) rather than destroying the secret
+    // because of a hiccup.
   } else if (cred && (!stored || stored.v !== 1)) {
-    // Legacy plaintext: seal it now.
+    // Legacy plaintext: seal it now. A sealing failure leaves the
+    // plaintext in place — the plaintext fallback is real, never a
+    // delete.
     const sealed = await SR.sealValue(cred);
     if (sealed) {
       await chrome.storage.local.set({ deviceCredential: sealed }).catch(() => {});
@@ -189,10 +193,11 @@ async function restorePolicySecrets(stored) {
   if (raw && typeof raw === 'object' && raw.v === 1) {
     policySecrets = await SR.openValue(raw);
     if (!policySecrets) {
-      // Unopenable: drop the record rather than guess; the options page
-      // re-save restores the values.
+      // Unopenable — a key mismatch or a transient IndexedDB failure. The
+      // record STAYS on disk so a later rebuild can retry the open; the
+      // worker runs without the tokens meanwhile. Deleting them here would
+      // turn a storage hiccup into a lost secret.
       policySecrets = null;
-      await chrome.storage.local.remove('policySecrets').catch(() => {});
     }
   } else {
     policySecrets = null;
@@ -202,17 +207,28 @@ async function restorePolicySecrets(stored) {
   const legacy = gov && SECRET_TOKEN_KEYS.filter((k) => typeof gov[k] === 'string' && gov[k]);
   if (legacy && legacy.length) {
     // A pre-sealing install (or an old options save): move the tokens into
-    // the sealed record and strip them from the readable overrides.
+    // the sealed record and strip them from the readable overrides. The
+    // strip happens only AFTER the sealed record is durably saved — when
+    // sealing fails, the plaintext stays (the stated plaintext fallback),
+    // and the next rebuild retries the migration.
     const sealed = await SR.sealValue(
       Object.fromEntries(legacy.map((k) => [k, gov[k]]))
     );
-    const stripped = JSON.parse(JSON.stringify(overrides));
-    for (const k of legacy) delete stripped.governance[k];
-    await chrome.storage.local.set(
-      Object.assign({ policyOverrides: stripped }, sealed ? { policySecrets: sealed } : {})
-    ).catch(() => {});
-    if (sealed) policySecrets = Object.assign({}, policySecrets || {}, Object.fromEntries(legacy.map((k) => [k, gov[k]])));
-    rawLocal = stripped;
+    if (sealed) {
+      const stripped = JSON.parse(JSON.stringify(overrides));
+      for (const k of legacy) delete stripped.governance[k];
+      await chrome.storage.local
+        .set({ policyOverrides: stripped, policySecrets: sealed })
+        .catch(() => {
+          // The write failed: keep the plaintext overrides as they were,
+          // and retry the whole migration on the next rebuild.
+          policySecrets = null;
+        });
+      if (policySecrets !== null) {
+        policySecrets = Object.assign({}, policySecrets || {}, Object.fromEntries(legacy.map((k) => [k, gov[k]])));
+        rawLocal = stripped;
+      }
+    }
   }
 }
 
@@ -1105,7 +1121,9 @@ function handleOcr(msg, respond, hostMsg, done) {
 // landing during the first load cannot race the device id.
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== 'local' && area !== 'managed') return;
-  if (area === 'local' && !changes.policyOverrides) return; // our own queue/policy writes
+  // policySecrets carries the sealed governance tokens: a rotated token
+  // must take effect immediately, not at the next worker wake.
+  if (area === 'local' && !changes.policyOverrides && !changes.policySecrets) return; // our own queue/policy writes
   try {
     await ready();
     const beforeUrl = policy.governance.policyUrl || '';

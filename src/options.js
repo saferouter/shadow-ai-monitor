@@ -436,7 +436,10 @@
   });
 
   $('reset').addEventListener('click', async () => {
-    await chrome.storage.local.remove('policyOverrides');
+    // Both records: the overrides carry no tokens, so the sealed secret
+    // record must go too — otherwise the old tokens reappear in the form
+    // and would authenticate the next endpoint the user saves.
+    await chrome.storage.local.remove(['policyOverrides', 'policySecrets']);
     await revokeStaleAccess([]);
     await load();
     status.textContent = 'Reset.';

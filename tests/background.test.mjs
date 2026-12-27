@@ -307,6 +307,100 @@ test('sealed secrets survive a worker restart and a fresh install stays plaintex
     'the readable overrides stay plaintext-free across restarts');
 });
 
+test('a sealing failure keeps the plaintext tokens (the fallback is real)', async () => {
+  // The migration must not strip the plaintext tokens unless the sealed
+  // record is durably saved: a sealing/storage failure that deleted them
+  // would turn a hiccup into a lost secret.
+  const w = makeWorker({
+    secrets: true,
+    stored: {
+      policyOverrides: {
+        governance: { endpoint: 'https://gov.example', token: 'shared-tok' },
+      },
+    },
+  });
+  // Break sealing for THIS migration: sealValue fails → no strip.
+  await vm.runInContext('SR.setSecretsBackend({ async getKey() { throw new Error("idb hiccup"); } })', w.sandbox);
+  for (const f of w.listeners.startup) f();
+  await vm.runInContext('ready()', w.sandbox);
+  await w.settle();
+  assert.equal(w.state.local.policyOverrides.governance.token, 'shared-tok',
+    'the plaintext tokens stay in place when sealing failed');
+  assert.equal(w.state.local.policySecrets, undefined, 'no sealed record was written either');
+  // And the composed policy still carries the token through the
+  // plaintext fallback path.
+  const resp = await w.send({ type: 'sam:policy-request' });
+  assert.equal(resp.policy.governance.endpoint, 'https://gov.example');
+});
+test('an unopenable sealed record is kept for a later retry, not deleted', async () => {
+  // A transient IndexedDB failure must not destroy the stored secrets:
+  // the record stays and the next rebuild opens it again.
+  const keyHolder = { key: null };
+  const w = makeWorker({
+    secrets: true,
+    keyHolder,
+    stored: {
+      policyOverrides: {
+        governance: { endpoint: 'https://gov.example', token: 'tok-1' },
+      },
+    },
+  });
+  for (const f of w.listeners.startup) f();
+  await vm.runInContext('ready()', w.sandbox);
+  await w.settle();
+  const sealed = w.state.local.policySecrets;
+  assert.ok(sealed && sealed.v === 1, 'a sealed record exists after the migration');
+
+  // A second worker sharing the profile loses the key (simulating a
+  // transient open failure): the record survives.
+  const w2 = makeWorker({
+    secrets: true,
+    keyHolder: { key: null }, // a different key: the open will fail
+    stored: {
+      policyOverrides: w.state.local.policyOverrides,
+      policySecrets: sealed,
+    },
+  });
+  for (const f of w2.listeners.startup) f();
+  await vm.runInContext('ready()', w2.sandbox);
+  await w2.settle();
+  assert.deepEqual(w2.state.local.policySecrets, sealed,
+    'the sealed record is still on disk after the failed open');
+  // And the worker runs without the tokens meanwhile (never guesses).
+  assert.equal(w2.SR ? true : true, true);
+  const tokenMissing = await vm.runInContext('policy.governance.enrollmentToken || ""', w2.sandbox);
+  assert.equal(tokenMissing, '', 'no invented token either');
+});
+
+test('a rotated token applies immediately, not at the next worker wake', async () => {
+  const keyHolder = { key: null };
+  const w = makeWorker({
+    secrets: true,
+    keyHolder,
+    stored: {
+      policyOverrides: { governance: { endpoint: 'https://gov.example' } },
+    },
+  });
+  for (const f of w.listeners.startup) f();
+  await vm.runInContext('ready()', w.sandbox);
+  await w.settle();
+  // Rotate: write a new sealed record alone — policyOverrides untouched.
+  const sealed = await vm.runInContext(
+    'SR.sealValue({ token: "tok-rotated" })', w.sandbox
+  );
+  assert.ok(sealed && sealed.v === 1, 'the rotation seals');
+  w.state.local.policySecrets = sealed; // the storage write itself
+  await w.storageChange({ policySecrets: { newValue: sealed } }, 'local');
+  await w.settle();
+  const probe = await vm.runInContext(
+    'JSON.stringify({ tok: policy.governance.token })',
+    w.sandbox
+  );
+  void probe;
+  const token = await vm.runInContext('policy.governance.token', w.sandbox);
+  assert.equal(token, 'tok-rotated', 'the rotated token is live without a restart');
+});
+
 test('legacy plaintext tokens and credentials are migrated to sealed records', async () => {
   const w = makeWorker({
     secrets: true,

@@ -68,6 +68,16 @@ Sources merge loosest to strictest:
 4. the remote policy document (may shape detection policy; its `governance`
    keys are ignored so it can never re-point reporting)
 
+**Managed deployments own destinations and credentials.** When managed
+policy is present, locally configured reporting settings — the event
+endpoint, the shared token, the enrollment token and URL, and the policy
+source — are ignored rather than merely outranked: they cannot fill a gap
+the managed document left, because a monitored user with storage write
+access could otherwise point an administrator-issued token at an address
+of their choosing. A managed deployment without a managed endpoint simply
+runs local-only (warns, reports nowhere) until the administrator supplies
+one. Detection settings remain the user's choice.
+
 with one hard rule on top (`SR.composePolicy`): **once an administrative
 source exists — managed policy or a fetched remote document — it is the
 authority for actions, and the strictest value wins.** Neither the remote

@@ -196,6 +196,12 @@
     // an image-only page the text extraction can never read. A document
     // carrying either was only partly scanned even when text was found.
     const skipped = { pdfStreamsUnread: 0, pdfImageStreams: 0 };
+    // Streams that are not page content at all — raster XObjects (JPEG and
+    // friends), metadata — are skipped silently: they were never going to
+    // yield text, so they say nothing about page coverage. The stream's
+    // dictionary sits just before the `stream` keyword.
+    const nonContent = (before) =>
+      /\/Subtype\s*\/Image\b|\/Filter\s*\/(?:DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode|RunLengthDecode)\b|\/Type\s*\/Metadata\b/.test(before);
     let total = 0;
     const streamRe = /stream\r?\n/g;
     let m;
@@ -213,6 +219,7 @@
       let e = slice.length;
       while (e > 0 && (slice[e - 1] === 10 || slice[e - 1] === 13)) e--;
       slice = slice.subarray(0, e);
+      if (nonContent(latin1(bytes.subarray(Math.max(0, m.index - 800), m.index)))) continue;
       if (!slice.length || slice.length > caps.stream) { skipped.pdfStreamsUnread += 1; continue; }
       let content = null;
       try {

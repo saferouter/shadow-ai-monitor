@@ -454,13 +454,25 @@
     return undefined; // malformed → upgrade default
   };
 
+  // Whether the stored configuration has been loaded (or storage said
+  // there is none). Until this is true, the effective scope may still be
+  // the upgrade default while the user's real configuration is on its way
+  // — a surface that must not act on a maybe-wrong scope (the content
+  // script's cold-start harmless-paste bypass) waits for it.
+  let configLoaded = false;
+  SR.detectionReady = function () {
+    return configLoaded;
+  };
+
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && chrome.storage.onChanged) {
     try {
       chrome.storage.local.get('detectionConfig').then(({ detectionConfig } = {}) => {
+        configLoaded = true;
         SR.applyDetectionConfig(SR.normalizeDetectionConfig(detectionConfig), 'stored');
       }).catch(() => {
         // A storage failure must not disable detection: the upgrade
         // default stays in force until the next load or change.
+        configLoaded = true;
         SR.applyDetectionConfig(undefined, 'default');
       });
       chrome.storage.onChanged.addListener((changes, area) => {
@@ -470,9 +482,13 @@
     } catch (e) {
       // A storage failure must not disable detection: the upgrade default
       // stays in force until the next load or change.
+      configLoaded = true;
       SR.applyDetectionConfig(undefined, 'default');
     }
   } else {
+    // No browser storage: the caller decides the scope directly (tests,
+    // non-Chrome harnesses), so the scope is as ready as it will ever be.
+    configLoaded = true;
     SR.applyDetectionConfig(undefined, 'default');
   }
 })();

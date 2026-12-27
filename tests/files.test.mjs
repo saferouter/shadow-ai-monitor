@@ -167,6 +167,28 @@ test('a fully textual PDF is not marked partly read', async () => {
   assert.ok(!scan.skipped.pdfImageStreams);
 });
 
+test('a fully textual PDF with embedded rasters is not marked partly read', async () => {
+  // A typed page plus its logo: the JPEG raster and a metadata stream
+  // never inflate and hold no text operator, but they are not page
+  // content — they say nothing about page coverage.
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from('1 0 obj\n<< /Length 40 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync('q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q'),
+    Buffer.from('\nendstream\nendobj\n'),
+    Buffer.from('2 0 obj\n<< /Type /XObject /Subtype /Image /Filter /DCTDecode /Length 20 >>\nstream\n'),
+    Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]), // JPEG-ish, will not inflate
+    Buffer.from('\nendstream\nendobj\n'),
+    Buffer.from('3 0 obj\n<< /Type /Metadata /Subtype /XML /Length 12 >>\nstream\n'),
+    Buffer.from('<x>meta</x>'),
+    Buffer.from('\nendstream\nendobj\n%%EOF\n'),
+  ]);
+  const scan = await SR.scanFiles([file('doc.pdf', [bytes], 'application/pdf')]);
+  assert.equal(scan.classes.pan, 1, 'the typed page was read');
+  assert.equal(scan.unscannedFiles, 0, 'a raster and metadata are not unread page content');
+  assert.ok(!scan.skipped.pdfStreamsUnread && !scan.skipped.pdfImageStreams);
+});
+
 test('an office part over the stream cap does not vanish from a scanned document', async () => {
   // A shared-strings table inflating past the per-stream cap is skipped;
   // with another part yielding text the file used to count as fully

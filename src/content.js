@@ -27,9 +27,13 @@
     let origins;
     try { origins = location.ancestorOrigins; } catch (e) { origins = null; }
     if (origins) {
-      // Walk from the direct parent outward: the creator origin is the one
-      // that authorized this injection.
-      for (let i = origins.length - 1; i >= 0; i--) {
+      // Chromium orders ancestorOrigins from the DIRECT PARENT outwards
+      // (verified: a chatgpt.com page embedding an evil.example frame
+      // embedding a srcdoc editor reports ['https://evil.example',
+      // 'https://chatgpt.com'] from inside the editor). The injection was
+      // authorized by the creator origin — the parent — so that is the
+      // first candidate.
+      for (let i = 0; i < origins.length; i++) {
         try {
           const h = new URL(String(origins[i])).hostname;
           if (inRegistry(h)) return h;
@@ -493,8 +497,14 @@
       // never acted on under any policy, so cancelling it would stop the
       // user's submission and inflate the block record for nothing. Files
       // (an upload-wide decision) and anything the scan flags still fail
-      // closed.
-      const prescan = clipFiles.length ? null : SR.scanPII(text);
+      // closed. The scan must also run under the user's real detection
+      // scope, not the upgrade default: until the detection configuration
+      // has loaded, an off-default identifier (an SSN under a US-only
+      // scope) would look harmless here and slip through — so the early
+      // path waits for both the policy and the detection settings.
+      const prescan = clipFiles.length || !SR.detectionReady()
+        ? null
+        : SR.scanPII(text);
       if (!(prescan && prescan.total === 0 && text.length <= MAX_PASTE_CHARS)) {
         stopEvent(e);
         pendingSubmissions.push({ kind: 'paste', files: clipFiles, text });
@@ -801,8 +811,11 @@
     if (!policyReady) {
       // Same fail-closed rule as pastes: a file-less drop whose scan finds
       // nothing (and that is not oversize) needs no enforcement decision
-      // under any policy and flows without being cancelled.
-      const prescan = files.length ? null : SR.scanPII(text);
+      // under any policy and flows without being cancelled — once the
+      // detection settings have loaded (see the paste path).
+      const prescan = files.length || !SR.detectionReady()
+        ? null
+        : SR.scanPII(text);
       if (!(prescan && prescan.total === 0 && text.length <= MAX_PASTE_CHARS)) {
         stopEvent(e);
         pendingSubmissions.push({ kind: 'drop', files, text });

@@ -6,6 +6,40 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
 
 ### Fixed
 
+- **Secrets survive storage and crypto hiccups.** The token migration now
+  strips plaintext from the readable overrides only after the sealed
+  record is durably saved (a sealing failure keeps the plaintext — the
+  stated fallback is real), and a sealed record that fails to open stays
+  on disk for a later retry instead of being deleted (a transient
+  IndexedDB error no longer destroys the secrets). The worker just runs
+  without them meanwhile.
+- **Reset clears the sealed tokens too.** The options page's Reset
+  removes `policySecrets` alongside `policyOverrides` — previously the
+  old tokens reappeared in the form and could authenticate the next
+  endpoint the user saved.
+- **A fully typed PDF with embedded rasters is not reported as partly
+  read.** Stream dictionaries are checked before the coverage decision:
+  raster XObjects (JPEG and friends) and metadata streams are not page
+  content and were never going to yield text, so only genuinely unread
+  page content counts.
+- **An early paste can no longer pass under the wrong detection scope.**
+  The cold-start harmless-paste path now waits for the detection
+  settings to load (`SR.detectionReady()`): before them, a paste judged
+  under the upgrade default could silently pass an off-default identifier
+  (an SSN under a US-only scope). Everything fails closed until the
+  settings arrive, then the queued submission is judged under the real
+  scope.
+- **A rotated token applies immediately.** The worker's storage listener
+  rebuilds on `policySecrets` changes, not only on `policyOverrides` —
+  previously a rotated token waited for the next worker restart.
+- **The embedded-editor host attribution reads `ancestorOrigins` in the
+  documented order.** Verified empirically (Chromium orders ancestors
+  parent → top): the creator origin is the first candidate, so a nested
+  editor can no longer be attributed to another site's rules.
+- The managed-policy reporting suppression is documented: under managed
+  policy, locally configured destinations and credentials are ignored
+  (not merely outranked), so a managed deployment without an
+  administrator-supplied endpoint runs local-only until one is pushed.
 - **The recognizer bundle cannot silently drift from its pin.** The
   committed `src/pii-recognizers.js` is now checksum-pinned (the expected
   bundle SHA-256 is asserted in the wiring test and CI regenerates and
