@@ -28,6 +28,7 @@ function makeWorker(opts = {}) {
     fetches: [],
     sets: [],
     grantedSet: new Set(opts.grantedOrigins || []),
+    removedOrigins: [],
     offscreenDoc: false,
     offscreenCreates: 0,
     offscreenCloses: 0,
@@ -36,7 +37,7 @@ function makeWorker(opts = {}) {
     createdTabs: [],
     updateChecks: 0,
   };
-  const listeners = { message: [], alarm: [], installed: [], startup: [], changed: [], permissionsRemoved: [] };
+  const listeners = { message: [], alarm: [], installed: [], startup: [], changed: [], permissionsRemoved: [], permissionsAdded: [] };
   let uuids = 0;
   const sandbox = {
     console,
@@ -142,7 +143,19 @@ function makeWorker(opts = {}) {
           }
           return true;
         },
+        getAll: async () => ({
+          permissions: [],
+          origins: [...state.grantedSet],
+        }),
+        remove: async ({ origins }) => {
+          await tick();
+          for (const o of origins) {
+            state.removedOrigins.push(o);
+            state.grantedSet.delete(o);
+          }
+        },
         onRemoved: { addListener: (f) => listeners.permissionsRemoved.push(f) },
+        onAdded: { addListener: (f) => listeners.permissionsAdded.push(f) },
       },
       tabs: {
         create: (opts) => { state.createdTabs.push(opts); },
@@ -910,6 +923,49 @@ test('revoking the permission downgrades the visible delivery mode', async () =>
   await w.listeners.permissionsRemoved[0]();
   await w.settle();
   assert.equal(w.state.local.deliveryMode.mode, 'limited', 'the downgrade is recorded');
+});
+
+test('optional permissions for origins no longer in policy are revoked', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://new.example/events' } },
+    grantedOrigins: ['https://new.example/*', 'https://old.example/*'],
+  });
+  await w.settle();
+  assert.deepEqual(w.state.removedOrigins, ['https://old.example/*'],
+    'only the stale origin is removed; the configured one stays');
+  assert.ok(w.state.grantedSet.has('https://new.example/*'));
+  assert.equal(w.state.local.deliveryMode.mode, 'full');
+  assert.deepEqual([...w.state.local.deliveryMode.origins], ['https://new.example/*']);
+});
+
+test('clearing the reporting destination revokes all optional collector origins', async () => {
+  const w = makeWorker({
+    grantedOrigins: ['https://old.example/*', 'http://localhost:8787/*'],
+  });
+  await w.settle();
+  assert.deepEqual(w.state.removedOrigins.sort(),
+    ['http://localhost:8787/*', 'https://old.example/*']);
+  assert.equal(w.state.local.deliveryMode.mode, 'none');
+});
+
+test('an explicit enrollment URL origin participates in delivery mode and reconciliation', async () => {
+  const w = makeWorker({
+    managed: {
+      governance: {
+        endpoint: 'https://events.example/events',
+        enrollmentUrl: 'https://enroll.example/enroll',
+      },
+    },
+    grantedOrigins: ['https://events.example/*', 'https://enroll.example/*', 'https://stale.example/*'],
+  });
+  await w.settle();
+  assert.equal(w.state.local.deliveryMode.mode, 'full',
+    'full mode requires every configured destination origin to be granted');
+  assert.deepEqual(
+    [...w.state.local.deliveryMode.origins].sort(),
+    ['https://enroll.example/*', 'https://events.example/*']
+  );
+  assert.deepEqual(w.state.removedOrigins, ['https://stale.example/*']);
 });
 
 test('a discard concurrent with quarantine parking neither loses nor double-counts events (P2-6)', async () => {

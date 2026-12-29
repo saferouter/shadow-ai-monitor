@@ -48,7 +48,7 @@
   <section>
     <h2>What happens when something is detected</h2>
     <ul>
-      <li>By default you get a <b>warning</b> before the submission goes through, and the detection is recorded locally as counts (never the text itself).</li>
+      <li>By default you get a <b>warning</b> before the submission goes through. In local-only mode nothing is recorded or sent; if a governance endpoint is configured, only metadata and per-class counts are reported (never the text itself).</li>
       <li>You can change the response per site or per identifier: allow, record silently, warn, or block the submission.</li>
       <li>Blocking is best-effort browser-side enforcement — a guardrail at the submission point, <b>not</b> a network security boundary.</li>
     </ul>
@@ -58,7 +58,7 @@
     <h2>What stays on your device — and what leaves</h2>
     <ul>
       <li>Prompt text, uploaded document contents, OCR text and the detected values themselves <b>never leave the browser</b>.</li>
-      <li>By default <b>nothing is transmitted anywhere</b>. If you connect a governance endpoint (a SafeRouter server or your own collector), the extension sends metadata only: which site, what submission type, per-class counts, sizes. That is a choice you make in settings.</li>
+      <li>By default <b>nothing is transmitted anywhere</b>. If you or your organisation connect a governance endpoint (your own collector or a governance service), the extension sends metadata only: which site, what submission type, per-class counts, sizes, timestamps and a random device id. That is a choice made in settings; site access is requested for that destination only.</li>
     </ul>
   </section>
 

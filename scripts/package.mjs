@@ -140,9 +140,12 @@ const REQUIRED = [
 ];
 
 // The vendored OCR engine the offscreen document loads (see vendor/ocr/VENDOR.md).
+// Markdown notes stay in the repository: the package carries runtime assets
+// and their licences, never developer documentation.
 const vendorRoot = path.join(root, 'vendor/ocr');
 for (const entry of fs.readdirSync(vendorRoot, { recursive: true })) {
   const rel = path.join('vendor/ocr', entry);
+  if (/\.md$/i.test(entry)) continue;
   if (fs.statSync(path.join(root, rel)).isFile()) REQUIRED.push(rel);
 }
 

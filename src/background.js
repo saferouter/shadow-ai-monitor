@@ -606,9 +606,45 @@ async function rebuild() {
   // The remote-policy state describes the policy just composed; it is
   // only meaningful once policy (incl. its policyUrl) is up to date.
   remotePolicyState = describeRemoteState(remotePolicyError);
+  await reconcileOptionalOrigins();
   ensureAlarms();
   recordDeliveryMode();
   ensureEnrollment().catch(() => {});
+}
+
+// The optional host permissions the current policy has a reason to hold:
+// exactly the configured governance origins (event delivery, remote
+// policy, explicit enrollment URL). AI-site content script access is a
+// separate manifest grant, not part of this set.
+function configuredOriginPatterns() {
+  const patterns = new Set();
+  for (const u of [
+    policy.governance.endpoint,
+    policy.governance.policyUrl,
+    policy.governance.enrollmentUrl,
+  ]) {
+    if (u && isEndpointUrl(u)) {
+      try { patterns.add(new URL(u).origin + '/*'); } catch (e) { /* sanitize() validated this */ }
+    }
+  }
+  return [...patterns];
+}
+
+// A permission granted for an old destination (or before reporting was
+// disabled) must not linger once the effective policy no longer names that
+// origin. Options save/reset already revokes stale origins; this covers
+// managed-policy changes, endpoint moves and deletions that happen without
+// the options form (granting still requires a user gesture and happens in
+// the options page). Origins are removed only when they are not in the
+// current configured set.
+async function reconcileOptionalOrigins() {
+  if (!chrome.permissions || !chrome.permissions.getAll || !chrome.permissions.remove) return;
+  const keep = new Set(configuredOriginPatterns());
+  try {
+    const all = await chrome.permissions.getAll();
+    const stale = ((all && all.origins) || []).filter((o) => !keep.has(o));
+    if (stale.length) await chrome.permissions.remove({ origins: stale });
+  } catch (e) { /* permissions API unavailable: nothing to reconcile */ }
 }
 
 // Delivery mode records whether the extension holds optional host
@@ -618,13 +654,7 @@ async function rebuild() {
 // permissive headers, so delivery usually still works). The popup shows
 // the mode, so a delivery problem is never a mystery.
 async function recordDeliveryMode() {
-  const patterns = new Set();
-  for (const u of [policy.governance.endpoint, policy.governance.policyUrl]) {
-    if (u && isEndpointUrl(u)) {
-      try { patterns.add(new URL(u).origin + '/*'); } catch (e) { /* sanitize() validated this */ }
-    }
-  }
-  const origins = [...patterns];
+  const origins = configuredOriginPatterns();
   let mode = 'none';
   if (origins.length) {
     mode = 'limited';

@@ -211,8 +211,11 @@ Stated plainly, verified in code (see
 - [Coverage matrix](docs/COVERAGE.md) — what the extension sees, per app and per path
 - [Policy reference](docs/POLICY.md) — sources, precedence, managed deployments
 - [Event schema](docs/EVENT-SCHEMA.md) — the metadata envelope for collectors
-- [Privacy](docs/PRIVACY.md) · [Threat model](docs/THREAT-MODEL.md) · [Security policy](SECURITY.md)
+- [Privacy](docs/PRIVACY.md) · [Data flow reference](docs/DATA-FLOW.md) · [Threat model](docs/THREAT-MODEL.md) · [Security policy](SECURITY.md)
+- [Chrome permissions audit](docs/PERMISSIONS.md)
 - [Enrollment](docs/ENROLLMENT.md) · [Deployment](docs/DEPLOYMENT.md) · [Backends](docs/BACKENDS.md)
+- [Chrome Web Store listing draft](docs/chrome-web-store/STORE-LISTING.md) · [Reviewer guide](docs/chrome-web-store/REVIEWER-GUIDE.md)
+- [Privacy-policy update proposal](docs/PRIVACY-POLICY-PROPOSAL.md) (draft for founder/legal review)
 - [Application registry](registry/README.md) — how apps are catalogued
 - [Change log](CHANGELOG.md)
 
@@ -244,7 +247,7 @@ npm run noise        # detector false-positive report
 
 PII recognition comes from SafeRouter's canonical recognizer package,
 [`saferouter/pii-recognizers`](https://github.com/saferouter/pii-recognizers),
-consumed as a **Git dependency pinned to an exact commit** (`443d10ce572f65871d4e1615e24743df0b333365`)
+consumed as a **Git dependency pinned to an exact commit** (`be3ffc43f8aa24a0ca04ed4d69bffb55fd4ee626`)
 — not an npm release. `npm run build` copies the package's classic build
 into `src/pii-recognizers.js`, which the manifest, the offscreen OCR
 document and the settings page load as a local extension file: recognition

@@ -25,8 +25,12 @@ within 30 days for confirmed issues.
 
 ## Known limitations
 
-- The governance token is stored in `chrome.storage.local` in plaintext (the
-  standard extension-storage limitation). Use a token scoped to the endpoint.
+- Governance tokens and the device credential are sealed at rest with AES-GCM
+  using a key in the extension origin's IndexedDB. This protects against
+  content-script reads of `chrome.storage.local` and storage inspection; it is
+  not protection against a compromised browser renderer. If WebCrypto or
+  IndexedDB sealing is unavailable, the value is kept in extension local
+  storage rather than destroyed. Use credentials scoped to the endpoint.
 - Blocking is advisory: a page listener can still read a prevented event.
 
 ## Design commitments

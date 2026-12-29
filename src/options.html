@@ -53,7 +53,7 @@
   <p class="lead">Warns when sensitive information is pasted or uploaded to AI websites. Optionally reports metadata to your governance system and blocks by policy.</p>
 
   <p class="lead" style="font-size:0.9rem;border:1px solid #26304a;border-radius:10px;padding:12px 14px">
-    <strong>What this extension can see:</strong> text you paste into the AI sites in the registry is scanned on your device to count identifiers, and so are the text-like files and PDFs you drop or select (first 5 MB per submission). Nothing is stored or sent — only per-class counts. See <code>docs/PRIVACY.md</code> in the project.
+    <strong>What this extension can see:</strong> text you paste into the AI sites in the registry is scanned on your device to count identifiers, and so are the text-like files and PDFs you drop or select (first 5 MB per submission; images are OCR'd on-device). The content and matched values are discarded — never stored or sent. In local-only mode nothing is recorded or transmitted; if you configure a governance system, only metadata and per-class counts are queued for that endpoint. See the <a href="https://github.com/saferouter/shadow-ai-monitor/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener" style="color:#22d3ee">privacy policy</a>.
   </p>
 
   <p class="lead" id="managedNotice" style="display:none;font-size:0.9rem;border:1px solid #f59e0b;border-radius:10px;padding:12px 14px;color:#fbbf24">
@@ -127,9 +127,11 @@
     <div class="hint">Optional JSON policy merged over the local settings above (see <code>docs/POLICY.md</code>).</div>
     <div class="hint" style="margin-top:10px">
       Saving asks for <strong>site access</strong> to the configured origins only. With it, reports
-      reach your collector regardless of its CORS configuration. Without it, delivery still
-      works against collectors that send permissive CORS headers (limited mode — the popup
-      shows which is in effect). Nothing is granted for any other site.
+      reach your collector regardless of its CORS configuration. If you decline, detection and
+      warnings keep working locally, and delivery still works against collectors that send
+      permissive CORS headers (limited mode — the popup shows which is in effect). Nothing is
+      granted for any other site, and access for an old destination is removed when you save or
+      reset.
     </div>
   </fieldset>
 
@@ -144,7 +146,7 @@
     <div style="color:#22d3ee;font-weight:700;font-size:1.05rem;letter-spacing:0.05em;margin-bottom:8px">SafeRouter</div>
     <div>Shadow AI Monitor is an open-source project maintained by SafeRouter.<br>Practical tools for AI governance.</div>
     <div style="margin-top:8px">
-      <a href="https://saferouter.in" target="_blank" rel="noopener">saferouter.in</a><span class="sep">·</span><a href="https://github.com/saferouter/shadow-ai-monitor" target="_blank" rel="noopener">GitHub repository</a><span class="sep">·</span><a href="../LICENSE">View licence</a><span class="sep">·</span><a href="../CHANGELOG.md">Release notes</a>
+      <a href="https://saferouter.in" target="_blank" rel="noopener">saferouter.in</a><span class="sep">·</span><a href="https://github.com/saferouter/shadow-ai-monitor" target="_blank" rel="noopener">GitHub repository</a><span class="sep">·</span><a href="../LICENSE">View licence</a><span class="sep">·</span><a href="https://github.com/saferouter/shadow-ai-monitor/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Release notes</a>
     </div>
     <div id="appVersion" style="margin-top:10px;color:#5b6880;font-size:0.78rem"></div>
   </footer>
