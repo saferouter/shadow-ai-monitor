@@ -192,8 +192,9 @@
     const joinedUnits = [];
     const separatedUnits = [];
     // Coverage decisions, surfaced by the caller: a stream that was never
-    // read, and a stream that draws an image XObject but shows no text —
-    // an image-only page the text extraction can never read. A document
+    // read, and a stream that draws raster content — an image-only page,
+    // or a page whose stamp text and image share one stream, in either
+    // case content the text extraction can never read. A document
     // carrying either was only partly scanned even when text was found.
     const skipped = { pdfStreamsUnread: 0, pdfImageStreams: 0 };
     // Streams that are not page content at all — raster XObjects (JPEG and
@@ -250,11 +251,16 @@
       const { joined, separated } = pdfContentLines(content);
       for (const line of joined) if (line.trim()) joinedUnits.push(line);
       for (const piece of separated) if (piece.trim()) separatedUnits.push(piece);
-      if (!joined.length && !separated.length && /\bDo\b/.test(content)) {
-        // An image-only page's content stream: it draws an XObject and
-        // shows no text. The raster content is beyond text extraction —
-        // with no per-page OCR fallback here, the page's content was not
-        // read and the file's coverage is partial.
+      // A stream that draws raster content — an XObject draw (`/Im0 Do`)
+      // or an inline image (`BI ... ID`) — holds something text
+      // extraction can never read. Most often that is an image-only
+      // page; but a scanner's cover page puts the stamp text and the
+      // image in ONE stream, where the text extraction reads its text
+      // and the raster stays unread. Count the stream either way: the
+      // caller then runs OCR (mixed, when text was found) or reports the
+      // file partly read. A vector-only `/Do` (a form watermark) costs
+      // one OCR pass whose operator-list check OCRs nothing.
+      if (/\/\S+\s+Do\b/.test(content) || /\bBI\b\s*(?:\/\S+\s+)*ID\b/.test(content)) {
         skipped.pdfImageStreams += 1;
       }
     }

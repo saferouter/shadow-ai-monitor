@@ -511,6 +511,54 @@ test('PDF: a mixed document publishes its extracted counts before the first OCR 
   assert.equal(scan.classes.bank, 1);
 });
 
+test('PDF: a stamp and its image in one content stream still trigger OCR', async (t) => {
+  // The scanner's cover page: typed text and the image draw share ONE
+  // content stream. Extraction reads the text and — without this — counts
+  // no image-only stream, so the file passed as fully read and the image
+  // was never looked at. The raster draw must start the mixed OCR job.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q q 550 0 0 210 0 0 cm /Im0 Do Q';
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from(`1 0 obj\n<< /Length ${combined.length} >>\nstream\n`),
+    Buffer.from(combined),
+    Buffer.from('\nendstream\nendobj\n'),
+    Buffer.from('2 0 obj\n<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /Length 8 >>\nstream\n'),
+    Buffer.from([0, 0, 0, 0, 0, 0, 0, 0]),
+    Buffer.from('\nendstream\nendobj\n%%EOF\n'),
+  ]);
+  const mixed = file('stamp.pdf', [bytes], 'application/pdf');
+  let sawMixed = null;
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    sawMixed = opts.mixed;
+    opts.onPage('PAN BCDEF2345G', 1, 1);
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(sawMixed, true, 'the OCR job runs even though every stream has text');
+  assert.equal(scan.classes.pan, 2, 'typed page and scanned page are both counted once');
+  assert.equal(scan.unscannedFiles, 0, 'the raster page was covered');
+  assert.equal(scan.scannedBytes, mixed.size);
+  assert.deepEqual(scan.skipped, {});
+});
+
+test('PDF: a same-stream image with no OCR client is reported partly read', async (t) => {
+  // Without the OCR client the raster stays unread: the file must not
+  // pose as fully scanned — the image stream is named in skipped.
+  const combined = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q q 550 0 0 210 0 0 cm /Im0 Do Q';
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from(`1 0 obj\n<< /Length ${combined.length} >>\nstream\n`),
+    Buffer.from(combined),
+    Buffer.from('\nendstream\nendobj\n%%EOF\n'),
+  ]);
+  const mixed = file('stamp.pdf', [bytes], 'application/pdf');
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 1, 'the typed text was read');
+  assert.equal(scan.unscannedFiles, 1, 'the raster draw keeps the file from passing as fully read');
+  assert.ok(scan.skipped.pdfImageStreams >= 1, 'the same-stream image is named');
+});
+
 test('PDF: a mixed document with an uncompressed image page still triggers OCR', async (t) => {
   t.after(() => { delete SR.ocrRecognizeScannedPdf; });
   const textPage = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q';

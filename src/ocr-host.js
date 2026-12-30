@@ -292,7 +292,7 @@
         // finding.
         const IMAGE_OP_NAMES = [
           'paintImageXObject', 'paintImageXObjectRepeat',
-          'paintInlineImageXObject',
+          'paintInlineImageXObject', 'paintInlineImageXObjectGroup',
           'paintImageMaskXObject', 'paintImageMaskXObjectGroup',
           'paintImageMaskXObjectRepeat', 'paintJpegXObject',
         ];

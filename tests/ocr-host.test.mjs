@@ -153,6 +153,7 @@ function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
         paintImageXObject: 85,
         paintImageXObjectRepeat: 86,
         paintInlineImageXObject: 87,
+        paintInlineImageXObjectGroup: 92,
         paintImageMaskXObject: 88,
         paintImageMaskXObjectGroup: 89,
         paintImageMaskXObjectRepeat: 90,
@@ -403,12 +404,13 @@ test('a mixed PDF does not let clean typed pages stop before a scanned page is O
 test('a typed mixed page that paints an image is OCRd too', async () => {
   // A page stamp over a scanned ID: the text layer exists, so extraction
   // read the typed part — but the image under it is only in the render.
-  // Skipping every text-layer page would pass the ID as fully read.
+  // Skipping every text-layer page would pass the ID as fully read. Both
+  // inline shapes count: a single inline image and a grouped one.
   const { state, send } = makeHost({
     pdf: {
       numPages: 2,
       textPages: { 1: 'Page 1', 2: 'Page 2' },
-      ops: { 1: ['paintImageXObject'] },
+      ops: { 1: ['paintImageXObject', 'paintInlineImageXObjectGroup'] },
     },
     autoText: () => 'PAN BCDEF2345G',
   });
