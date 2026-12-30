@@ -21,6 +21,13 @@ const requiredMatches = manifestJson.content_scripts[0].matches;
 const tick = () => new Promise((r) => setImmediate(r));
 const flush = async (n = 8) => { for (let i = 0; i < n; i++) await tick(); };
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 function makeElement(id = '') {
   const listeners = {};
   const el = {
@@ -56,6 +63,8 @@ function makeOptions(opts = {}) {
     nextPermission: opts.nextPermission || (() => Promise.resolve(false)),
     removeMode: opts.removeMode || 'ok',
     removeError: opts.removeError || '',
+    failPolicySave: false,
+    failPolicySaveError: 'storage write failed',
     storageChanged: [],
     timers: [],
   };
@@ -83,6 +92,10 @@ function makeOptions(opts = {}) {
         set: async (obj) => {
           state.order.push('storage.local.set');
           await tick();
+          if (state.failPolicySave &&
+              ('policyOverrides' in obj || 'policySecrets' in obj)) {
+            throw new Error(state.failPolicySaveError);
+          }
           Object.assign(state.local, obj);
         },
         remove: async (keys) => {
@@ -94,6 +107,7 @@ function makeOptions(opts = {}) {
       managed: {
         get: async () => {
           state.order.push('storage.managed.get');
+          if (opts.initialGate) await opts.initialGate;
           await tick();
           return state.managed;
         },
@@ -109,7 +123,13 @@ function makeOptions(opts = {}) {
       request: (arg) => {
         state.order.push('permissions.request');
         state.permissionRequests.push([...arg.origins]);
-        return state.nextPermission([...arg.origins]);
+        const result = state.nextPermission([...arg.origins]);
+        return Promise.resolve(result).then((granted) => {
+          if (granted === true) {
+            for (const o of arg.origins || []) state.grantedSet.add(o);
+          }
+          return granted;
+        });
       },
       getAll: async () => {
         state.order.push('permissions.getAll');
@@ -244,6 +264,77 @@ test('save distinguishes a permissions API error from user denial and still save
   assert.equal(h.el('status').style.color, '#ef4444');
 });
 
+test('a failed save revokes newly granted origins that the saved policy does not keep', async () => {
+  const h = makeOptions({
+    local: {
+      policyOverrides: { governance: { endpoint: 'https://old.example/events' } },
+    },
+    grantedOrigins: ['https://old.example/*'],
+    nextPermission: () => Promise.resolve(true),
+  });
+  await h.ready();
+  h.el('endpoint').value = 'https://new.example/events';
+  h.state.failPolicySave = true;
+  h.state.failPolicySaveError = 'disk full';
+  resetOrder(h.state);
+  await h.click('save')[0];
+  await flush();
+  assert.deepEqual(h.state.removedOrigins, ['https://new.example/*'],
+    'the permission granted for the unsaved destination is revoked');
+  assert.ok(!h.state.grantedSet.has('https://new.example/*'));
+  assert.ok(h.state.grantedSet.has('https://old.example/*'),
+    'the already-configured destination keeps its access');
+  assert.equal(h.state.local.policyOverrides.governance.endpoint,
+    'https://old.example/events', 'the old settings remain in place');
+  assert.match(h.el('status').textContent, /disk full/);
+  assert.match(h.el('status').textContent, /Newly granted site access was revoked/);
+  assert.equal(h.state.local.permissionHealth.ok, true);
+});
+
+test('a failed save keeps an origin that was already configured before the grant', async () => {
+  const h = makeOptions({
+    local: {
+      policyOverrides: { governance: { endpoint: 'https://same.example/events' } },
+    },
+    grantedOrigins: ['https://same.example/*'],
+    nextPermission: () => Promise.resolve(true),
+  });
+  await h.ready();
+  h.el('endpoint').value = 'https://same.example/events';
+  h.state.failPolicySave = true;
+  resetOrder(h.state);
+  await h.click('save')[0];
+  await flush();
+  assert.deepEqual(h.state.removedOrigins, [],
+    'an origin the persisted policy still needs is never revoked');
+  assert.ok(h.state.grantedSet.has('https://same.example/*'));
+  assert.match(h.el('status').textContent, /storage write failed/);
+  assert.doesNotMatch(h.el('status').textContent, /was revoked/);
+});
+
+test('a rollback failure after a failed save is surfaced instead of claiming cleanup', async () => {
+  const h = makeOptions({
+    local: {
+      policyOverrides: { governance: { endpoint: 'https://old.example/events' } },
+    },
+    grantedOrigins: ['https://old.example/*'],
+    nextPermission: () => Promise.resolve(true),
+    removeMode: 'false',
+  });
+  await h.ready();
+  h.el('endpoint').value = 'https://new.example/events';
+  h.state.failPolicySave = true;
+  h.state.failPolicySaveError = 'quota exceeded';
+  resetOrder(h.state);
+  await h.click('save')[0];
+  await flush();
+  assert.ok(h.state.grantedSet.has('https://new.example/*'),
+    'Chrome refused the rollback removal');
+  assert.match(h.el('status').textContent, /quota exceeded/);
+  assert.match(h.el('status').textContent, /Newly granted site access could not be revoked/);
+  assert.equal(h.state.local.permissionHealth.ok, false);
+});
+
 test('grant preloads managed destinations and requests them synchronously on click', async () => {
   const h = makeOptions({
     managed: { governance: { endpoint: 'https://managed.example/events' } },
@@ -264,6 +355,31 @@ test('grant preloads managed destinations and requests them synchronously on cli
   await pending;
   await flush();
   assert.match(h.el('status').textContent, /Site access granted/);
+});
+
+test('grant stays disabled and ignores clicks until destination discovery completes', async () => {
+  const gate = deferred();
+  const h = makeOptions({
+    managed: { governance: { endpoint: 'https://managed.example/events' } },
+    initialGate: gate.promise,
+    nextPermission: () => Promise.resolve(false),
+  });
+  assert.equal(h.el('grant').disabled, true,
+    'Grant is disabled while initial destination discovery is pending');
+  await h.click('grant')[0];
+  await flush(3);
+  assert.deepEqual(h.state.permissionRequests, [],
+    'an early click cannot request from an empty destination list');
+  assert.equal(h.state.order.includes('permissions.request'), false);
+
+  gate.resolve();
+  await h.ready();
+  assert.equal(h.el('grant').disabled, false,
+    'Grant is enabled once destinations have been discovered');
+  resetOrder(h.state);
+  await h.click('grant')[0];
+  await flush();
+  assert.deepEqual(h.state.permissionRequests, [['https://managed.example/*']]);
 });
 
 test('grant targets refresh from managed-policy changes before the next click', async () => {

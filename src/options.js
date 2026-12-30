@@ -3,6 +3,10 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
   const status = $('status');
+  const grantBtn = $('grant');
+  // The Grant click needs preloaded destinations to stay inside the user
+  // gesture; keep it disabled until the initial discovery has completed.
+  grantBtn.disabled = true;
   // Branding footer: the installed version, straight from the manifest.
   $('appVersion').textContent = `Version ${chrome.runtime.getManifest().version}`;
 
@@ -159,9 +163,34 @@
   // handler (to preserve the user gesture). Preload them from effective
   // (managed-authoritative) policy on page load and on storage changes.
   let grantOrigins = [];
+  let grantTargetsReady = false;
+  let grantRefreshSeq = 0;
   async function refreshGrantTargets() {
-    grantOrigins = originsFor(await configuredEndpoints());
-    return grantOrigins;
+    const seq = ++grantRefreshSeq;
+    const origins = originsFor(await configuredEndpoints());
+    if (seq === grantRefreshSeq) {
+      grantOrigins = origins;
+      grantTargetsReady = true;
+      grantBtn.disabled = false;
+    }
+    return origins;
+  }
+
+  // After a granted permission whose settings could not be persisted, remove
+  // optional origins the saved policy does not reference. Computing `keep`
+  // from persisted state keeps an origin that was already configured before
+  // this failed save (and required content-script origins are never touched).
+  async function reconcileFailedSave() {
+    let keep;
+    try {
+      keep = originsFor(await configuredEndpoints());
+    } catch (e) {
+      return {
+        ok: false,
+        error: `could not determine saved destinations: ${permissionError(e)}`,
+      };
+    }
+    return revokeStaleAccess(keep);
   }
 
   // ── What to detect ─────────────────────────────────────────────────────
@@ -456,6 +485,8 @@
   }
 
   $('save').addEventListener('click', async () => {
+    let permission = { status: 'none' };
+    let saved = false;
     try {
       // Validate and compute the request synchronously: chrome.permissions
       // .request() must run in this click's user gesture, before any storage
@@ -487,7 +518,7 @@
       // The permission outcome never blocks saving: a denial or an API
       // failure leaves the configured policy persisted and clarifies that
       // limited mode applies instead of claiming full access.
-      const permission = await access;
+      permission = await access;
       const existing = await chrome.storage.local.get(['policyOverrides', 'policySecrets']);
       let openedSecrets = {};
       try {
@@ -506,6 +537,7 @@
         overrides.governance = Object.assign(overrides.governance || {}, secretsOut);
         await chrome.storage.local.set({ policyOverrides: overrides });
       }
+      saved = true;
       await refreshGrantTargets();
       const revoked = await revokeStaleAccess(origins);
       status.style.color = '';
@@ -526,7 +558,16 @@
       }
       setTimeout(() => { status.textContent = ''; }, 8000);
     } catch (e) {
-      status.textContent = String(e.message || e);
+      let message = String(e.message || e);
+      if (!saved && permission.status === 'granted') {
+        const cleanup = await reconcileFailedSave();
+        if (cleanup && cleanup.ok === false) {
+          message += ` Newly granted site access could not be revoked (${cleanup.error}).`;
+        } else if (cleanup && Array.isArray(cleanup.removed) && cleanup.removed.length) {
+          message += ' Newly granted site access was revoked because the settings were not saved.';
+        }
+      }
+      status.textContent = message;
       status.style.color = '#ef4444';
     }
   });
@@ -535,7 +576,8 @@
   // access for the (admin-pushed) destinations is a browser permission,
   // not a policy change. Origins are preloaded so the request stays in the
   // click's user gesture (no configuredEndpoints() await here).
-  $('grant').addEventListener('click', async () => {
+  grantBtn.addEventListener('click', async () => {
+    if (!grantTargetsReady) return;
     try {
       const access = requestOrigins(grantOrigins);
       const permission = await access;

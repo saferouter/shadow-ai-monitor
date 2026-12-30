@@ -40,8 +40,10 @@ extension holds none. When a person saves or grants a governance destination:
    requires), before any storage read, secret operation or other await. The
    Grant button's destinations are preloaded from effective (managed-first)
    policy on load and on storage changes, never fetched inside the click.
-   The prompt covers only those configured destinations; an API error is
-   reported distinctly from an ordinary user denial.
+   Grant stays disabled until that initial discovery completes, so an early
+   click cannot request from an empty destination list. The prompt covers
+   only those configured destinations; an API error is reported distinctly
+   from an ordinary user denial.
 3. On success, `deliveryMode` records `full`: the service worker's cross-origin
    fetches bypass CORS, so any customer collector works regardless of its CORS
    headers. On denial or an unavailable prompt, the save still succeeds; the
@@ -57,8 +59,11 @@ extension holds none. When a person saves or grants a governance destination:
    (and declared host permissions) so AI-site monitoring is never revoked.
    `chrome.permissions.remove()` results are checked: a failure is recorded in
    `permissionHealth` (shown in the popup as a site-access-cleanup failure) and
-   in the options status instead of being reported as success. No other site
-   receives a grant.
+   in the options status instead of being reported as success. If a Save
+   granted a permission but then failed to persist its settings or secrets,
+   optional origins not referenced by the persisted policy are reconciled
+   away; origins the saved policy still needs and required AI-site origins are
+   kept. No other site receives a grant.
 
 The options page explains this before the user saves: site access is requested
 for configured origins only, declining leaves limited mode/local operation, and
