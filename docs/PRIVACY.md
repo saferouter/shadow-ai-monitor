@@ -117,7 +117,7 @@ the browser's normal extension update mechanism.
 
 ## Contact
 
-contact@saferouter.in
+Contact: privacy@saferouter.in for privacy matters; contact@saferouter.in for support and sales.
 
 ---
 

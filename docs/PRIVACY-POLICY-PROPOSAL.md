@@ -5,6 +5,13 @@ file was changed. Reviewed against the extension behaviour in this repository
 and the live policy at <https://saferouter.in/privacy.html> (effective
 2026-12-25, last updated 2026-12-27) on 2026-12-29.
 
+**Update 2026-12-30:** the contact-address inconsistency flagged below is
+resolved — `docs/PRIVACY.md` now lists `privacy@saferouter.in` for privacy
+matters and `contact@saferouter.in` for support and sales (publisher
+direction) — and the extension's options page links the published policy
+(commit `3ef7e7d`). The remaining items (the §4.1/§12 amendment blocks)
+await a founder-approved policy amendment pass.
+
 ## What the live policy already gets right
 
 The live policy's "Shadow AI Monitor (browser extension)" section (4.1)
