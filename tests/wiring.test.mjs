@@ -251,6 +251,22 @@ test('the options page loads the recognizer and configuration adapter', () => {
   assert.match(js, /detectionConfig/, 'options.js persists the detection configuration');
 });
 
+test('the options page links the canonical published privacy policy', () => {
+  const root = new URL('..', import.meta.url).pathname;
+  const html = fs.readFileSync(path.join(root, 'src/options.html'), 'utf8');
+  // The in-product disclosure must point at the published policy the store
+  // listing also uses — not at a moving GitHub blob of this repository.
+  assert.match(
+    html,
+    /<a href="https:\/\/saferouter\.in\/privacy\.html" target="_blank" rel="noopener noreferrer"/,
+    'options page must link https://saferouter.in/privacy.html in a new tab'
+  );
+  assert.ok(
+    !html.includes('github.com/saferouter/shadow-ai-monitor/blob/main/docs/PRIVACY.md'),
+    'options page must not link the repository privacy doc'
+  );
+});
+
 test('the popup exposes monitoring scope and reporting state', () => {
   const root = new URL('..', import.meta.url).pathname;
   const html = fs.readFileSync(path.join(root, 'src/popup.html'), 'utf8');
