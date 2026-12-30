@@ -37,9 +37,11 @@ function makeWorker(opts = {}) {
     hostMessages: [],
     pendingHostCbs: [],
     createdTabs: [],
+    badgeTexts: [],
+    badgeColors: [],
     updateChecks: 0,
   };
-  const listeners = { message: [], alarm: [], installed: [], startup: [], changed: [], permissionsRemoved: [], permissionsAdded: [] };
+  const listeners = { message: [], alarm: [], installed: [], startup: [], changed: [], permissionsRemoved: [], permissionsAdded: [], tabsUpdated: [], tabsRemoved: [] };
   let uuids = 0;
   const sandbox = {
     console,
@@ -164,8 +166,14 @@ function makeWorker(opts = {}) {
         onRemoved: { addListener: (f) => listeners.permissionsRemoved.push(f) },
         onAdded: { addListener: (f) => listeners.permissionsAdded.push(f) },
       },
+      action: {
+        setBadgeText: (details) => { state.badgeTexts.push(details); },
+        setBadgeBackgroundColor: (details) => { state.badgeColors.push(details); },
+      },
       tabs: {
         create: (opts) => { state.createdTabs.push(opts); },
+        onUpdated: { addListener: (f) => listeners.tabsUpdated.push(f) },
+        onRemoved: { addListener: (f) => listeners.tabsRemoved.push(f) },
       },
     },
   };
@@ -561,6 +569,97 @@ test('a cold wake does not drop the first event', async () => {
   const queue = w.state.local.eventQueue;
   assert.equal(queue.length, 1, 'the event was captured, not dropped');
   assert.match(queue[0].deviceId, /^uuid-/, 'a device id was set before the event was stamped');
+});
+
+// ── Toolbar badge: per-tab warn/block state ──────────────────────────────
+//
+// The badge counts flagged submissions on the current page load, coloured
+// by the most severe action (warn amber, block red — the toast palette).
+// It clears when the tab navigates or closes. Purely local: it is set from
+// the reported event whether or not anything is queued or delivered.
+
+test('warn and block events drive a per-tab badge counter and colour', async () => {
+  const w = makeWorker({});
+  await w.send({ type: 'sam:event', event: pasteEvent('w1') });
+  await w.settle();
+  // Field-wise: these objects come from the worker's vm realm.
+  assert.equal(w.state.badgeTexts.at(-1).tabId, 1);
+  assert.equal(w.state.badgeTexts.at(-1).text, '1');
+  assert.equal(w.state.badgeColors.at(-1).tabId, 1);
+  assert.deepEqual([...w.state.badgeColors.at(-1).color], [245, 158, 11, 255], 'warn is amber');
+
+  await w.send({ type: 'sam:event', event: pasteEvent('w2') });
+  await w.settle();
+  assert.equal(w.state.badgeTexts.at(-1).tabId, 1);
+  assert.equal(w.state.badgeTexts.at(-1).text, '2');
+
+  // A block is the most severe action this page load: red from here on.
+  await w.send({ type: 'sam:event', event: { ...pasteEvent('b1'), action: 'blocked' } });
+  await w.settle();
+  assert.equal(w.state.badgeTexts.at(-1).text, '3');
+  assert.deepEqual([...w.state.badgeColors.at(-1).color], [239, 68, 68, 255], 'block is red');
+
+  // A later warn cannot downgrade the severity colour.
+  await w.send({ type: 'sam:event', event: pasteEvent('w3') });
+  await w.settle();
+  assert.deepEqual([...w.state.badgeColors.at(-1).color], [239, 68, 68, 255]);
+});
+
+test('allowed and audited events never set a badge', async () => {
+  const w = makeWorker({});
+  await w.send({ type: 'sam:event', event: { ...pasteEvent('a1'), action: 'allowed' } });
+  await w.send({ type: 'sam:event', event: { ...pasteEvent('a2'), action: 'audited' } });
+  await w.settle();
+  assert.equal(w.state.badgeTexts.length, 0);
+  assert.equal(w.state.badgeColors.length, 0);
+});
+
+test('navigation clears the badge and the next page counts afresh', async () => {
+  const w = makeWorker({});
+  await w.send({ type: 'sam:event', event: pasteEvent('p1-warn') });
+  await w.settle();
+  assert.equal(w.state.badgeTexts.length, 1);
+
+  for (const f of w.listeners.tabsUpdated) f(1, { status: 'loading' });
+  await w.settle();
+  assert.equal(w.state.badgeTexts.at(-1).tabId, 1);
+  assert.equal(w.state.badgeTexts.at(-1).text, '', 'navigation starts a fresh page');
+
+  await w.send({ type: 'sam:event', event: pasteEvent('p2-warn') });
+  await w.settle();
+  assert.equal(w.state.badgeTexts.at(-1).text, '1', 'the new page counts from one');
+});
+
+test('closing the tab drops its state; other tabs keep counting', async () => {
+  const w = makeWorker({});
+  await w.send({ type: 'sam:event', event: pasteEvent('t1-a') });
+  await w.send({ type: 'sam:event', event: pasteEvent('t2-a') }, { tab: { id: 2 } });
+  await w.settle();
+  const before = w.state.badgeTexts.length;
+
+  for (const f of w.listeners.tabsRemoved) f(1);
+  await w.settle();
+  assert.equal(w.state.badgeTexts.length, before, 'a closed tab needs no API call');
+
+  await w.send({ type: 'sam:event', event: pasteEvent('t1-b') });
+  await w.settle();
+  assert.equal(w.state.badgeTexts.at(-1).tabId, 1);
+  assert.equal(w.state.badgeTexts.at(-1).text, '1', 'the reopened tab starts afresh');
+  await w.send({ type: 'sam:event', event: pasteEvent('t2-b') }, { tab: { id: 2 } });
+  await w.settle();
+  assert.equal(w.state.badgeTexts.at(-1).tabId, 2);
+  assert.equal(w.state.badgeTexts.at(-1).text, '2', 'the untouched tab kept counting');
+});
+
+test('events from extension pages (no sender tab) never set a badge', async () => {
+  const w = makeWorker({});
+  await w.send(
+    { type: 'sam:event', event: pasteEvent('ext-1') },
+    { url: 'chrome-extension://test-extension/src/options.html' }
+  );
+  await w.settle();
+  assert.equal(w.state.badgeTexts.length, 0);
+  assert.equal(w.state.badgeColors.length, 0);
 });
 
 test('a cold wake answers policy requests with the real policy', async () => {

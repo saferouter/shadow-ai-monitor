@@ -121,6 +121,21 @@ test('a paste is scanned, warned about and reported', async (t) => {
   assert.ok(event.eventId, 'the event has an id');
   assert.match(event.agentVersion, /^\d+\.\d+\.\d+$/);
   assert.equal('scannedBytes' in event, false, 'pastes carry no scan metrics');
+
+  // The toolbar badge reflects the intervention on this tab: one flagged
+  // submission, amber (the warn toast colour).
+  const tabId = await worker.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    return tab.id;
+  });
+  const badge = await worker.evaluate(async (id) => ({
+    text: await chrome.action.getBadgeText({ tabId: id }),
+    color: await chrome.action.getBadgeBackgroundColor({ tabId: id }),
+  }), tabId);
+  assert.equal(badge.text, '1', 'the badge counts flagged submissions on the tab');
+  // getBadgeBackgroundColor resolves to a ColorValue — [r, g, b, a].
+  const warnRgb = Array.isArray(badge.color) ? badge.color : [badge.color.r, badge.color.g, badge.color.b];
+  assert.deepEqual([...warnRgb].slice(0, 3), [245, 158, 11], 'warn badge is amber');
 });
 
 test('a per-class block prevents the paste', async (t) => {
@@ -134,6 +149,20 @@ test('a per-class block prevents the paste', async (t) => {
   const event = await flushAndAwait(stub, worker, (e) => e.type === 'paste');
   assert.equal(event.action, 'blocked');
   assert.equal(event.classes.pan, 1);
+
+  // The block is the most severe action this page load: the badge is red.
+  const tabId = await worker.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    return tab.id;
+  });
+  const badge = await worker.evaluate(async (id) => ({
+    text: await chrome.action.getBadgeText({ tabId: id }),
+    color: await chrome.action.getBadgeBackgroundColor({ tabId: id }),
+  }), tabId);
+  assert.equal(badge.text, '1');
+  // getBadgeBackgroundColor resolves to a ColorValue — [r, g, b, a].
+  const blockRgb = Array.isArray(badge.color) ? badge.color : [badge.color.r, badge.color.g, badge.color.b];
+  assert.deepEqual([...blockRgb].slice(0, 3), [239, 68, 68], 'block badge is red');
 });
 
 test('a blocking file input is cleared and the change handler stopped', async (t) => {

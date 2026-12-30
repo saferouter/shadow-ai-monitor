@@ -1296,6 +1296,58 @@ const toastGate = new Map();
 // job's final reply crosses back (or the ferry fails).
 const pdfJobTabs = new Map();
 
+// Toolbar badge: a per-tab, per-page-load counter of flagged submissions,
+// coloured by the most severe action seen. The colours are the toast
+// palette (warn amber, block red) so the badge and the on-page
+// intervention always agree. Purely local UI — read straight off the
+// reported event; nothing is stored or sent. The badge clears when the
+// tab navigates or closes, so it always describes the page the user is
+// looking at.
+const BADGE_COLORS = {
+  warned: [245, 158, 11, 255],  // #F59E0B — the warn toast border
+  blocked: [239, 68, 68, 255],  // #EF4444 — the block toast border
+};
+const tabBadges = new Map(); // tabId → { count, worst } for the current page load
+
+function updateBadge(tabId, action) {
+  if (tabId == null) return;
+  if (tabBadges.size > 128) tabBadges.clear(); // same leak bound as toastGate
+  const badge = tabBadges.get(tabId) || { count: 0, worst: 'warned' };
+  badge.count += 1;
+  if (action === 'blocked') badge.worst = 'blocked';
+  tabBadges.set(tabId, badge);
+  // Chrome badge text caps at 4 characters; 9+ keeps the counter honest
+  // past the readable range.
+  const text = badge.count > 9 ? '9+' : String(badge.count);
+  try {
+    if (chrome.action && chrome.action.setBadgeText) {
+      chrome.action.setBadgeText({ tabId, text });
+      chrome.action.setBadgeBackgroundColor({ tabId, color: BADGE_COLORS[badge.worst] });
+    }
+  } catch (e) { /* the action API can be unavailable in stripped contexts */ }
+}
+
+function clearBadge(tabId) {
+  tabBadges.delete(tabId);
+  try {
+    if (chrome.action && chrome.action.setBadgeText) {
+      chrome.action.setBadgeText({ tabId, text: '' });
+    }
+  } catch (e) { /* ignore */ }
+}
+
+if (chrome.tabs && chrome.tabs.onUpdated && chrome.tabs.onRemoved) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    // A navigation starts a fresh page: the last page's interventions no
+    // longer describe what is on screen.
+    if (changeInfo && changeInfo.status === 'loading') clearBadge(tabId);
+  });
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    // Drop the state; no API call — the tab (and its badge) is gone.
+    tabBadges.delete(tabId);
+  });
+}
+
 function handle(msg, sender, respond) {
   if (msg && msg.type === 'sam:policy-request') {
     // Least privilege: content scripts see whether the deployment is
@@ -1369,6 +1421,11 @@ function handle(msg, sender, respond) {
   }
   if (msg && msg.type === 'sam:event' && msg.event) {
     const event = Object.assign({}, msg.event, { deviceId });
+    // The badge is set from the reported action before anything else: it
+    // must not depend on the queue, the reporter or an endpoint existing.
+    if (event.action === 'warned' || event.action === 'blocked') {
+      updateBadge(sender && sender.tab && sender.tab.id, event.action);
+    }
     // enqueue resolves only after the queue is durably persisted (1c-4).
     // Flush through flushNow so a failed enqueue-time delivery is recorded
     // in reporterHealth — otherwise the popup shows nothing until the next
