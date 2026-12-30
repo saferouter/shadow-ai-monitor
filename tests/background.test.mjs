@@ -458,6 +458,75 @@ test('legacy plaintext tokens and credentials are migrated to sealed records', a
   assert.equal(cred, 'cred-xyz', 'the credential survived the migration and the restart');
 });
 
+test('migrating a plaintext token keeps the tokens the sealed record already holds', async () => {
+  // An earlier save sealed the access token; a later options save left a
+  // policyToken in the readable overrides. Sealing just the plaintext keys
+  // and writing that over the record would clobber the sealed token — the
+  // migration must merge the two.
+  // An earlier save already sealed the access token; a later options save
+  // left a policyToken in the readable overrides. Sealing just the plaintext
+  // keys and writing that over the record would clobber the sealed token —
+  // the migration must merge the two. The record is sealed by a probe
+  // worker on the same profile key and is in storage before this worker's
+  // first read.
+  const keyHolder = { key: null };
+  const probe = makeWorker({ secrets: true, keyHolder });
+  const presealed = await vm.runInContext('SR.sealValue({ token: "sealed-tok" })', probe.sandbox);
+  assert.ok(presealed && presealed.v === 1, 'the pre-existing record seals');
+  const w = makeWorker({
+    secrets: true,
+    keyHolder,
+    stored: {
+      policyOverrides: {
+        governance: { endpoint: 'https://gov.example', policyToken: 'plain-tok' },
+      },
+      policySecrets: presealed,
+    },
+  });
+
+  for (const f of w.listeners.startup) f();
+  await vm.runInContext('ready()', w.sandbox);
+  await w.settle();
+
+  const stored = w.state.local;
+  assert.ok(stored.policySecrets && stored.policySecrets.v === 1, 'a sealed record is on disk');
+  assert.ok(!JSON.stringify(stored.policySecrets).includes('plain-tok'), 'no plaintext at rest');
+  assert.equal(stored.policyOverrides.governance.policyToken, undefined,
+    'the migrated token left the readable overrides');
+  // Both tokens are live in the composed policy: the sealed one survived
+  // the migration instead of being overwritten by it.
+  const live = JSON.parse(await vm.runInContext(
+    'JSON.stringify({ token: policy.governance.token, policyToken: policy.governance.policyToken })',
+    w.sandbox
+  ));
+  assert.deepEqual(live, { token: 'sealed-tok', policyToken: 'plain-tok' });
+});
+
+test('a plaintext migration does not overwrite an unopenable sealed record', async () => {
+  // The sealed record could not be opened (a key mismatch, a transient
+  // IndexedDB failure). Writing the migration over it would destroy its
+  // tokens on top of the hiccup: the migration waits, the plaintext stays
+  // as the working fallback, and the next rebuild retries both.
+  const w = makeWorker({
+    secrets: true,
+    stored: {
+      policyOverrides: {
+        governance: { endpoint: 'https://gov.example', token: 'plain-tok' },
+      },
+      policySecrets: { v: 1, iv: 'x', ct: 'y' }, // unopenable
+    },
+  });
+  for (const f of w.listeners.startup) f();
+  await vm.runInContext('ready()', w.sandbox);
+  await w.settle();
+
+  const stored = w.state.local;
+  assert.deepEqual(stored.policySecrets, { v: 1, iv: 'x', ct: 'y' },
+    'the unopenable record is still on disk, not replaced');
+  assert.equal(stored.policyOverrides.governance.token, 'plain-tok',
+    'the plaintext token stays for the next rebuild to migrate');
+});
+
 test('a content script cannot discard the quarantine; a trusted surface can', async () => {
   // discard deletes held telemetry: it is a popup decision, never one the
   // page's renderer can trigger.

@@ -211,9 +211,22 @@ async function restorePolicySecrets(stored) {
     // strip happens only AFTER the sealed record is durably saved — when
     // sealing fails, the plaintext stays (the stated plaintext fallback),
     // and the next rebuild retries the migration.
-    const sealed = await SR.sealValue(
+    // The legacy keys MERGE into the sealed record that already opened:
+    // sealing only the plaintext keys and writing that would clobber the
+    // tokens the sealed record already holds. And when a sealed record
+    // exists but could not be opened, the migration waits — writing over
+    // an unopenable record would destroy its tokens on top of a storage
+    // hiccup, while the plaintext fallback keeps the overrides' tokens
+    // working until the next rebuild can open the record and retry.
+    if (raw && typeof raw === 'object' && raw.v === 1 && policySecrets === null) {
+      return;
+    }
+    const merged = Object.assign(
+      {},
+      policySecrets || {},
       Object.fromEntries(legacy.map((k) => [k, gov[k]]))
     );
+    const sealed = await SR.sealValue(merged);
     if (sealed) {
       const stripped = JSON.parse(JSON.stringify(overrides));
       for (const k of legacy) delete stripped.governance[k];
@@ -225,7 +238,7 @@ async function restorePolicySecrets(stored) {
           policySecrets = null;
         });
       if (policySecrets !== null) {
-        policySecrets = Object.assign({}, policySecrets || {}, Object.fromEntries(legacy.map((k) => [k, gov[k]])));
+        policySecrets = merged;
         rawLocal = stripped;
       }
     }

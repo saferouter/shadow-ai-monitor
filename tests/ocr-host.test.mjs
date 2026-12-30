@@ -114,7 +114,17 @@ function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
                   const layer = typeof pdf.textLayer === 'function'
                     ? pdf.textLayer(n)
                     : ((pdf.textPages && pdf.textPages[n]) || '');
-                  return Promise.resolve({
+                  // The op list the host inspects on a typed mixed page:
+                  // `pdf.ops` maps page numbers to op-name arrays (a
+                  // function decides lazily); absent means no image ops.
+                  // `opsMissing` drops the method entirely — an older
+                  // renderer the host must fail safe for.
+                  const opsFor = (pageN) => {
+                    if (typeof pdf.ops === 'function') return pdf.ops(pageN) || [];
+                    if (pdf.ops && pdf.ops[pageN]) return pdf.ops[pageN];
+                    return [];
+                  };
+                  const page = {
                     getViewport: ({ scale }) => ({ width: 612 * scale, height: 792 * scale }),
                     getTextContent: () => Promise.resolve({
                       items: layer ? [{ str: layer }] : [],
@@ -125,10 +135,28 @@ function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
                       if (pdf.renderError) return { promise: Promise.reject(new Error(pdf.renderError)) };
                       return { promise: Promise.resolve() };
                     },
-                  });
+                  };
+                  if (!pdf.opsMissing) {
+                    page.getOperatorList = () => (pdf.opsError
+                      ? Promise.reject(new Error(pdf.opsError))
+                      : Promise.resolve({
+                          fnArray: opsFor(n).map((name) => sandbox.pdfjsLib.OPS[name]),
+                          argsArray: [],
+                        }));
+                  }
+                  return Promise.resolve(page);
                 },
               }),
         };
+      },
+      OPS: {
+        paintImageXObject: 85,
+        paintImageXObjectRepeat: 86,
+        paintInlineImageXObject: 87,
+        paintImageMaskXObject: 88,
+        paintImageMaskXObjectGroup: 89,
+        paintImageMaskXObjectRepeat: 90,
+        paintJpegXObject: 91,
       },
     };
     sandbox.pdfjsLib = state.pdf;
@@ -370,6 +398,51 @@ test('a mixed PDF does not let clean typed pages stop before a scanned page is O
     { page: 2, text: '' },
     { page: 3, text: PAN },
   ]);
+});
+
+test('a typed mixed page that paints an image is OCRd too', async () => {
+  // A page stamp over a scanned ID: the text layer exists, so extraction
+  // read the typed part — but the image under it is only in the render.
+  // Skipping every text-layer page would pass the ID as fully read.
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 2,
+      textPages: { 1: 'Page 1', 2: 'Page 2' },
+      ops: { 1: ['paintImageXObject'] },
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'mix3', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.pagesScanned, 2);
+  assert.equal(state.pdf.rendered, 1, 'the image-bearing typed page was rendered');
+  assert.equal(state.engines[0].recognizeCalls.length, 1, 'the image-bearing typed page was OCRd');
+  // The OCR text streams like any scanned page (its typed part was already
+  // counted from extraction), and the clean typed page still skips.
+  assert.deepEqual(pages(state).map((m) => ({ page: m.page, text: m.text })), [
+    { page: 1, text: 'PAN BCDEF2345G' },
+    { page: 2, text: '' },
+  ]);
+});
+
+test('a typed mixed page the renderer cannot inspect is OCRd too', async () => {
+  // Fail safe in both directions an op list can be missing: the method
+  // itself absent (an older renderer), and the call failing (a job the
+  // renderer choked on). Either way the page is rendered and OCRd rather
+  // than passed as read on the strength of its stamp alone.
+  for (const [name, flag] of [['no op-list method', { opsMissing: true }], ['a failing op list', { opsError: 'renderer choked' }]]) {
+    const { state, send } = makeHost({
+      pdf: Object.assign({ numPages: 1, textPages: { 1: 'Page 1' } }, flag),
+      autoText: () => 'PAN BCDEF2345G',
+    });
+    const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'mix4', mixed: true });
+    assert.equal(resp.ok, true, name);
+    assert.equal(state.pdf.rendered, 1, name);
+    assert.equal(state.engines[0].recognizeCalls.length, 1, name);
+    assert.deepEqual(pages(state).map((m) => ({ page: m.page, text: m.text })), [
+      { page: 1, text: 'PAN BCDEF2345G' },
+    ], name);
+  }
 });
 
 test('two consecutive clean pages stop a long document at two', async () => {

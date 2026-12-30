@@ -280,11 +280,47 @@
           await pdfStep(page.render({ canvasContext: ctx, viewport, intent: 'print' }).promise, deadline, 'render ' + n);
           return canvas.toDataURL('image/png');
         };
+        // A typed page in a mixed PDF can still carry raster content — a
+        // scanned ID under a page stamp is the classic case — so a text
+        // layer alone must not let a page pass as read. The operator list
+        // tells the two apart: any image-painting op sends the page through
+        // OCR as well (its typed text was counted from extraction; the OCR
+        // adds the raster part — a repeated page stamp inflates a count,
+        // never hides one). When the operator list cannot be read at all —
+        // an unexpected renderer, an op-list failure — the page is treated
+        // as image-bearing: OCR costs a render, passing unread costs the
+        // finding.
+        const IMAGE_OP_NAMES = [
+          'paintImageXObject', 'paintImageXObjectRepeat',
+          'paintInlineImageXObject',
+          'paintImageMaskXObject', 'paintImageMaskXObjectGroup',
+          'paintImageMaskXObjectRepeat', 'paintJpegXObject',
+        ];
+        const imageOpIds = () => {
+          const OPS = globalThis.pdfjsLib && globalThis.pdfjsLib.OPS;
+          if (!OPS) return null; // no name→id map: treat every page as image-bearing
+          const ids = IMAGE_OP_NAMES.map((name) => OPS[name]).filter((id) => typeof id === 'number');
+          return new Set(ids);
+        };
+        const pageHasImageOps = async (page, n) => {
+          const ids = imageOpIds();
+          if (!ids) return true;
+          if (typeof page.getOperatorList !== 'function') return true;
+          try {
+            const ops = await pdfStep(page.getOperatorList(), deadline, 'ops ' + n);
+            const fns = (ops && ops.fnArray) || [];
+            return fns.some((fn) => ids.has(fn));
+          } catch (e) {
+            if (e && e.deadline) throw e;
+            return true; // unreadable op list: fail toward OCR
+          }
+        };
         // A mixed PDF already had its typed pages read by the content
         // script's stream extractor. Its pages that carry a real text
         // layer are therefore skipped here (an empty page marker still
         // streams so coverage advances), while image-only pages are
         // rendered and OCR'd — no typed-page identifier is counted twice.
+        // A typed page that also paints images is OCRd too (see above).
         const textLayer = async (page, n) => {
           if (typeof page.getTextContent !== 'function') return null;
           try {
@@ -328,6 +364,13 @@
           if (mixed) {
             pageContent = await textLayer(page, n);
             fromTextLayer = Boolean(pageContent);
+            // A typed page that also paints images is OCRd: the text layer
+            // was counted from extraction, but the raster content under it
+            // only exists in the render.
+            if (fromTextLayer && (await pageHasImageOps(page, n))) {
+              fromTextLayer = false;
+              pageContent = null;
+            }
           }
           if (!pageContent) pageContent = await ocrPage(page, n);
           pagesScanned = n;

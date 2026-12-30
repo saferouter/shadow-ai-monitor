@@ -898,6 +898,11 @@
         if (needsOcr && pdfOcrAvailable()) {
           const mixed = hasExtractedText;
           if (mixed) applyExtractedCounts();
+          // The typed text is counted the moment extraction lands: publish
+          // the partial NOW, so the caller's block rules act on identifiers
+          // in the typed layer without waiting for the OCR job's first
+          // page. The onPage stream below keeps publishing as pages land.
+          if (mixed && onPartial) onPartial(result);
           let o = null;
           let failure = null;
           let pagesRead = 0;

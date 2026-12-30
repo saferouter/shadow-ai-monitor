@@ -195,7 +195,7 @@ test('the packaged recognizer body matches the pinned bundle checksum', () => {
   // The checksum is the body copied from the pinned dependency (the
   // generated header names the commit). test/wiring pins the installed copy;
   // this guards the artifact a reviewer would actually upload.
-  const PINNED_BUNDLE_SHA256 = 'e0793658f2ecc85b1a29c834918b7beaa4d90f1eb66b475bafd8962aab746df0';
+  const PINNED_BUNDLE_SHA256 = '66553abb6066c39df2bf4fe221e4832bed80d333cdd016ec2860ea85f7e08aa2';
   const { zip } = builtZip();
   const body = unzipEntry(zip, 'src/pii-recognizers.js').toString('utf8').replace(/^\/\*.*?\*\/\n/s, '');
   const digest = crypto.createHash('sha256').update(Buffer.from(body)).digest('hex');

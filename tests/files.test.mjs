@@ -477,6 +477,40 @@ test('PDF: a mixed typed+scanned document sends its scanned pages through OCR', 
   assert.deepEqual(scan.skipped, {});
 });
 
+test('PDF: a mixed document publishes its extracted counts before the first OCR page', async (t) => {
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const textPage = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q';
+  const imagePage = 'q 550 0 0 210 0 0 cm /Im0 Do Q';
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from('1 0 obj\n<< /Length 40 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync(textPage),
+    Buffer.from('\nendstream\nendobj\n'),
+    Buffer.from('2 0 obj\n<< /Length 40 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync(imagePage),
+    Buffer.from('\nendstream\nendobj\n%%EOF\n'),
+  ]);
+  const mixed = file('mixed.pdf', [bytes], 'application/pdf');
+  const partials = [];
+  let extractedSeenBeforeAnyPage = false;
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    // Whatever the OCR finds, the typed page's identifier must already be
+    // in a published partial by the time the job's first page streams —
+    // the block rules do not wait on OCR startup.
+    extractedSeenBeforeAnyPage = partials.some(
+      (s) => (s.classes.pan || 0) > 0 && !(s.classes.bank || 0)
+    );
+    opts.onPage('account 123456789012', 2, 2);
+    return { ok: true, pagesScanned: 2, totalPages: 2 };
+  };
+  const scan = await SR.scanFiles([mixed], { onProgress: (s) => partials.push(s) });
+  assert.equal(extractedSeenBeforeAnyPage, true,
+    'the extracted counts were published before the first OCR page');
+  assert.ok(partials.length >= 3, 'the partials stream: empty, typed, typed+page');
+  assert.equal(scan.classes.pan, 1);
+  assert.equal(scan.classes.bank, 1);
+});
+
 test('PDF: a mixed document with an uncompressed image page still triggers OCR', async (t) => {
   t.after(() => { delete SR.ocrRecognizeScannedPdf; });
   const textPage = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q';
