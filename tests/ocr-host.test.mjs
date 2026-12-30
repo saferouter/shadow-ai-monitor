@@ -623,7 +623,11 @@ test('identifiers on every page stop only at the five-page cap', async () => {
   const six = await atSix.send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
   assert.equal(six.pagesScanned, 5, 'the cap holds whatever the pages hold');
   assert.equal(six.totalPages, 6, 'and the document is reported partly read');
-  assert.deepEqual(atSix.state.pdf.pages, [1, 2, 3, 4, 5]);
+  // The budget is spent after five pages of engine work: page six is
+  // fetched for classification but never rendered or recognized — the
+  // OCR'd set stops at five.
+  assert.deepEqual(atSix.state.pdf.pages, [1, 2, 3, 4, 5, 6]);
+  assert.equal(atSix.state.pdf.rendered, 5);
 });
 
 test('a page that will not render answers the job without killing the engine', async () => {
@@ -673,4 +677,196 @@ test('the deadline still tears the engine down when a render hangs', async () =>
   const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64 });
   assert.match(resp.error, /deadline exceeded/);
   assert.equal(state.engines[0].terminated, true);
+});
+
+test('a small but meaningful raster on a typed page is inspected', async () => {
+  // A cropped ID drawn over a fifth of the page: small by the old
+  // quarter-page rule, but it is the page's content. The typed text rides
+  // along in the render and the page marker carries it.
+  const id = [
+    { name: 'transform', args: [180, 0, 0, 220, 60, 100] },
+    { name: 'paintImageXObject', args: ['Im0', 640, 480] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 2,
+      textPages: { 1: 'typed one' },
+      ops: { 1: id },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'small1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 2, 'the content page and the scanned page rendered');
+  assert.equal(state.engines[0].recognizeCalls.length, 2);
+  assert.deepEqual(pages(state).map((m) => ({ page: m.page, text: m.text, typed: m.typed })), [
+    { page: 1, text: 'PAN BCDEF2345G', typed: 'typed one' },
+    { page: 2, text: 'PAN BCDEF2345G', typed: null },
+  ]);
+  assert.equal(resp.rasterInspected, 2, 'both pages went through the engine');
+  assert.equal(resp.rasterUninspected, 0);
+});
+
+test('a small-drawn high-resolution image is not decoration', async () => {
+  // The second axis: a pasted photo can be drawn tiny yet carry a real
+  // document's worth of pixels. Drawn area alone would wave it through as
+  // stationery; the bitmap's size does not.
+  const tiny = [
+    { name: 'transform', args: [30, 0, 0, 40, 500, 700] },
+    { name: 'paintImageXObject', args: ['Im0', 640, 480] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: tiny },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'small2', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the high-resolution raster was rendered');
+  assert.equal(state.engines[0].recognizeCalls.length, 1);
+});
+
+test('a decoration bitmap past the page budget still reads as covered', async () => {
+  // Five image-only pages with identifiers spend the OCR budget — the
+  // clean-page stop never fires because every page holds one. Page six is
+  // typed with only a letterhead logo: the budget break hands the rest to
+  // the classify walk, which counts a decoration-only page as read — the
+  // letter is not partly unread for its stationery.
+  const logo = [
+    { name: 'transform', args: [60, 0, 0, 20, 480, 700] },
+    { name: 'paintImageXObject', args: ['Im0', 240, 80] },
+  ];
+  const textPages = { 6: 'six' };
+  const ops = { 6: logo };
+  const { state, send } = makeHost({
+    pdf: { numPages: 6, textPages, ops, view: [0, 0, 612, 792] },
+    autoText: () => PAN,
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'budget1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.engines[0].recognizeCalls.length, 5, 'the budget bounds the engine work');
+  assert.equal(resp.pagesScanned, 6, 'the decoration page past the budget is covered');
+  assert.equal(resp.rasterUninspected, 0);
+  assert.equal(resp.rasterDecorated, 1, 'the skipped logo is counted, not silently');
+});
+
+test('a content raster past the OCR budget leaves the page uninspected', async () => {
+  // Five image-only pages with identifiers spend the budget; page six is
+  // typed and carries a pasted scan. It was detected and not inspected:
+  // the reply says so, the page stays uncounted — the file is partly
+  // read, never clean.
+  const scan = [
+    { name: 'transform', args: [300, 0, 0, 300, 100, 200] },
+    { name: 'paintImageXObject', args: ['Im0', 800, 600] },
+  ];
+  const textPages = { 6: 'six' };
+  const ops = { 6: scan };
+  const { state, send } = makeHost({
+    pdf: { numPages: 6, textPages, ops, view: [0, 0, 612, 792] },
+    autoText: () => PAN,
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'budget2', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.pagesScanned, 5, 'the uninspected page is not claimed as read');
+  assert.equal(resp.rasterUninspected, 1, 'the detected, uninspected raster is named');
+});
+
+test('a thousand decoration draws on one page cost no render', async () => {
+  // A page tiled with tiny image ops must not become OCR work: the
+  // classification walks the op list once, every draw is stationery, and
+  // the text layer stands. Real tiling wraps each draw in its own q/Q so
+  // the transforms do not compound — as a real producer's would.
+  const ops1 = [];
+  for (let i = 0; i < 1000; i++) {
+    ops1.push('save');
+    ops1.push({ name: 'transform', args: [8, 0, 0, 8, (i % 40) * 15, Math.floor(i / 40) * 15] });
+    ops1.push({ name: 'paintImageXObject', args: ['Im0', 16, 16] });
+    ops1.push('restore');
+  }
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: ops1 },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'nothing personal',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'tiles1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 0, 'tiled decoration is not OCR work');
+  assert.equal(resp.rasterDecorated, 1000);
+  assert.equal(resp.pagesScanned, 1);
+});
+
+test('one content-sized tile in a tiled page sends the page to OCR', async () => {
+  // A page of tiny tiles with ONE meaningful draw among them: the text
+  // layer cannot stand for the page, because that one draw may be the
+  // pasted document.
+  const ops1 = [];
+  for (let i = 0; i < 500; i++) {
+    ops1.push('save');
+    ops1.push({ name: 'transform', args: [8, 0, 0, 8, (i % 40) * 15, Math.floor(i / 40) * 15] });
+    ops1.push({ name: 'paintImageXObject', args: ['Im0', 16, 16] });
+    ops1.push('restore');
+  }
+  ops1.push({ name: 'transform', args: [400, 0, 0, 300, 50, 300] });
+  ops1.push({ name: 'paintImageXObject', args: ['Im1', 900, 700] });
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: ops1 },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'tiles2', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the one content draw was inspected');
+  assert.equal(resp.rasterInspected, 1);
+});
+
+test('an inline mask without measurable pixels fails toward OCR', async () => {
+  // A mask op whose arguments carry no bitmap dimensions cannot be sized:
+  // the page is treated as image-bearing, not as stationery.
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: [{ name: 'paintImageMaskXObject', args: [{}] }] },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'mask1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the unmeasurable mask was rendered');
+});
+
+test('an image mask group is sized by its largest member', async () => {
+  // A grouped mask's bitmaps ride in an array: the group is decoration
+  // only when every member is tiny — here one is, and the group's largest
+  // sets the classification.
+  const group = [
+    { name: 'transform', args: [100, 0, 0, 100, 0, 0] },
+    { name: 'paintImageMaskXObjectGroup', args: [[{ width: 60, height: 40 }, { width: 200, height: 200 }]] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: group },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'mask2', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'a 200x200 member is not stationery');
 });

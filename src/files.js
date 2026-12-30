@@ -995,6 +995,22 @@
             result.unscanned = true;
             result.skipped = { pdfImageStreams: imageStreams };
           }
+          // The host's page classification may name raster it detected but
+          // could not inspect (the OCR page budget, a walk stopped at
+          // content): the file is partial whatever the page arithmetic
+          // said, and the reason is recorded — no detected raster silently
+          // rides home on a clean verdict. Decoration draws the host
+          // deliberately skipped (letterhead logos) are counted too: the
+          // skip is a decision, never a silence.
+          const rasterUninspected = Math.max(0, Number(o && o.rasterUninspected) || 0);
+          if (rasterUninspected > 0) {
+            result.unscanned = true;
+            result.skipped = Object.assign(result.skipped || {}, { pdfRasterUninspected: rasterUninspected });
+          }
+          const rasterDecorated = Math.max(0, Number(o && o.rasterDecorated) || 0);
+          if (rasterDecorated > 0) {
+            result.skipped = Object.assign(result.skipped || {}, { pdfDecorationImages: rasterDecorated });
+          }
           if (mixed && streamsUnread > 0) {
             // Extraction also left a stream unread; OCR covering the pages
             // does not prove that stream's content was accounted for.

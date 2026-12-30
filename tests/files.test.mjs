@@ -577,6 +577,27 @@ test('PDF: an identifier the OCR re-reads from its typed layer counts once', asy
   assert.equal(scan.total, 1);
 });
 
+test('PDF: a meaningful raster the budget could not inspect keeps the file partly read', async (t) => {
+  // The host classified a typed page's raster as content but had no OCR
+  // budget left for it: the reply names it, the file stays visibly
+  // unscanned with the reason recorded, and coverage shrinks to the pages
+  // actually read.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('stamp.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN ABCDE1234F', 1, 6, { typedText: 'PAN ABCDE1234F' });
+    return { ok: true, pagesScanned: 5, totalPages: 6, rasterInspected: 5, rasterUninspected: 1, rasterDecorated: 2 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.unscannedFiles, 1, 'detected but uninspected raster is a real gap');
+  assert.deepEqual(scan.skipped, { pdfPagesUnread: 1, pdfRasterUninspected: 1, pdfDecorationImages: 2 });
+  assert.equal(scan.classes.pan, 1, 'the typed PAN still counts once');
+  assert.ok(scan.scannedBytes > 0 && scan.scannedBytes < mixed.size, 'coverage covers only the read pages');
+});
+
 test('PDF: an OCR page counts what it found beyond its typed layer', async (t) => {
   // The render's raster held a second PAN the extraction never saw:
   // after subtracting the typed layer, the extra identifier survives.
