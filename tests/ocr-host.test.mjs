@@ -111,8 +111,14 @@ function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
                 getPage: (n) => {
                   state.pdf.pages.push(n);
                   if (pdf.pageError) return Promise.reject(new Error(pdf.pageError));
+                  const layer = typeof pdf.textLayer === 'function'
+                    ? pdf.textLayer(n)
+                    : ((pdf.textPages && pdf.textPages[n]) || '');
                   return Promise.resolve({
                     getViewport: ({ scale }) => ({ width: 612 * scale, height: 792 * scale }),
+                    getTextContent: () => Promise.resolve({
+                      items: layer ? [{ str: layer }] : [],
+                    }),
                     render: () => {
                       state.pdf.rendered += 1;
                       if (pdf.renderHang) return { promise: new Promise(() => {}) };
@@ -328,6 +334,42 @@ test('a one-page scanned ID is read whole and the document is released', async (
   // packaged files — without them a scanned page renders BLANK, which
   // reads as a clean document rather than a failed one.
   assert.equal(state.pdf.docArgs.wasmUrl, 'chrome-extension://test-extension/vendor/ocr/pdf/wasm/');
+});
+
+test('a mixed PDF skips text-layer pages and renders/OCRs only image pages', async () => {
+  const { state, send } = makeHost({
+    pdf: { numPages: 2, textPages: { 1: PAN } },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'mix1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.pagesScanned, 2);
+  assert.equal(resp.totalPages, 2);
+  assert.equal(state.pdf.rendered, 1, 'only the image-only page was rendered');
+  assert.equal(state.engines[0].recognizeCalls.length, 1, 'only the image-only page was OCRd');
+  // The typed page streams an empty coverage marker; its text was already
+  // counted from extraction, so it is not repeated here.
+  assert.deepEqual(pages(state).map((m) => ({ page: m.page, text: m.text })), [
+    { page: 1, text: '' },
+    { page: 2, text: 'PAN BCDEF2345G' },
+  ]);
+});
+
+test('a mixed PDF does not let clean typed pages stop before a scanned page is OCRd', async () => {
+  const { state, send } = makeHost({
+    pdf: { numPages: 3, textPages: { 1: 'Invoice', 2: 'Summary' } },
+    autoText: () => PAN,
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'mix2', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.pagesScanned, 3, 'typed clean pages did not trigger the OCR stopping rule');
+  assert.equal(state.pdf.rendered, 1, 'only the scanned page was rendered');
+  assert.equal(state.engines[0].recognizeCalls.length, 1, 'only the scanned page was OCRd');
+  assert.deepEqual(pages(state).map((m) => ({ page: m.page, text: m.text })), [
+    { page: 1, text: '' },
+    { page: 2, text: '' },
+    { page: 3, text: PAN },
+  ]);
 });
 
 test('two consecutive clean pages stop a long document at two', async () => {

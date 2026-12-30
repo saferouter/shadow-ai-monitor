@@ -50,6 +50,29 @@
     return String((e && e.message) || e || 'permission request failed');
   }
 
+  // Open the stored governance secrets. An absent record is an empty
+  // object; a sealed record that cannot be opened is a distinct failure —
+  // treating it as "no secrets" would make the next Save overwrite the
+  // stored tokens (including fields the form does not edit, such as
+  // policyToken) with blanks.
+  async function openStoredSecrets(raw) {
+    const sealed = Boolean(raw && typeof raw === 'object' && raw.v === 1);
+    let opened = null;
+    let threw = false;
+    try {
+      opened = await window.SR.openValue(raw);
+    } catch (e) {
+      threw = true;
+    }
+    if (threw || (sealed && (!opened || typeof opened !== 'object' || Array.isArray(opened)))) {
+      return { ok: false, secrets: {} };
+    }
+    return {
+      ok: true,
+      secrets: opened && typeof opened === 'object' && !Array.isArray(opened) ? opened : {},
+    };
+  }
+
   async function recordPermissionHealth(result) {
     const record = Object.assign({ at: new Date().toISOString() }, result);
     try {
@@ -455,7 +478,13 @@
     let secrets = {};
     try {
       const { policySecrets } = await chrome.storage.local.get('policySecrets');
-      secrets = (await window.SR.openValue(policySecrets)) || {};
+      const opened = await openStoredSecrets(policySecrets);
+      if (opened.ok) {
+        secrets = opened.secrets;
+      } else {
+        status.textContent = 'Stored credentials could not be opened. Reset to clear them before saving.';
+        status.style.color = '#ef4444';
+      }
     } catch (e) { /* no sealed record */ }
     const gov = Object.assign({}, secrets, (policyOverrides && policyOverrides.governance) || {});
     const p = window.SR.mergePolicy(window.SR.defaultPolicy(), policyOverrides || {});
@@ -520,14 +549,14 @@
       // limited mode applies instead of claiming full access.
       permission = await access;
       const existing = await chrome.storage.local.get(['policyOverrides', 'policySecrets']);
-      let openedSecrets = {};
-      try {
-        openedSecrets = (await window.SR.openValue(existing.policySecrets)) || {};
-      } catch (e) { /* no sealed record */ }
+      const opened = await openStoredSecrets(existing.policySecrets);
+      if (!opened.ok) {
+        throw new Error('Stored credentials could not be opened; settings were not saved. Reset to clear them, or try again.');
+      }
       // Merge over what is stored (never reset what the form does not
       // manage) and seal the secrets at rest.
       const { overrides, secrets: secretsOut } =
-        window.SR.mergeSavedPolicy(existing.policyOverrides, form, openedSecrets);
+        window.SR.mergeSavedPolicy(existing.policyOverrides, form, opened.secrets);
       const sealed = await window.SR.sealValue(secretsOut);
       if (sealed) {
         await chrome.storage.local.set({ policyOverrides: overrides, policySecrets: sealed });
@@ -538,8 +567,10 @@
         await chrome.storage.local.set({ policyOverrides: overrides });
       }
       saved = true;
-      await refreshGrantTargets();
-      const revoked = await revokeStaleAccess(origins);
+      // Keep origins come from the persisted effective policy (managed
+      // policy can be authoritative), not just the editable form fields.
+      const keepOrigins = await refreshGrantTargets();
+      const revoked = await revokeStaleAccess(keepOrigins);
       status.style.color = '';
       const hasDestination = Boolean(endpoint || enrollmentUrl || policyUrl);
       if (permission.status === 'granted') {

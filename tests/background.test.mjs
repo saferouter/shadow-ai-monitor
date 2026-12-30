@@ -1037,6 +1037,72 @@ test('a permissions.remove() rejection is surfaced in diagnostics', async () => 
   assert.deepEqual([...health.failed], ['https://stale.example/*']);
 });
 
+test('an unrelated rebuild does not revoke a newly granted origin before Save persists it', async () => {
+  // Save has been granted the new origin, but the policy write has not
+  // landed yet. An alarm/remote-refresh rebuild sees the old destination;
+  // it must not remove the grant as stale.
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://old.example/events' } },
+    grantedOrigins: ['https://old.example/*'],
+  });
+  await w.settle();
+  assert.deepEqual(w.state.removedOrigins, []);
+  w.state.grantedSet.add('https://new.example/*');
+  assert.equal(w.listeners.permissionsAdded.length, 1);
+  w.listeners.permissionsAdded[0]({ permissions: [], origins: ['https://new.example/*'] });
+  await w.settle();
+  // Any rebuild with the same effective destinations (e.g. token rotation)
+  // must leave the in-flight grant alone.
+  await w.storageChange({ policySecrets: { newValue: { v: 1, iv: 'x', ct: 'y' } } }, 'local');
+  await w.settle();
+  assert.ok(w.state.grantedSet.has('https://new.example/*'),
+    'the newly granted origin survived the unchanged-policy rebuild');
+  assert.ok(w.state.grantedSet.has('https://old.example/*'));
+  // Once the save persists the new destination, the moved-from origin is
+  // reconciled and the new one is kept.
+  w.state.managed = { governance: { endpoint: 'https://new.example/events' } };
+  await w.storageChange({}, 'managed');
+  await w.settle();
+  assert.ok(w.state.grantedSet.has('https://new.example/*'), 'the new destination is kept');
+  assert.deepEqual(w.state.removedOrigins, ['https://old.example/*']);
+});
+
+test('a permission granted on a cold wake is not revoked before Save persists it', async () => {
+  // The permission-added event itself can wake the worker while the old
+  // policy is still stored: the initial reconciliation must defer the
+  // just-granted origin, not remove it before Save writes the policy.
+  const w2 = makeWorker({
+    managed: { governance: { endpoint: 'https://old.example/events' } },
+    grantedOrigins: ['https://old.example/*', 'https://new.example/*'],
+  });
+  w2.listeners.permissionsAdded[0]({ permissions: [], origins: ['https://new.example/*'] });
+  await w2.settle();
+  assert.ok(w2.state.grantedSet.has('https://new.example/*'),
+    'the just-granted origin is deferred during the cold wake');
+  w2.state.managed = { governance: { endpoint: 'https://new.example/events' } };
+  await w2.storageChange({}, 'managed');
+  await w2.settle();
+  assert.ok(w2.state.grantedSet.has('https://new.example/*'));
+  assert.deepEqual(w2.state.removedOrigins, ['https://old.example/*']);
+});
+
+test('a destination change still revokes a just-granted old origin immediately', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://old.example/events' } },
+    grantedOrigins: ['https://old.example/*'],
+  });
+  await w.settle();
+  // The old origin was granted moments ago (e.g. just before the managed
+  // policy moved destinations). A destination change must not let the
+  // grace deferral keep it around.
+  w.listeners.permissionsAdded[0]({ permissions: [], origins: ['https://old.example/*'] });
+  w.state.managed = { governance: { endpoint: 'https://new.example/events' } };
+  await w.storageChange({}, 'managed');
+  await w.settle();
+  assert.deepEqual(w.state.removedOrigins, ['https://old.example/*']);
+  assert.ok(!w.state.grantedSet.has('https://old.example/*'));
+});
+
 test('a managed-policy destination change reconciles old grants and preserves required origins', async () => {
   const required = manifestJson.content_scripts[0].matches.slice(0, 4);
   const w = makeWorker({
@@ -1193,10 +1259,23 @@ test('the ocr-pdf job carries the live detection scope to the host', async () =>
   assert.equal(resp.ok, true);
   const msg = w.state.hostMessages.find((m) => m.type === 'sam:ocr-pdf');
   assert.ok(msg, 'the job was ferried to the offscreen host');
+  assert.equal(msg.mixed, false, 'the mixed flag defaults to false');
   assert.ok(Array.isArray(msg.classes) && msg.classes.includes('ssn'),
     'US comprehensive rides with the job');
   assert.ok(!msg.classes.includes('creditcard'), 'canonical package ids, not Monitor-facing names');
   assert.ok(!msg.classes.includes('iec'), 'classes outside the scope do not ride along');
+});
+
+test('the ocr-pdf job carries the mixed flag to the host', async () => {
+  const w = makeWorker();
+  await w.settle();
+  const resp = await w.send({
+    type: 'sam:ocr-pdf', pdf: Buffer.from('%PDF-1.4 x').toString('base64'), job: 'j2', mixed: true,
+  });
+  await w.settle();
+  assert.equal(resp.ok, true);
+  const msg = w.state.hostMessages.find((m) => m.type === 'sam:ocr-pdf');
+  assert.equal(msg.mixed, true, 'a mixed typed+scanned PDF stays mixed across the worker ferry');
 });
 
 test('an OCR job clears the idle alarm at start and re-arms it when it finishes', async () => {

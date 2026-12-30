@@ -175,6 +175,7 @@ function makeOptions(opts = {}) {
   sandbox.SR.openValue = async (sealed) => {
     state.order.push('secrets.open');
     await tick();
+    if (opts.openValue) return opts.openValue(sealed);
     return sealed && sealed.v === 1 ? (sealed.secrets || {}) : (sealed || null);
   };
   sandbox.SR.sealValue = async (secrets) => {
@@ -262,6 +263,66 @@ test('save distinguishes a permissions API error from user denial and still save
   assert.doesNotMatch(text, /^Saved in limited mode/);
   assert.doesNotMatch(text, /^Saved with site access/);
   assert.equal(h.el('status').style.color, '#ef4444');
+});
+
+test('an unopenable sealed record is never overwritten or stripped by Save', async () => {
+  const sealed = { v: 1, secrets: { token: 'old-token', enrollmentToken: 'old-enroll', policyToken: 'old-policy' } };
+  const overrides = { governance: { endpoint: 'https://old.example/events' } };
+  const h = makeOptions({
+    local: { policyOverrides: overrides, policySecrets: sealed },
+    openValue: () => null,
+  });
+  await h.ready();
+  assert.match(h.el('status').textContent, /Stored credentials could not be opened/);
+  h.el('endpoint').value = 'https://new.example/events';
+  h.el('token').value = '';
+  resetOrder(h.state);
+  await h.click('save')[0];
+  await flush();
+  assert.equal(h.state.local.policySecrets, sealed,
+    'the unopenable sealed record stays exactly as stored');
+  assert.deepEqual(h.state.local.policyOverrides, overrides,
+    'the readable overrides were not rewritten either');
+  assert.match(h.el('status').textContent, /Stored credentials could not be opened; settings were not saved/);
+  assert.equal(h.state.local.permissionHealth, undefined, 'no write/rollback needed');
+});
+
+test('a failed secret open after a grant rolls back the newly granted origin', async () => {
+  const sealed = { v: 1, secrets: { token: 'old-token', policyToken: 'old-policy' } };
+  const h = makeOptions({
+    local: {
+      policyOverrides: { governance: { endpoint: 'https://old.example/events' } },
+      policySecrets: sealed,
+    },
+    grantedOrigins: ['https://old.example/*'],
+    nextPermission: () => Promise.resolve(true),
+    openValue: () => null,
+  });
+  await h.ready();
+  h.el('endpoint').value = 'https://new.example/events';
+  resetOrder(h.state);
+  await h.click('save')[0];
+  await flush();
+  assert.equal(h.state.local.policySecrets, sealed);
+  assert.deepEqual(h.state.removedOrigins, ['https://new.example/*']);
+  assert.ok(h.state.grantedSet.has('https://old.example/*'));
+  assert.match(h.el('status').textContent, /Stored credentials could not be opened/);
+});
+
+test('save keeps managed-policy origins when revoking stale access', async () => {
+  const h = makeOptions({
+    managed: { governance: { endpoint: 'https://managed.example/events' } },
+    local: { policyOverrides: { governance: { endpoint: 'https://local.example/events' } } },
+    grantedOrigins: ['https://managed.example/*', 'https://stale.example/*'],
+    nextPermission: () => Promise.resolve(false),
+  });
+  await h.ready();
+  resetOrder(h.state);
+  await h.click('save')[0];
+  await flush();
+  assert.deepEqual(h.state.removedOrigins, ['https://stale.example/*']);
+  assert.ok(h.state.grantedSet.has('https://managed.example/*'),
+    'the authoritative managed destination keeps its access');
 });
 
 test('a failed save revokes newly granted origins that the saved policy does not keep', async () => {

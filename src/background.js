@@ -646,11 +646,16 @@ async function recordPermissionHealth(result) {
 // the options page). Only optional origins are removed: Chrome's getAll()
 // also lists the required content-script site matches, which must never be
 // passed to permissions.remove().
+let lastReconciledKeepKey = null;
+
 async function reconcileOptionalOrigins() {
   if (!chrome.permissions || !chrome.permissions.getAll || !chrome.permissions.remove) {
     return { ok: true, skipped: true, removed: [] };
   }
   const keep = configuredOriginPatterns();
+  const keepKey = keep.slice().sort().join('\n');
+  const destinationsChanged = lastReconciledKeepKey !== null && lastReconciledKeepKey !== keepKey;
+  lastReconciledKeepKey = keepKey;
   let manifest;
   try {
     manifest = chrome.runtime && chrome.runtime.getManifest
@@ -671,9 +676,27 @@ async function reconcileOptionalOrigins() {
     await recordPermissionHealth({ ok: false, error, failed: [] });
     return { ok: false, error };
   }
+  // During the grant-to-save window an origin can be optional but not yet
+  // named by the policy (Save writes the policy only after opening and
+  // sealing the secrets). Leave a just-granted origin alone for a short
+  // grace period on unchanged-policy rebuilds; a destination change (e.g.
+  // a managed policy move) must still clean up immediately. The options
+  // page also revokes a failed Save's grant explicitly, and a later
+  // rebuild removes a deferred origin if the grant is never persisted.
+  let deferred = false;
+  if (recentPermissionGrants.size && !destinationsChanged) {
+    const now = Date.now();
+    stale = stale.filter((origin) => {
+      const at = recentPermissionGrants.get(origin);
+      if (at === undefined) return true;
+      if (now - at < PERMISSION_GRANT_GRACE_MS) { deferred = true; return false; }
+      recentPermissionGrants.delete(origin);
+      return true;
+    });
+  }
   if (!stale.length) {
     await recordPermissionHealth({ ok: true, removed: [], failed: [] });
-    return { ok: true, removed: [] };
+    return { ok: true, removed: [], deferred };
   }
   let removed;
   try {
@@ -727,13 +750,31 @@ async function recordDeliveryMode() {
 // A revocation (chrome://extensions) must downgrade the visible state,
 // and a fresh grant must upgrade it — both re-record the delivery mode,
 // which the popup reads from storage.
+// A permission just granted from the options page is not in the persisted
+// policy yet while the Save handler opens/seals the secrets and writes it.
+// Remember recent grants so an unrelated rebuild (alarm, remote refresh,
+// cold wake from the permission-added event) cannot revoke the grant in
+// that window; the options page still revokes it explicitly if Save fails.
+const recentPermissionGrants = new Map();
+const PERMISSION_GRANT_GRACE_MS = 60 * 1000;
+function notePermissionGrants(perms) {
+  const now = Date.now();
+  for (const origin of (perms && Array.isArray(perms.origins) && perms.origins) || []) {
+    if (typeof origin === 'string' && origin) recentPermissionGrants.set(origin, now);
+  }
+  for (const [origin, at] of recentPermissionGrants) {
+    if (now - at >= PERMISSION_GRANT_GRACE_MS) recentPermissionGrants.delete(origin);
+  }
+}
+
 if (chrome.permissions && chrome.permissions.onRemoved) {
   chrome.permissions.onRemoved.addListener(() => {
     ready().then(() => recordDeliveryMode(), () => {});
   });
 }
 if (chrome.permissions && chrome.permissions.onAdded) {
-  chrome.permissions.onAdded.addListener(() => {
+  chrome.permissions.onAdded.addListener((perms) => {
+    notePermissionGrants(perms);
     ready().then(() => recordDeliveryMode(), () => {});
   });
 }
@@ -1363,7 +1404,8 @@ function handle(msg, sender, respond) {
     // as clean and stop the job after two pages. The worker holds the live
     // configuration, so it hands the host the effective scope with the job.
     handleOcr(msg, respond, {
-      type: 'sam:ocr-pdf', pdf: msg.pdf, job: msg.job, classes: SR.detectionScopeIds(),
+      type: 'sam:ocr-pdf', pdf: msg.pdf, job: msg.job,
+      mixed: msg.mixed === true, classes: SR.detectionScopeIds(),
     }, () => {
       if (msg.job != null) pdfJobTabs.delete(msg.job);
     });

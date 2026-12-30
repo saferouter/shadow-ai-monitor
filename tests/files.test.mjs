@@ -160,6 +160,25 @@ test('a PDF with a typed page and an image-only page is reported as partly read'
   assert.ok(scan.skipped.pdfImageStreams >= 1, 'the image-only page is named');
 });
 
+test('an image XObject preceding a text page does not hide the text stream', async () => {
+  // Regression: the non-content dictionary check used a fixed 800-byte
+  // look-back, so a small image object immediately before a text content
+  // stream made the text stream look like image data and skipped it.
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from('1 0 obj\n<< /Type /XObject /Subtype /Image /Filter /FlateDecode /Width 1 /Height 1 /Length 8 >>\nstream\n'),
+    zlib.deflateSync(Buffer.from([0, 0, 0])),
+    Buffer.from('\nendstream\nendobj\n'),
+    Buffer.from('2 0 obj\n<< /Length 40 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync('q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q'),
+    Buffer.from('\nendstream\nendobj\n%%EOF\n'),
+  ]);
+  const scan = await SR.scanFiles([file('doc.pdf', [bytes], 'application/pdf')]);
+  assert.equal(scan.classes.pan, 1, 'the text stream after the image object was read');
+  assert.equal(scan.unscannedFiles, 0, 'the embedded image is not unread page content');
+  assert.ok(!scan.skipped.pdfStreamsUnread && !scan.skipped.pdfImageStreams);
+});
+
 test('a fully textual PDF is not marked partly read', async () => {
   const scan = await SR.scanFiles([pdf('BT /F1 12 Tf (PAN ABCDE1234F) Tj ET')]);
   assert.equal(scan.classes.pan, 1);
@@ -425,6 +444,119 @@ test('PDF: a one-page scanned ID is read whole through the OCR client', async (t
   assert.equal(scan.scannedBytes, f.size);
   assert.equal(scan.total, 1, 'the PAN on the rendered page was counted');
   assert.equal(scan.strongTotal, 1);
+});
+
+test('PDF: a mixed typed+scanned document sends its scanned pages through OCR', async (t) => {
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const textPage = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q';
+  const imagePage = 'q 550 0 0 210 0 0 cm /Im0 Do Q';
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from('1 0 obj\n<< /Length 40 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync(textPage),
+    Buffer.from('\nendstream\nendobj\n'),
+    Buffer.from('2 0 obj\n<< /Length 40 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync(imagePage),
+    Buffer.from('\nendstream\nendobj\n%%EOF\n'),
+  ]);
+  const mixed = file('mixed.pdf', [bytes], 'application/pdf');
+  let sawMixed = false;
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    sawMixed = opts.mixed === true;
+    // The text-layer page streams an empty coverage marker (its text was
+    // already counted from extraction); the image page streams OCR text.
+    opts.onPage('', 1, 2);
+    opts.onPage('PAN BCDEF2345G', 2, 2);
+    return { ok: true, pagesScanned: 2, totalPages: 2 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(sawMixed, true, 'the OCR job is told this is a mixed document');
+  assert.equal(scan.classes.pan, 2, 'typed page and scanned page are both counted once');
+  assert.equal(scan.unscannedFiles, 0, 'both pages were covered');
+  assert.equal(scan.scannedBytes, mixed.size);
+  assert.deepEqual(scan.skipped, {});
+});
+
+test('PDF: a mixed document with an uncompressed image page still triggers OCR', async (t) => {
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const textPage = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q';
+  const imagePage = 'q 550 0 0 210 0 0 cm /Im0 Do Q';
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from('1 0 obj\n<< /Length 40 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync(textPage),
+    Buffer.from('\nendstream\nendobj\n'),
+    Buffer.from('2 0 obj\n<< /Length 30 >>\nstream\n'),
+    Buffer.from(imagePage),
+    Buffer.from('\nendstream\nendobj\n%%EOF\n'),
+  ]);
+  const mixed = file('mixed.pdf', [bytes], 'application/pdf');
+  let sawMixed = false;
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    sawMixed = opts.mixed === true;
+    opts.onPage('', 1, 2);
+    opts.onPage('PAN BCDEF2345G', 2, 2);
+    return { ok: true, pagesScanned: 2, totalPages: 2 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(sawMixed, true, 'the uncompressed image-only page is recognized as scanned content');
+  assert.equal(scan.classes.pan, 2);
+  assert.equal(scan.unscannedFiles, 0);
+  assert.deepEqual(scan.skipped, {});
+});
+
+test('PDF: mixed OCR coverage keeps an unread extraction stream visible', async (t) => {
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const textPage = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q';
+  const imagePage = 'q 550 0 0 210 0 0 cm /Im0 Do Q';
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from('1 0 obj\n<< /Length 40 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync(textPage),
+    Buffer.from('\nendstream\nendobj\n'),
+    Buffer.from('2 0 obj\n<< /Length 30 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync(imagePage),
+    Buffer.from('\nendstream\nendobj\n'),
+    Buffer.from('3 0 obj\n<< /Length 4 >>\nstream\n\x00\x01\x02\x03\nendstream\nendobj\n%%EOF\n'),
+  ]);
+  const mixed = file('mixed.pdf', [bytes], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('', 1, 2);
+    opts.onPage('PAN BCDEF2345G', 2, 2);
+    return { ok: true, pagesScanned: 2, totalPages: 2 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 2);
+  assert.equal(scan.unscannedFiles, 1, 'the unread stream remains a visible gap');
+  assert.equal(scan.skipped.pdfStreamsUnread, 1);
+});
+
+test('PDF: a mixed document whose OCR fails keeps the extracted text and the gap', async (t) => {
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const textPage = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q';
+  const imagePage = 'q 550 0 0 210 0 0 cm /Im0 Do Q';
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from('1 0 obj\n<< /Length 40 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync(textPage),
+    Buffer.from('\nendstream\nendobj\n'),
+    Buffer.from('2 0 obj\n<< /Length 40 >> /Filter /FlateDecode\nstream\n'),
+    zlib.deflateSync(imagePage),
+    Buffer.from('\nendstream\nendobj\n%%EOF\n'),
+  ]);
+  const mixed = file('mixed.pdf', [bytes], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('', 1, 2);
+    const err = new Error('ocr: timed out');
+    err.pagesRead = 1;
+    err.totalPages = 2;
+    throw err;
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 1, 'the typed page was still counted');
+  assert.equal(scan.unscannedFiles, 1);
+  assert.equal(scan.scannedBytes, Math.round(mixed.size / 2));
+  assert.deepEqual(scan.skipped, { ocrFailed: 1, pdfPagesUnread: 1 });
 });
 
 test('PDF: pages the stopping rule never reached shrink coverage visibly', async (t) => {

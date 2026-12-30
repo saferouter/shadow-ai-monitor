@@ -256,8 +256,7 @@
           err.pdfFailure = true;
           throw err;
         }
-        const pageText = async (n) => {
-          const page = await pdfStep(doc.getPage(n), deadline, 'page ' + n);
+        const renderPage = async (page, n) => {
           const base = page.getViewport({ scale: 1 });
           const area = Math.max(1, base.width) * Math.max(1, base.height);
           const scale = Math.min(2, Math.sqrt(PDF_PAGE_MAX_PIXELS / area));
@@ -281,10 +280,29 @@
           await pdfStep(page.render({ canvasContext: ctx, viewport, intent: 'print' }).promise, deadline, 'render ' + n);
           return canvas.toDataURL('image/png');
         };
-        const ocrPage = async (n) => {
+        // A mixed PDF already had its typed pages read by the content
+        // script's stream extractor. Its pages that carry a real text
+        // layer are therefore skipped here (an empty page marker still
+        // streams so coverage advances), while image-only pages are
+        // rendered and OCR'd — no typed-page identifier is counted twice.
+        const textLayer = async (page, n) => {
+          if (typeof page.getTextContent !== 'function') return null;
+          try {
+            const tc = await pdfStep(page.getTextContent(), deadline, 'text ' + n);
+            const text = ((tc && tc.items) || [])
+              .map((item) => (item && typeof item.str === 'string' ? item.str : ''))
+              .join(' ')
+              .trim();
+            return text || null;
+          } catch (e) {
+            if (e && e.deadline) throw e;
+            return null; // no usable layer: render/OCR the page instead
+          }
+        };
+        const ocrPage = async (page, n) => {
           // NOT pdfStep: a recognize failure or a deadline here is the
           // engine's failure and must reach runJob's teardown.
-          const { data } = await Promise.race([worker.recognize(await pageText(n)), deadline]);
+          const { data } = await Promise.race([worker.recognize(await renderPage(page, n)), deadline]);
           return typeof data.text === 'string' ? data.text : '';
         };
         const hits = (t) => {
@@ -292,6 +310,7 @@
             return !!(SR && typeof SR.scanPII === 'function' && SR.scanPII(t).total > 0);
           } catch (e) { return false; }
         };
+        const mixed = Boolean(msg.mixed);
         // The stopping rule: read pages in order, stop at the first two
         // consecutive pages with no identifiers, never past PDF_MAX_PAGES.
         // Each page's text is streamed to the client the moment it is read
@@ -303,10 +322,26 @@
         let cleanRun = 0;
         const maxPages = Math.min(total, PDF_MAX_PAGES);
         for (let n = 1; n <= maxPages; n++) {
-          const page = await ocrPage(n);
+          const page = await pdfStep(doc.getPage(n), deadline, 'page ' + n);
+          let pageContent = null;
+          let fromTextLayer = false;
+          if (mixed) {
+            pageContent = await textLayer(page, n);
+            fromTextLayer = Boolean(pageContent);
+          }
+          if (!pageContent) pageContent = await ocrPage(page, n);
           pagesScanned = n;
-          emitPage(msg, n, total, page);
-          cleanRun = hits(page) ? 0 : cleanRun + 1;
+          // A text-layer page's text was already counted from the
+          // extracted content; stream only an empty marker for coverage.
+          emitPage(msg, n, total, fromTextLayer ? '' : pageContent);
+          if (fromTextLayer) {
+            // Typed pages cost no OCR: do not let them count toward the
+            // clean-page stop and hide a scanned page later in the file.
+            // An identifier in the typed layer still resets the OCR streak.
+            if (hits(pageContent)) cleanRun = 0;
+            continue;
+          }
+          cleanRun = hits(pageContent) ? 0 : cleanRun + 1;
           if (cleanRun >= PDF_CLEAN_STOP) break;
         }
         return { ok: true, pagesScanned, totalPages: total, ms: Date.now() - started };

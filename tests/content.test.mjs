@@ -459,6 +459,43 @@ test('an oversize paste is never silently allowed: the record says warned', asyn
     'an inspected paste obeys the policy exactly');
 });
 
+test('an oversize paste fails closed under a policy with block rules', async () => {
+  // The tail is beyond the 1 MiB inspection window. When the policy blocks
+  // any identifier class (here PAN), an uninspected oversize submission
+  // must be blocked rather than only warned.
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    defaultAction: 'allow',
+    perClass: { pan: 'block' },
+    governance: { endpoint: 'https://gov.example', token: 't' },
+  }));
+  await settle();
+  const text = 'x'.repeat(1024 * 1024 + 10) + 'PAN ABCDE1234F';
+  const e = pasteEvent({ getData: () => text });
+  page.fire('paste', e);
+  await settle();
+  assert.equal(e.prevented, 1, 'the oversize paste was stopped');
+  const event = page.sent.find((ev) => ev.type === 'paste');
+  assert.ok(event);
+  assert.equal(event.action, 'blocked');
+  assert.deepEqual({ ...event.classes }, {}, 'the identifier stayed beyond the scan window');
+});
+
+test('an oversize paste under a warn-only policy is still only warned', async () => {
+  const page = makePage(SR.mergePolicy(SR.defaultPolicy(), {
+    defaultAction: 'allow',
+    perClass: { pan: 'warn' },
+    governance: { endpoint: 'https://gov.example', token: 't' },
+  }));
+  await settle();
+  const text = 'x'.repeat(1024 * 1024 + 10);
+  const e = pasteEvent({ getData: () => text });
+  page.fire('paste', e);
+  await settle();
+  assert.equal(e.prevented, 0, 'warn-only policy does not block');
+  const event = page.sent.find((ev) => ev.type === 'paste');
+  assert.equal(event.action, 'warned');
+});
+
 test('an editor embedded in an about:blank frame is attributed to its creator origin', async () => {
   // match_origin_as_fallback injects the content script into about:blank /
   // srcdoc frames because of the *creator* origin; the host must come from

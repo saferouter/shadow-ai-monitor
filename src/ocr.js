@@ -443,6 +443,7 @@
   // visible unscanned file, never a silent "clean" verdict.
   SR.ocrRecognizeScannedPdf = function (file, opts) {
     const onPage = opts && typeof opts.onPage === 'function' ? opts.onPage : null;
+    const mixed = Boolean(opts && opts.mixed);
     return enqueue(async () => {
       const buf = await file.arrayBuffer();
       const pdf = bytesToBase64(new Uint8Array(buf));
@@ -483,7 +484,7 @@
         state.resolve = resolve;
         state.reject = reject;
         try {
-          chrome.runtime.sendMessage({ type: 'sam:ocr-pdf', pdf, job }, (res) => {
+          chrome.runtime.sendMessage({ type: 'sam:ocr-pdf', pdf, job, mixed }, (res) => {
             if (chrome.runtime.lastError) {
               finish(state.reject, new Error('ocr: ' + chrome.runtime.lastError.message));
               return;

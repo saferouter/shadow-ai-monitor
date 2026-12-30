@@ -63,7 +63,9 @@ extension holds none. When a person saves or grants a governance destination:
    granted a permission but then failed to persist its settings or secrets,
    optional origins not referenced by the persisted policy are reconciled
    away; origins the saved policy still needs and required AI-site origins are
-   kept. No other site receives a grant.
+   kept. A just-granted origin is not revoked by a concurrent background
+   rebuild while Save is still persisting the policy; the Save failure path
+   above still removes it. No other site receives a grant.
 
 The options page explains this before the user saves: site access is requested
 for configured origins only, declining leaves limited mode/local operation, and

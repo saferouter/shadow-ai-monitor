@@ -14,7 +14,7 @@ input hooks), and a one-shot visit report. Only browser-trusted events
 
 | Submission path | Reported | Enforcement available | Notes |
 |---|---|---|---|
-| Paste: text | yes | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | counts computed on-device; toast on warn/block; only browser-trusted events are inspected; text beyond 1 MiB is scanned for its first 1 MiB and always warns (the cap is not a bypass); editors embedded in origin-less frames (about:blank/srcdoc) are injected via the manifest's origin fallback and attributed to the creator origin (script-populated about:blank frames depend on the Chromium injection window — srcdoc is the verified path) |
+| Paste: text | yes | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | counts computed on-device; toast on warn/block; only browser-trusted events are inspected; text beyond 1 MiB is scanned for its first 1 MiB and is at least warned, failing closed to block when the policy blocks any identifier class (the cap is not a bypass); editors embedded in origin-less frames (about:blank/srcdoc) are injected via the manifest's origin fallback and attributed to the creator origin (script-populated about:blank frames depend on the Chromium injection window — srcdoc is the verified path) |
 | Paste: file(s) (screenshot, PDF copied from the desktop) | yes (as `upload`) | **upload-wide block** (site/`uploadAction` decision) — synchronous, before content is known; the scan only enriches the report afterward | a clipboard can carry text alongside the file: both are reported as separate events; pasted images are OCR'd on-device and scanned (image-only) PDFs are rendered and OCR'd page by page — pages in order, stopping at two consecutive identifier-free pages, never past five — with each page counted as it streams back; the event is settled within the upload's overall scan budget (~10 s) or at `pagehide`, with unreached files counted unscanned |
 | Drag-and-drop: file(s) | yes (as `drop`) | **upload-wide block** (site/`uploadAction` decision) — a drop cannot be withdrawn once handled; scan only enriches the report | only browser-trusted drops are inspected; dropped images are OCR'd on-device and scanned (image-only) PDFs are rendered and OCR'd page by page under the same stopping rule and streaming as pastes; same scan budget and `pagehide` settlement as pasted files |
 | Drag-and-drop: text | yes (as `drop`) | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | a file drag exposes its local path as text/plain — deliberately not scanned (a filename is not submitted text) |
@@ -114,12 +114,14 @@ in-browser gap is hand-typed text, listed in the gaps below.
   throttled idle sweep for late-attached roots and
   `chrome.dom.openOrClosedShadowRoot` (closed roots where that API is
   unavailable, and inputs never attached to the page, are missed).
-- **PDF scanning is best-effort text extraction.** FlateDecode
-  content-stream text operators are read; image-only/scanned,
-  encrypted, non-Flate and glyph-ID-only PDFs (no usable ToUnicode
-  mapping) yield no text and are counted in `unscannedFiles` rather
-  than claimed as scanned. Large PDFs over the 5 MB scan cap stay
-  size-only and are reported unscanned.
+- **PDF scanning is best-effort text extraction plus scanned-page OCR.**
+  FlateDecode content-stream text operators are read; pages without a
+  text layer (image-only, or scanned pages in a mixed typed+scanned
+  document) are rendered and OCR'd when the OCR client is available,
+  otherwise counted in `unscannedFiles` rather than claimed as scanned.
+  Encrypted, non-Flate and glyph-ID-only PDFs (no usable ToUnicode
+  mapping) yield no text and are counted unscanned. Large PDFs over
+  the 5 MB scan cap stay size-only and are reported unscanned.
 - **Office scanning reads text nodes only.** DOCX/XLSX/PPTX parts are
   inflated under a cap and text nodes extracted; macros, charts,
   comments and embedded objects are not scanned, and legacy binary

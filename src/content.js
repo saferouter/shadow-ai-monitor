@@ -414,9 +414,10 @@
     // must not be pinned by a hostile paste). The cap must not become a
     // bypass: identifiers padded beyond the window are invisible to the
     // scan, so an oversize submission is never silently allowed or audited
-    // — it is treated as at least a warn (recorded and shown), whatever
-    // the policy says, and the toast says the text was only partly
-    // checked. The bytes figure still describes the whole submission.
+    // — it is at least a warn (recorded and shown), and when the policy
+    // blocks any identifier class an uninspectable paste fails closed to
+    // block. The toast says the text was only partly checked. The bytes
+    // figure still describes the whole submission.
     const oversize = text.length > MAX_PASTE_CHARS;
     const scanned = oversize ? text.slice(0, MAX_PASTE_CHARS) : text;
     const { counts, total, strongCounts, strongTotal } = SR.scanPII(scanned);
@@ -427,7 +428,15 @@
     // the text ended at the scan cap).
     const bytes = new TextEncoder().encode(text).length;
     let action = forcedBlock ? 'block' : SR.effectiveAction(policy, host, names);
-    if (oversize && action !== 'block') action = SR.strictestAction(action, 'warn');
+    if (oversize && action !== 'block') {
+      // An unread tail cannot be inspected. Under a policy that blocks any
+      // identifier class, fail closed (block); otherwise it is at least a
+      // warn so an oversize paste never slips through as allow/audit.
+      const blockedClasses = Object.keys((policy && policy.perClass) || {})
+        .filter((cls) => policy.perClass[cls] === 'block');
+      const blocksUnseen = SR.actionFor(policy, host, blockedClasses) === 'block';
+      action = SR.strictestAction(action, blocksUnseen ? 'block' : 'warn');
+    }
     if (action === 'block') prevent();
     const event = report(type, outcome(action), counts, bytes, {
       strongIdentifiers: strongTotal,

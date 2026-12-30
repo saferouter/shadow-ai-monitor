@@ -199,10 +199,14 @@
     // Streams that are not page content at all — raster XObjects (JPEG and
     // friends), metadata — are skipped silently: they were never going to
     // yield text, so they say nothing about page coverage. The stream's
-    // dictionary sits just before the `stream` keyword.
-    const nonContent = (before) =>
-      /\/Subtype\s*\/Image\b|\/Filter\s*\/(?:DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode|RunLengthDecode)\b|\/Type\s*\/Metadata\b/.test(before);
+    // dictionary belongs to its own object, so it must be sliced from the
+    // current object's header — a fixed look-back can reach into the
+    // previous object (an image XObject before a text page) and wrongly
+    // suppress the text stream.
+    const nonContent = (dictionary) =>
+      /\/Subtype\s*\/Image\b|\/Filter\s*\/(?:DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode|RunLengthDecode)\b|\/Type\s*\/Metadata\b/.test(dictionary);
     let total = 0;
+    let afterLastStream = 0;
     const streamRe = /stream\r?\n/g;
     let m;
     while ((m = streamRe.exec(raw)) !== null && total < caps.total) {
@@ -214,12 +218,19 @@
       // mis-slice every stream after the first (a two-page PDF's second
       // page was never read).
       streamRe.lastIndex = end + 9;
+      const objectWindow = raw.slice(afterLastStream, m.index);
+      afterLastStream = end + 9;
+      const objRe = /\b\d+\s+\d+\s+obj\b/g;
+      let objEnd = 0;
+      let om;
+      while ((om = objRe.exec(objectWindow)) !== null) objEnd = om.index + om[0].length;
+      const dictionary = objEnd ? objectWindow.slice(objEnd) : objectWindow;
       let slice = bytes.subarray(start, end);
       // strip the EOL that terminates the stream keyword
       let e = slice.length;
       while (e > 0 && (slice[e - 1] === 10 || slice[e - 1] === 13)) e--;
       slice = slice.subarray(0, e);
-      if (nonContent(latin1(bytes.subarray(Math.max(0, m.index - 800), m.index)))) continue;
+      if (nonContent(dictionary)) continue;
       if (!slice.length || slice.length > caps.stream) { skipped.pdfStreamsUnread += 1; continue; }
       let content = null;
       try {
@@ -229,6 +240,10 @@
         // still show their text operators — take those, skip everything else.
         const asText = latin1(slice);
         if (/\bT[jJ]\b/.test(asText)) content = asText;
+        // An uncompressed image-only page content stream has no text
+        // operators but still draws an XObject; classify it as page
+        // content so the image gap (and OCR trigger) is recorded.
+        else if (/\bDo\b/.test(asText)) content = asText;
       }
       if (!content) { skipped.pdfStreamsUnread += 1; continue; }
       total += content.length;
@@ -858,104 +873,120 @@
         result.charged = file.size;
         const buffer = await file.arrayBuffer();
         const extracted = await pdfText(buffer, { stream: 8 * 1024 * 1024, total: 16 * 1024 * 1024 });
-        if (!extracted.joined && !extracted.separated) {
-          // Image-only, scanned or (usually) encrypted PDF: no text
-          // operators to extract. With the OCR client, the file goes to the
-          // offscreen host once and its pages are rendered and read there
-          // under the stopping rule (pages read in order; stop at the first
-          // two consecutive pages with no identifiers; never past five
-          // pages). Pages stream back as they are read and are counted the
-          // moment each arrives, so a job that dies mid-document keeps the
-          // identifiers of every page actually read — a timeout must not
-          // erase what was found. Without the client — an old bundle or a
-          // test harness — the old posture stands: reported unscanned
-          // rather than claimed.
-          if (pdfOcrAvailable()) {
-            let o = null;
-            let failure = null;
-            let pagesRead = 0;
-            let totalPagesKnown = null;
-            try {
-              o = await SR.ocrRecognizeScannedPdf(file, {
-                onPage: (pageText, page, totalPages) => {
-                  if (Number(page) > pagesRead) pagesRead = Number(page);
-                  if (Number(totalPages) > 0) totalPagesKnown = Number(totalPages);
-                  // Sum semantics, exactly like scanFiles merges files:
-                  // each page's counts are new content, not a re-read of
-                  // the same text (mergeCounts' max would drop repeats).
-                  const found = SR.scanPII(typeof pageText === 'string' ? pageText : '');
-                  for (const [klass, count] of Object.entries(found.counts || {})) {
-                    result.counts[klass] = (result.counts[klass] || 0) + count;
-                  }
-                  result.total += found.total || 0;
-                  for (const [klass, count] of Object.entries(found.strongCounts || {})) {
-                    result.strongCounts[klass] = (result.strongCounts[klass] || 0) + count;
-                  }
-                  result.strongTotal += found.strongTotal || 0;
-                  // Coverage grows with each page actually read, so a
-                  // partial snapshot reports the fraction read so far —
-                  // not the whole file, not zero.
-                  if (totalPagesKnown > 0) {
-                    result.scannedBytes = Math.round((file.size * pagesRead) / totalPagesKnown);
-                  }
-                  // Surface the page now: the caller's block rules apply
-                  // per page, not when the whole document finishes. The
-                  // aggregate in scanFiles merges this file's result once,
-                  // at resolve — the partial is only a view.
-                  if (onPartial) onPartial(result);
-                },
-              });
-            } catch (err) {
-              failure = err;
-            }
-            if (failure) {
-              // The identifiers of the pages read before the failure are
-              // already counted above; the unread remainder is a real gap,
-              // never a clean verdict.
-              const pages = Math.max(pagesRead, Number(failure && failure.pagesRead) || 0);
-              const total = Math.max(pages, Number(failure && failure.totalPages) || totalPagesKnown || 0);
-              result.scannedBytes = total > 0 ? Math.round((file.size * pages) / total) : 0;
-              result.unscanned = true;
-              result.skipped = { ocrFailed: 1 };
-              if (total > pages) result.skipped.pdfPagesUnread = total - pages;
-              return result;
-            }
-            const pagesScanned = Math.max(0, Number(o && o.pagesScanned) || pagesRead);
-            const totalPages = Math.max(pagesScanned, Number(o && o.totalPages) || 0);
-            if (totalPages > pagesScanned) {
-              // Pages the stopping rule never reached are real content we
-              // did not look at: the file stays visibly unscanned, coverage
-              // shrinks to the fraction actually read, and the count of
-              // unread pages survives next to the numbers.
-              result.unscanned = true;
-              result.skipped = { pdfPagesUnread: totalPages - pagesScanned };
-            }
-            result.scannedBytes = totalPages > 0
-              ? Math.round((file.size * pagesScanned) / totalPages)
-              : 0;
+        const hasExtractedText = Boolean(extracted.joined || extracted.separated);
+        const imageStreams = Number(extracted.skipped.pdfImageStreams) || 0;
+        const streamsUnread = Number(extracted.skipped.pdfStreamsUnread) || 0;
+        const applyExtractedCounts = () => {
+          const joinedFound = extracted.joined ? SR.scanPII(extracted.joined) : null;
+          const separatedFound = extracted.separated && extracted.separated !== extracted.joined
+            ? SR.scanPII(extracted.separated)
+            : null;
+          const found = joinedFound && separatedFound
+            ? mergeCounts(joinedFound, separatedFound)
+            : (joinedFound || separatedFound || { counts: {}, total: 0, strongCounts: {}, strongTotal: 0 });
+          result.counts = found.counts;
+          result.total = found.total;
+          result.strongCounts = found.strongCounts;
+          result.strongTotal = found.strongTotal;
+        };
+        // A document with no extractable text is scanned by OCR whole; a
+        // mixed document (extracted text plus image-only page content)
+        // sends its untyped pages through the same OCR job in mixed mode,
+        // where text-layer pages are skipped so their extracted text is
+        // not counted twice.
+        const needsOcr = !hasExtractedText || imageStreams > 0;
+        if (needsOcr && pdfOcrAvailable()) {
+          const mixed = hasExtractedText;
+          if (mixed) applyExtractedCounts();
+          let o = null;
+          let failure = null;
+          let pagesRead = 0;
+          let totalPagesKnown = null;
+          try {
+            o = await SR.ocrRecognizeScannedPdf(file, {
+              mixed,
+              onPage: (pageText, page, totalPages) => {
+                if (Number(page) > pagesRead) pagesRead = Number(page);
+                if (Number(totalPages) > 0) totalPagesKnown = Number(totalPages);
+                // Sum semantics, exactly like scanFiles merges files:
+                // each page's counts are new content, not a re-read of
+                // the same text (mergeCounts' max would drop repeats).
+                const found = SR.scanPII(typeof pageText === 'string' ? pageText : '');
+                for (const [klass, count] of Object.entries(found.counts || {})) {
+                  result.counts[klass] = (result.counts[klass] || 0) + count;
+                }
+                result.total += found.total || 0;
+                for (const [klass, count] of Object.entries(found.strongCounts || {})) {
+                  result.strongCounts[klass] = (result.strongCounts[klass] || 0) + count;
+                }
+                result.strongTotal += found.strongTotal || 0;
+                // Coverage grows with each page actually read, so a
+                // partial snapshot reports the fraction read so far —
+                // not the whole file, not zero.
+                if (totalPagesKnown > 0) {
+                  result.scannedBytes = Math.round((file.size * pagesRead) / totalPagesKnown);
+                }
+                // Surface the page now: the caller's block rules apply
+                // per page, not when the whole document finishes. The
+                // aggregate in scanFiles merges this file's result once,
+                // at resolve — the partial is only a view.
+                if (onPartial) onPartial(result);
+              },
+            });
+          } catch (err) {
+            failure = err;
+          }
+          if (failure) {
+            // The identifiers of the pages read before the failure are
+            // already counted above; the unread remainder is a real gap,
+            // never a clean verdict.
+            const pages = Math.max(pagesRead, Number(failure && failure.pagesRead) || 0);
+            const total = Math.max(pages, Number(failure && failure.totalPages) || totalPagesKnown || 0);
+            result.scannedBytes = total > 0 ? Math.round((file.size * pages) / total) : 0;
+            result.unscanned = true;
+            result.skipped = { ocrFailed: 1 };
+            if (total > pages) result.skipped.pdfPagesUnread = total - pages;
+            if (mixed && streamsUnread > 0) result.skipped.pdfStreamsUnread = streamsUnread;
             return result;
           }
+          const pagesScanned = Math.max(0, Number(o && o.pagesScanned) || pagesRead);
+          const totalPages = Math.max(pagesScanned, Number(o && o.totalPages) || 0);
+          if (totalPages > pagesScanned) {
+            // Pages the stopping rule never reached are real content we
+            // did not look at: the file stays visibly unscanned, coverage
+            // shrinks to the fraction actually read, and the count of
+            // unread pages survives next to the numbers.
+            result.unscanned = true;
+            result.skipped = { pdfPagesUnread: totalPages - pagesScanned };
+          } else if (mixed && totalPages === 0) {
+            // No page count came back from a mixed document: the image
+            // streams were still not read, so keep that gap visible.
+            result.unscanned = true;
+            result.skipped = { pdfImageStreams: imageStreams };
+          }
+          if (mixed && streamsUnread > 0) {
+            // Extraction also left a stream unread; OCR covering the pages
+            // does not prove that stream's content was accounted for.
+            result.unscanned = true;
+            result.skipped = Object.assign(result.skipped || {}, { pdfStreamsUnread: streamsUnread });
+          }
+          result.scannedBytes = totalPages > 0
+            ? Math.round((file.size * pagesScanned) / totalPages)
+            : 0;
+          return result;
+        }
+        if (!hasExtractedText) {
           result.unscanned = true;
           return result;
         }
         result.scannedBytes = file.size;
-        const joinedFound = extracted.joined ? SR.scanPII(extracted.joined) : null;
-        const separatedFound = extracted.separated && extracted.separated !== extracted.joined
-          ? SR.scanPII(extracted.separated)
-          : null;
-        const found = joinedFound && separatedFound
-          ? mergeCounts(joinedFound, separatedFound)
-          : (joinedFound || separatedFound || { counts: {}, total: 0, strongCounts: {}, strongTotal: 0 });
-        result.counts = found.counts;
-        result.total = found.total;
-        result.strongCounts = found.strongCounts;
-        result.strongTotal = found.strongTotal;
+        applyExtractedCounts();
         // Text was found — but that is not the whole document if any
         // stream was never read or held only raster content (a typed cover
         // page over a scanned ID is the classic case). The file's coverage
         // is partial: it counts as unscanned, with the decision recorded,
         // so a "fully scanned" event cannot hide an unread ID.
-        const unread = (extracted.skipped.pdfStreamsUnread || 0) + (extracted.skipped.pdfImageStreams || 0);
+        const unread = streamsUnread + imageStreams;
         if (unread > 0) {
           result.unscanned = true;
           result.skipped = Object.assign(result.skipped || {}, extracted.skipped);
