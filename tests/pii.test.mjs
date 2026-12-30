@@ -318,3 +318,101 @@ test('deduplication drops only what the typed layer vouches for', () => {
     [['bank', 'strong']],
   );
 });
+
+test('layer merging keeps the strongest evidence of a matched occurrence', () => {
+  // The two layers of a mixed page re-read the same occurrence. The pair
+  // counts once, with the stronger evidence either layer produced: the
+  // merge returns the OCR detections that are new (kept) plus one
+  // promotion per pair the OCR saw as strong while the typed side counted
+  // weak — the upgrade the aggregate owes, since extraction already
+  // counted the typed side. Strength never promotes class-wide: a strong
+  // OCR detection upgrades only the occurrence it matched.
+  const items = (t) => SR.scanPIIItems(t);
+
+  // Weak typed + strong OCR of the same PAN → one occurrence, one strong.
+  let m = SR.mergeLayerDetections(items('PAN BCDEF2345G'), items('BCDEF2345G'));
+  assert.deepEqual(m.kept, [], 'the re-read is absorbed, not counted twice');
+  assert.deepEqual(m.promotions, ['pan'], 'the pair merged to strong');
+
+  // Strong typed + weak OCR → still one occurrence, still strong.
+  m = SR.mergeLayerDetections(items('BCDEF2345G'), items('PAN BCDEF2345G'));
+  assert.deepEqual(m.kept, []);
+  assert.deepEqual(m.promotions, [], 'the strong typed side needs no upgrade');
+
+  // Weak typed + weak OCR → one occurrence, weak.
+  m = SR.mergeLayerDetections(items('BCDEF2345G'), items('BCDEF2345G'));
+  assert.deepEqual(m.kept, []);
+  assert.deepEqual(m.promotions, [], 'neither layer saw it strong');
+
+  // One weak typed occurrence, two matching OCR occurrences (strong then
+  // weak): the pair merges to strong, the extra OCR occurrence is a
+  // second detection with its own strength — two detections, one strong.
+  // The filler keeps the second PAN outside the first's context window so
+  // the OCR layer really emits one strong and one weak.
+  m = SR.mergeLayerDetections(
+    items('PAN BCDEF2345G ' + 'x '.repeat(20) + 'BCDEF2345G'),
+    items('BCDEF2345G'),
+  );
+  assert.deepEqual(m.kept.map((i) => i.strength), ['weak']);
+  assert.deepEqual(m.promotions, ['pan']);
+  // The mirror emission order must land on the same totals: the weak
+  // re-read absorbs the typed occurrence, the strong one stands alone.
+  m = SR.mergeLayerDetections(
+    items('BCDEF2345G ' + 'x '.repeat(20) + 'PAN BCDEF2345G'),
+    items('BCDEF2345G'),
+  );
+  assert.deepEqual(m.kept.map((i) => i.strength), ['strong']);
+  assert.deepEqual(m.promotions, []);
+
+  // Distinct identifiers across layers keep their own strengths: a weak
+  // typed PAN A plus a strong OCR PAN B is two detections, one strong —
+  // and nothing promotes class-wide.
+  m = SR.mergeLayerDetections(items('PAN BCDEF2345G'), items('ABCDE1234F'));
+  assert.deepEqual(m.kept.map((i) => [i.text, i.strength]), [['BCDEF2345G', 'strong']]);
+  assert.deepEqual(m.promotions, []);
+
+  // A strong OCR read of one identifier does not touch a sibling: typed
+  // A strong, B weak; the OCR re-read B as strong — exactly one promotion
+  // (B), and nothing promotes class-wide. The filler keeps B outside A's
+  // context window so the typed layer really holds one strong and one
+  // weak PAN.
+  m = SR.mergeLayerDetections(
+    items('PAN BCDEF2345G'),
+    items('PAN ABCDE1234F ' + 'x '.repeat(20) + 'BCDEF2345G'),
+  );
+  assert.deepEqual(m.kept, []);
+  assert.deepEqual(m.promotions, ['pan'], 'only B upgraded; A was already strong');
+});
+
+test('layer merging is per class and keeps punctuation-sensitive identities', () => {
+  // Promotions carry the monitor class of the pair, so the caller
+  // upgrades the right class — several classes on one page promote
+  // independently.
+  const m = SR.mergeLayerDetections(
+    SR.scanPIIItems('PAN BCDEF2345G acct 1234 5678 9012'),
+    SR.scanPIIItems('BCDEF2345G 1234 5678 9012'),
+  );
+  assert.deepEqual(m.kept, []);
+  assert.deepEqual(m.promotions.slice().sort(), ['bank', 'pan']);
+
+  // Identity rules are unchanged — and they decide the merge: a
+  // personnummer's century marker distinguishes two people, so `-` and
+  // `+` forms never absorb each other, whatever the strengths.
+  const pn = (text, strength) => ({ class: 'personnummer', text, start: 0, end: text.length, strength });
+  let pm = SR.mergeLayerDetections([pn('811228+9874', 'strong')], [pn('811228-9874', 'weak')]);
+  assert.deepEqual(pm.kept.map((i) => i.text), ['811228+9874'], 'a different person is a new detection');
+  assert.deepEqual(pm.promotions, []);
+  // The same person written with different whitespace is one identity:
+  // the pair merges, and the strongest evidence wins.
+  pm = SR.mergeLayerDetections([pn('811228-9874', 'strong')], [pn('811228 - 9874', 'weak')]);
+  assert.deepEqual(pm.kept, []);
+  assert.deepEqual(pm.promotions, ['personnummer']);
+  // A hetu keeps its own punctuation too; whitespace alone folds.
+  const hetu = (text, strength) => ({ class: 'hetu', text, start: 0, end: text.length, strength });
+  let hm = SR.mergeLayerDetections([hetu('010101A0101', 'strong')], [hetu('010101 A0101', 'weak')]);
+  assert.deepEqual(hm.kept, []);
+  assert.deepEqual(hm.promotions, ['hetu']);
+  hm = SR.mergeLayerDetections([hetu('010101B0101', 'strong')], [hetu('010101A0101', 'weak')]);
+  assert.deepEqual(hm.kept.map((i) => i.text), ['010101B0101'], 'a changed hetu marker is another identity');
+  assert.deepEqual(hm.promotions, []);
+});

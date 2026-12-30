@@ -493,19 +493,65 @@
   // are never reduced by this function; it only decides which detections
   // are new.
   SR.dedupeDetections = function (items, typedItems) {
-    const absorbed = new Map();
+    return SR.mergeLayerDetections(items, typedItems).kept;
+  };
+
+  // Occurrence-level merge of the two layers of a mixed PDF page: the OCR
+  // render re-reads the typed text, so matching detections are the SAME
+  // underlying occurrence, not new ones. Returns the OCR detections that
+  // are new (kept) and the promotions the caller owes the aggregate:
+  //
+  //   - a matched occurrence counts ONCE, with the strongest evidence
+  //     either layer produced — typed weak + OCR strong reads as strong,
+  //     typed strong + OCR weak stays strong, weak + weak stays weak. The
+  //     typed side was already counted (extraction runs first), so the
+  //     only adjustment the aggregate can owe is a weak-to-strong upgrade
+  //     on the pair: one `promotions` entry per such pair, carrying the
+  //     monitor class. Promotions never touch counts or total — the
+  //     occurrence was already counted once.
+  //   - an unmatched OCR occurrence is a distinct detection (its own
+  //     strength) — a second rendering of one PAN, or a different PAN.
+  //   - unmatched typed occurrences stay exactly as the caller counted
+  //     them.
+  //
+  // The match is one-to-one in encounter order, so the required
+  // arithmetic holds whichever order the OCR layer emits repeat
+  // occurrences in: one weak typed occurrence plus two matching OCR
+  // occurrences (one strong, one weak) is two detections, one strong —
+  // the pair merges to strong, the extra OCR occurrence stands alone as
+  // weak. Strength is never promoted class-wide: a strong OCR detection
+  // upgrades only the occurrence it matches.
+  //
+  // Identity folds stay per class and conservative (see identityKey), the
+  // personnummer/hetu century markers included. The folded keys and the
+  // strength buckets live only for this call — no folded identifier
+  // survives the aggregation that consumed it, and nothing here logs,
+  // transmits or retains raw values or keys.
+  SR.mergeLayerDetections = function (items, typedItems) {
+    const typed = new Map(); // identity key -> unclaimed typed strengths (true = strong)
     for (const item of Array.isArray(typedItems) ? typedItems : []) {
       const key = identityKey(item);
-      absorbed.set(key, (absorbed.get(key) || 0) + 1);
+      let bucket = typed.get(key);
+      if (!bucket) {
+        bucket = [];
+        typed.set(key, bucket);
+      }
+      bucket.push(item.strength === 'strong');
     }
     const kept = [];
+    const promotions = [];
     for (const item of Array.isArray(items) ? items : []) {
       const key = identityKey(item);
-      const pending = absorbed.get(key) || 0;
-      if (pending > 0) absorbed.set(key, pending - 1);
-      else kept.push(item);
+      const bucket = typed.get(key);
+      if (bucket && bucket.length > 0) {
+        // Same occurrence seen twice: count once, strongest evidence wins.
+        const typedStrong = bucket.shift();
+        if (!typedStrong && item.strength === 'strong') promotions.push(item.class);
+        continue;
+      }
+      kept.push(item);
     }
-    return kept;
+    return { kept, promotions };
   };
 
   // ── Persistence wiring ─────────────────────────────────────────────────

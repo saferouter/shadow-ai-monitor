@@ -767,6 +767,251 @@ test('PDF: page-streaming dedupe keeps strong/total arithmetic consistent', asyn
   assert.equal(scan.classes.creditcard, 1);
 });
 
+// ── Strength-preserving merging ───────────────────────────────────────────
+//
+// A mixed page's OCR render re-reads the typed text around its raster.
+// A matched pair is ONE occurrence counted once, with the strongest
+// evidence either layer produced: typed weak + OCR strong merges to
+// strong, strong + weak stays strong, weak + weak stays weak. Distinct
+// occurrences — different values, or a second rendering — keep their own
+// strengths. The filler in these fixtures keeps identifiers outside each
+// other's 40-char context window, so the layer strengths are exactly the
+// ones the scenario names.
+
+test('PDF: a weak typed PAN the OCR reads strongly merges to one strong detection', async (t) => {
+  // The acceptance case: extraction read the PAN bare (weak); the OCR
+  // render saw the keyword around it (strong). The pair is one
+  // occurrence — counted once, promoted to strong, not two detections.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (BCDEF2345G) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('cover.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN BCDEF2345G', 1, 1, { typedText: 'BCDEF2345G' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 1, 'one occurrence, not two');
+  assert.equal(scan.total, 1);
+  assert.equal(scan.strongTotal, 1, 'the OCR layer\'s strong evidence survived the merge');
+  assert.equal(scan.strongCounts.pan, 1);
+});
+
+test('PDF: a strong typed PAN stays strong when the OCR re-reads it weakly', async (t) => {
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('cover.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('ABCDE1234F', 1, 1, { typedText: 'PAN ABCDE1234F' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 1);
+  assert.equal(scan.strongTotal, 1, 'the strong typed side is kept');
+  assert.equal(scan.strongCounts.pan, 1);
+});
+
+test('PDF: weak reads in both layers stay one weak detection', async (t) => {
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (BCDEF2345G) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('cover.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('BCDEF2345G', 1, 1, { typedText: 'BCDEF2345G' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 1);
+  assert.equal(scan.total, 1);
+  assert.equal(scan.strongTotal, 0, 'no layer saw it strong — nothing invented');
+});
+
+test('PDF: an extra OCR rendering of one PAN is a second detection with its own strength', async (t) => {
+  // The typed layer holds the PAN once (weak); the OCR render shows it
+  // twice, once with keyword context (strong) and once without (weak).
+  // One pair merges to strong, the extra rendering stands alone as weak:
+  // two detections, one strong.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (BCDEF2345G) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('twice.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN BCDEF2345G ' + 'x '.repeat(20) + 'BCDEF2345G', 1, 1, { typedText: 'BCDEF2345G' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 2, 'the pair plus the extra rendering');
+  assert.equal(scan.total, 2);
+  assert.equal(scan.strongTotal, 1, 'the merged pair is strong; the extra rendering stays weak');
+});
+
+test('PDF: distinct PANs across layers keep their own strengths', async (t) => {
+  // Typed PAN A bare (weak), raster PAN B with context (strong): two
+  // occurrences, one strong — nothing is absorbed across identities and
+  // no class-wide promotion invents a second strong.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (ABCDE1234F) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('two.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN BCDEF2345G', 1, 1, { typedText: 'ABCDE1234F' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 2);
+  assert.equal(scan.total, 2);
+  assert.equal(scan.strongTotal, 1, 'only the strong OCR occurrence counts as strong');
+});
+
+test('PDF: one strong and one weak PAN of the same class merge per occurrence', async (t) => {
+  // Typed layer: PAN A strong, PAN B weak. The OCR re-reads only B —
+  // strongly. Exactly B's occurrence promotes; A is untouched. No
+  // class-wide promotion: the result is two strong, not three.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const typed = 'PAN ABCDE1234F ' + 'x '.repeat(20) + 'BCDEF2345G';
+  const combined = `q BT /F1 12 Tf (${typed}) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q`;
+  const mixed = file('sibling.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN BCDEF2345G', 1, 1, { typedText: typed });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 2, 'A and B, each counted once');
+  assert.equal(scan.total, 2);
+  assert.equal(scan.strongTotal, 2, 'A was already strong; B promoted; nothing class-wide');
+});
+
+test('PDF: several classes promote independently on one page', async (t) => {
+  // Typed PAN and bank account both bare (weak); the OCR render saw the
+  // context keywords for both. Each class merges on its own identity.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (BCDEF2345G 1234 5678 9012) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('mixed.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN BCDEF2345G acct 1234 5678 9012', 1, 1, { typedText: 'BCDEF2345G 1234 5678 9012' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 1);
+  assert.equal(scan.classes.bank, 1);
+  assert.equal(scan.total, 2);
+  assert.equal(scan.strongCounts.pan, 1, 'the PAN promoted');
+  assert.equal(scan.strongCounts.bank, 1, 'the account promoted independently');
+  assert.equal(scan.strongTotal, 2);
+});
+
+test('PDF: the same PAN on separate pages merges per occurrence', async (t) => {
+  // PAN A typed bare on pages 1 and 3 — two occurrences. The OCR reads
+  // page 1's copy with keyword context (strong) and page 3's copy bare
+  // (weak): exactly one promotion, the other occurrence stays weak.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const page = (text) => `q BT /F1 12 Tf (${text}) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q`;
+  const s1 = page('BCDEF2345G');
+  const s2 = page('filler page two');
+  const s3 = page('BCDEF2345G');
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from(`1 0 obj\n<< /Length ${s1.length} >>\nstream\n${s1}\nendstream\nendobj\n`),
+    Buffer.from(`2 0 obj\n<< /Length ${s2.length} >>\nstream\n${s2}\nendstream\nendobj\n`),
+    Buffer.from(`3 0 obj\n<< /Length ${s3.length} >>\nstream\n${s3}\nendstream\nendobj\n%%EOF\n`),
+  ]);
+  const mixed = file('across.pdf', [bytes], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN BCDEF2345G', 1, 3, { typedText: 'BCDEF2345G' });
+    opts.onPage('nothing on page two', 2, 3, { typedText: 'filler page two' });
+    opts.onPage('BCDEF2345G', 3, 3, { typedText: 'BCDEF2345G' });
+    return { ok: true, pagesScanned: 3, totalPages: 3 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 2, 'two occurrences, one per page');
+  assert.equal(scan.total, 2);
+  assert.equal(scan.strongTotal, 1, 'only page one\'s occurrence merged to strong');
+});
+
+test('PDF: separator-only differences across layers are one occurrence', async (t) => {
+  // The typed layer wrote the card number with spaces; the OCR read it
+  // with hyphens. Identity folds separators — never digits, letters or
+  // check digits — so the pair is one occurrence, and the strongest
+  // evidence of the two carries. (Personnummer and hetu keep their
+  // century markers out of the fold; the monitor's detection scope never
+  // surfaces those classes, so their punctuation-sensitive matching is
+  // pinned where identity is defined — the merge-layer tests in
+  // pii.test.mjs construct them directly.)
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (4111 1111 1111 1111) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('card.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('4111-1111-1111-1111', 1, 1, { typedText: '4111 1111 1111 1111' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.creditcard, 1, 'one occurrence, not two');
+  assert.equal(scan.total, 1);
+  assert.equal(scan.strongTotal, 1);
+});
+
+test('PDF: promotions land in the partial snapshots and keep the arithmetic', async (t) => {
+  // Enforcement and events read the streaming snapshots, so the
+  // weak-to-strong promotion must be visible the page it happens — and
+  // every snapshot, partial or final, must keep total the sum of the
+  // class counts, strongTotal the sum of the strong counts, and each
+  // class's strong count at or under its count.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const page = (text) => `q BT /F1 12 Tf (${text}) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q`;
+  const s1 = page('BCDEF2345G');
+  const s2 = page('statement page two');
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from(`1 0 obj\n<< /Length ${s1.length} >>\nstream\n${s1}\nendstream\nendobj\n`),
+    Buffer.from(`2 0 obj\n<< /Length ${s2.length} >>\nstream\n${s2}\nendstream\nendobj\n%%EOF\n`),
+  ]);
+  const mixed = file('stream.pdf', [bytes], 'application/pdf');
+  const partials = [];
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN BCDEF2345G', 1, 2, { typedText: 'BCDEF2345G' });
+    opts.onPage('nothing personal here', 2, 2, { typedText: 'statement page two' });
+    return { ok: true, pagesScanned: 2, totalPages: 2 };
+  };
+  const scan = await SR.scanFiles([mixed], {
+    onProgress: (snap) => partials.push({
+      classes: { ...snap.classes },
+      strongCounts: { ...snap.strongCounts },
+      total: snap.total,
+      strongTotal: snap.strongTotal,
+    }),
+  });
+  // Every snapshot — the pre-OCR typed publish, each page, the resolve —
+  // keeps the arithmetic in lockstep.
+  for (const [i, p] of partials.entries()) {
+    const sum = Object.values(p.classes).reduce((a, b) => a + b, 0);
+    const strongSum = Object.values(p.strongCounts).reduce((a, b) => a + b, 0);
+    assert.equal(p.total, sum, `partial ${i}: total is the sum of the class counts`);
+    assert.equal(p.strongTotal, strongSum, `partial ${i}: strongTotal is the sum of the strong counts`);
+    for (const [klass, count] of Object.entries(p.classes)) {
+      assert.ok((p.strongCounts[klass] || 0) <= count, `partial ${i}: strong never exceeds count for ${klass}`);
+    }
+  }
+  // The promotion is visible mid-stream, not only in the final aggregate:
+  // some snapshot past the first page carries pan strong.
+  const promoted = partials.some((p) => (p.strongCounts.pan || 0) === 1 && (p.classes.pan || 0) === 1);
+  assert.ok(promoted, 'a partial snapshot shows the promoted PAN');
+  assert.equal(scan.classes.pan, 1);
+  assert.equal(scan.strongCounts.pan, 1, 'the promotion survived to the final aggregate');
+  assert.equal(scan.strongTotal, 1);
+});
+
 
 test('PDF: a letter with a logo on every page scans fully once the host covers it', async (t) => {
   // Six typed pages, each stream drawing a small letterhead logo: files.js

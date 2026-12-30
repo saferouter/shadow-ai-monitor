@@ -930,24 +930,44 @@
                 // the same text (mergeCounts' max would drop repeats).
                 // One exception: a page whose typed text rides along in
                 // its OCR render. That typed part was already counted
-                // from extraction, so detections are deduplicated by
+                // from extraction, so detections are merged by
                 // identifier identity, one-to-one: an OCR re-read of the
                 // typed PAN adds nothing, while every detection the
                 // typed layer cannot vouch for — a different PAN the
                 // raster holds, even one the OCR reads while fumbling
                 // the typed value — is kept and counted. Class-count
                 // subtraction would have erased it (a PAN lost to a
-                // fumbled PAN of the same class); identity never does,
-                // and this function only ever adds.
-                const kept = SR.dedupeDetections(
+                // fumbled PAN of the same class); identity never does.
+                //
+                // A matched pair is ONE occurrence counted once, with
+                // the strongest evidence either layer produced. The
+                // merge returns the kept (new) detections plus a
+                // promotion for every pair the OCR layer saw as strong
+                // while the typed side counted weak; the promotion
+                // upgrades the aggregate's strong side only — clamped to
+                // the class's weak slots, so a page re-scan whose
+                // context differs from the extraction-time count can
+                // never push strongCounts past counts — and lands
+                // before the snapshot below publishes, so enforcement
+                // and events see the promoted strength this page, not a
+                // page later or never. Counts and total are untouched
+                // by a promotion: the occurrence was already counted
+                // once. This function only ever adds.
+                const merged = SR.mergeLayerDetections(
                   SR.scanPIIItems(typeof pageText === 'string' ? pageText : ''),
                   meta && typeof meta.typedText === 'string' ? SR.scanPIIItems(meta.typedText) : null,
                 );
-                for (const item of kept) {
+                for (const item of merged.kept) {
                   result.counts[item.class] = (result.counts[item.class] || 0) + 1;
                   result.total += 1;
                   if (item.strength === 'strong') {
                     result.strongCounts[item.class] = (result.strongCounts[item.class] || 0) + 1;
+                    result.strongTotal += 1;
+                  }
+                }
+                for (const cls of merged.promotions) {
+                  if ((result.strongCounts[cls] || 0) < (result.counts[cls] || 0)) {
+                    result.strongCounts[cls] = (result.strongCounts[cls] || 0) + 1;
                     result.strongTotal += 1;
                   }
                 }
