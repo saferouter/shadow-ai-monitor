@@ -1432,7 +1432,7 @@ function handle(msg, sender, respond) {
     if (tabId != null && typeof chrome.tabs !== 'undefined' && chrome.tabs.sendMessage) {
       chrome.tabs.sendMessage(
         tabId,
-        { type: 'sam:ocr-pdf-page', job: msg.job, page: msg.page, totalPages: msg.totalPages, text: msg.text }
+        { type: 'sam:ocr-pdf-page', job: msg.job, page: msg.page, totalPages: msg.totalPages, text: msg.text, typed: msg.typed }
       ).catch(() => { /* tab gone: nothing consumes the page */ });
     }
     return;

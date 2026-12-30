@@ -258,9 +258,15 @@
       // image in ONE stream, where the text extraction reads its text
       // and the raster stays unread. Count the stream either way: the
       // caller then runs OCR (mixed, when text was found) or reports the
-      // file partly read. A vector-only `/Do` (a form watermark) costs
-      // one OCR pass whose operator-list check OCRs nothing.
-      if (/\/\S+\s+Do\b/.test(content) || /\bBI\b\s*(?:\/\S+\s+)*ID\b/.test(content)) {
+      // file partly read. An inline image's dictionary is `/Name value`
+      // pairs whose value may be a number (`/W 10`), a name, an array,
+      // or be absent; without the value shapes a real inline image never
+      // matches and passes as read. A vector-only `/Do` (a form
+      // watermark) now costs no OCR pass at all: the host judges each
+      // page by drawn image size and a decorated page's text layer
+      // stands for it.
+      if (/\/\S+\s+Do\b/.test(content)
+        || /\bBI\b\s*(?:\/[A-Za-z0-9#]+\s+(?:\[[^\]]*\]\s+|[^\s/[\]()<>{}]+\s+)?)*ID\b/.test(content)) {
         skipped.pdfImageStreams += 1;
       }
     }
@@ -916,21 +922,47 @@
           try {
             o = await SR.ocrRecognizeScannedPdf(file, {
               mixed,
-              onPage: (pageText, page, totalPages) => {
+              onPage: (pageText, page, totalPages, meta) => {
                 if (Number(page) > pagesRead) pagesRead = Number(page);
                 if (Number(totalPages) > 0) totalPagesKnown = Number(totalPages);
                 // Sum semantics, exactly like scanFiles merges files:
                 // each page's counts are new content, not a re-read of
                 // the same text (mergeCounts' max would drop repeats).
+                // One exception: a page whose typed text rides along in
+                // its OCR render. That typed part was already counted
+                // from extraction, so only what the OCR found beyond it
+                // is new — per class, never below zero. Subtraction can
+                // only shrink an inflated count, and the typed layer and
+                // the extraction read the same underlying text.
                 const found = SR.scanPII(typeof pageText === 'string' ? pageText : '');
-                for (const [klass, count] of Object.entries(found.counts || {})) {
+                const typedText = meta && typeof meta.typedText === 'string' ? meta.typedText : '';
+                let counts = found.counts;
+                let strongCounts = found.strongCounts;
+                let total = found.total || 0;
+                let strongTotal = found.strongTotal || 0;
+                if (typedText) {
+                  const typedFound = SR.scanPII(typedText);
+                  counts = {};
+                  for (const [klass, count] of Object.entries(found.counts || {})) {
+                    const extra = count - ((typedFound.counts && typedFound.counts[klass]) || 0);
+                    if (extra > 0) counts[klass] = extra;
+                  }
+                  strongCounts = {};
+                  for (const [klass, count] of Object.entries(found.strongCounts || {})) {
+                    const extra = count - ((typedFound.strongCounts && typedFound.strongCounts[klass]) || 0);
+                    if (extra > 0) strongCounts[klass] = extra;
+                  }
+                  total = Object.values(counts).reduce((a, b) => a + b, 0);
+                  strongTotal = Object.values(strongCounts).reduce((a, b) => a + b, 0);
+                }
+                for (const [klass, count] of Object.entries(counts || {})) {
                   result.counts[klass] = (result.counts[klass] || 0) + count;
                 }
-                result.total += found.total || 0;
-                for (const [klass, count] of Object.entries(found.strongCounts || {})) {
+                result.total += total;
+                for (const [klass, count] of Object.entries(strongCounts || {})) {
                   result.strongCounts[klass] = (result.strongCounts[klass] || 0) + count;
                 }
-                result.strongTotal += found.strongTotal || 0;
+                result.strongTotal += strongTotal;
                 // Coverage grows with each page actually read, so a
                 // partial snapshot reports the fraction read so far —
                 // not the whole file, not zero.

@@ -559,6 +559,83 @@ test('PDF: a same-stream image with no OCR client is reported partly read', asyn
   assert.ok(scan.skipped.pdfImageStreams >= 1, 'the same-stream image is named');
 });
 
+test('PDF: an identifier the OCR re-reads from its typed layer counts once', async (t) => {
+  // A stamped page: extraction read the typed PAN, and the OCR render
+  // sees the same PAN again. The page marker carries the typed text, so
+  // the client subtracts it — one page, one PAN.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('stamp.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN ABCDE1234F', 1, 1, { typedText: 'PAN ABCDE1234F' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 1, 'the typed PAN is not counted twice');
+  assert.equal(scan.total, 1);
+});
+
+test('PDF: an OCR page counts what it found beyond its typed layer', async (t) => {
+  // The render's raster held a second PAN the extraction never saw:
+  // after subtracting the typed layer, the extra identifier survives.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('stamp.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN ABCDE1234F PAN XYZZZ2222X', 1, 1, { typedText: 'PAN ABCDE1234F' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 2, 'the raster PAN is new content and counts');
+});
+
+test('PDF: a letter with a logo on every page scans fully once the host covers it', async (t) => {
+  // Six typed pages, each stream drawing a small letterhead logo: files.js
+  // starts the OCR job because streams draw raster, and the host's page
+  // accounting (text layers for decorated pages, the classify walk past
+  // the stopping rule) reports every page read. Coverage follows it — the
+  // letter is not partly unread for its stationery.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const page = (n) => zlib.deflateSync(Buffer.from(
+    `q BT /F1 12 Tf (Meeting notes page ${n} nothing personal) Tj ET Q q 60 0 0 20 480 700 cm /Im0 Do Q`
+  ));
+  const parts = [Buffer.from('%PDF-1.4\n')];
+  for (let n = 1; n <= 6; n++) {
+    const body = page(n);
+    parts.push(Buffer.from(`${n} 0 obj\n<< /Length ${body.length} >> /Filter /FlateDecode\nstream\n`), body, Buffer.from('\nendstream\nendobj\n'));
+  }
+  parts.push(Buffer.from('%%EOF\n'));
+  const letter = file('letter.pdf', parts, 'application/pdf');
+  let jobs = 0;
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    jobs += 1;
+    return { ok: true, pagesScanned: 6, totalPages: 6 };
+  };
+  const scan = await SR.scanFiles([letter]);
+  assert.equal(jobs, 1, 'the raster draws still start the OCR job');
+  assert.equal(scan.unscannedFiles, 0, 'the host covered every page');
+  assert.equal(scan.scannedBytes, letter.size);
+  assert.deepEqual(scan.skipped, {});
+});
+
+test('PDF: an inline image beside text keeps the file partly read', async () => {
+  // The inline dictionary carries numeric values (/W 10 /H 10): a real
+  // inline image. The stream counts as image-bearing, so without an OCR
+  // client the raster never passes as read.
+  const combined = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q BI /W 10 /H 10 /BPC 8 /CS /G /F /AHx ID 00112233445566778899aabbccddeeff EI Q';
+  const inline = file('inline.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  const scan = await SR.scanFiles([inline]);
+  assert.equal(scan.classes.pan, 1, 'the typed text was read');
+  assert.equal(scan.unscannedFiles, 1, 'the inline raster keeps the file from passing as fully read');
+  assert.ok(scan.skipped.pdfImageStreams >= 1, 'the inline image is named');
+});
+
 test('PDF: a mixed document with an uncompressed image page still triggers OCR', async (t) => {
   t.after(() => { delete SR.ocrRecognizeScannedPdf; });
   const textPage = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q';

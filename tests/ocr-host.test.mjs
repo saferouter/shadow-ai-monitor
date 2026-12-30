@@ -140,16 +140,23 @@ function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
                     page.getOperatorList = () => (pdf.opsError
                       ? Promise.reject(new Error(pdf.opsError))
                       : Promise.resolve({
-                          fnArray: opsFor(n).map((name) => sandbox.pdfjsLib.OPS[name]),
-                          argsArray: [],
+                          // An op is a name (no arguments — unmeasurable,
+                          // like an older renderer's bare op list) or
+                          // { name, args } for the area tests.
+                          fnArray: opsFor(n).map((op) => sandbox.pdfjsLib.OPS[typeof op === 'string' ? op : op.name]),
+                          argsArray: opsFor(n).map((op) => (typeof op === 'string' ? [] : op.args || [])),
                         }));
                   }
+                  if (pdf.view) page.view = pdf.view;
                   return Promise.resolve(page);
                 },
               }),
         };
       },
       OPS: {
+        save: 10,
+        restore: 11,
+        transform: 12,
         paintImageXObject: 85,
         paintImageXObjectRepeat: 86,
         paintInlineImageXObject: 87,
@@ -357,7 +364,7 @@ test('a one-page scanned ID is read whole and the document is released', async (
   // The page's text streamed to the client the moment it was read. (The
   // message crosses the vm realm, so copy it into plain objects first.)
   assert.deepEqual(pages(state).map((m) => ({ ...m })), [
-    { type: 'sam:ocr-pdf-page', job: 'j1', page: 1, totalPages: 1, text: PAN },
+    { type: 'sam:ocr-pdf-page', job: 'j1', page: 1, totalPages: 1, text: PAN, typed: null },
   ]);
   // The wasm image decoders (CCITT/JBIG2/JPEG-2000) must be wired to the
   // packaged files — without them a scanned page renders BLANK, which
@@ -419,12 +426,138 @@ test('a typed mixed page that paints an image is OCRd too', async () => {
   assert.equal(resp.pagesScanned, 2);
   assert.equal(state.pdf.rendered, 1, 'the image-bearing typed page was rendered');
   assert.equal(state.engines[0].recognizeCalls.length, 1, 'the image-bearing typed page was OCRd');
-  // The OCR text streams like any scanned page (its typed part was already
-  // counted from extraction), and the clean typed page still skips.
-  assert.deepEqual(pages(state).map((m) => ({ page: m.page, text: m.text })), [
-    { page: 1, text: 'PAN BCDEF2345G' },
-    { page: 2, text: '' },
+  // The OCR text streams like any scanned page — alongside the typed
+  // text the render includes, which the client already counted from
+  // extraction and subtracts — and the clean typed page still skips.
+  assert.deepEqual(pages(state).map((m) => ({ page: m.page, text: m.text, typed: m.typed })), [
+    { page: 1, text: 'PAN BCDEF2345G', typed: 'Page 1' },
+    { page: 2, text: '', typed: null },
   ]);
+});
+
+test('a typed page with only a small logo keeps its text layer', async () => {
+  // A letterhead logo is drawn a fraction of the page: decoration, not
+  // content. The page's text layer stands for it — no render, no OCR —
+  // and the following scanned page is the only one that renders.
+  const logo = [
+    { name: 'transform', args: [60, 0, 0, 20, 480, 700] },
+    { name: 'paintImageXObject', args: ['Im0', 240, 80] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 2,
+      textPages: { 1: 'typed one' },
+      ops: { 1: logo },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'logo1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the logo page was not rendered');
+  assert.deepEqual(pages(state).map((m) => ({ page: m.page, text: m.text, typed: m.typed })), [
+    { page: 1, text: '', typed: null },
+    { page: 2, text: 'PAN BCDEF2345G', typed: null },
+  ]);
+  assert.equal(resp.pagesScanned, 2);
+});
+
+test('a typed letter with a logo on every page is covered whole', async () => {
+  // Six typed pages, each carrying a letterhead logo: nothing paints a
+  // large image, so nothing renders and nothing is OCRd; the classify
+  // walk past the page cap covers the rest. The job reports the whole
+  // document read — a letter is not partly unread for its stationery.
+  // Page 1 also nests a full-page transform inside q/Q to prove the
+  // transform stack pops back before the logo's own transform.
+  const logo = [
+    { name: 'transform', args: [60, 0, 0, 20, 480, 700] },
+    { name: 'paintImageXObject', args: ['Im0', 240, 80] },
+  ];
+  const textPages = {};
+  const ops = {};
+  for (let n = 1; n <= 6; n++) {
+    textPages[n] = 'letter page ' + n;
+    ops[n] = n === 1
+      ? ['save', { name: 'transform', args: [612, 0, 0, 792, 0, 0] }, 'restore', ...logo]
+      : logo;
+  }
+  const { state, send } = makeHost({
+    pdf: { numPages: 6, textPages, ops, view: [0, 0, 612, 792] },
+    autoText: () => 'nothing personal here',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'letter1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.pagesScanned, 6, 'every page is covered by its text layer');
+  assert.equal(state.pdf.rendered, 0, 'a decorated page costs no render');
+  assert.equal(state.engines[0].recognizeCalls.length, 0, 'a decorated page costs no OCR');
+});
+
+test('pages past the stopping rule are covered when a mixed document types them', async () => {
+  // Pages 1-2 are image-only and hold no identifiers: the stopping rule
+  // ends OCR there. Pages 3-5 are typed with a small logo — extraction
+  // read them, and the classify walk counts them read; coverage follows.
+  const logo = [
+    { name: 'transform', args: [60, 0, 0, 20, 480, 700] },
+    { name: 'paintImageXObject', args: ['Im0', 240, 80] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 5,
+      textPages: { 3: 'typed three', 4: 'typed four', 5: 'typed five' },
+      ops: { 3: logo, 4: logo, 5: logo },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => '',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'mix4', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 2, 'only the two scanned pages rendered');
+  assert.equal(resp.pagesScanned, 5, 'the typed pages past the stop are covered');
+});
+
+test('a scan past the stopping rule still reads as unread', async () => {
+  // Page 3 carries a full-page scan: the classify walk stops there —
+  // everything past a page the job could not read stays uncounted, so
+  // the file remains visibly partly unread. The typed page after the
+  // scan is not claimed as covered either (contiguous accounting).
+  const scan = [
+    { name: 'transform', args: [612, 0, 0, 792, 0, 0] },
+    { name: 'paintImageXObject', args: ['Im0', 2550, 3300] },
+  ];
+  const logo = [
+    { name: 'transform', args: [60, 0, 0, 20, 480, 700] },
+    { name: 'paintImageXObject', args: ['Im0', 240, 80] },
+  ];
+  const { send } = makeHost({
+    pdf: {
+      numPages: 5,
+      textPages: { 3: 'typed three', 4: 'typed four', 5: 'typed five' },
+      ops: { 3: scan, 4: logo, 5: logo },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => '',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'mix5', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.pagesScanned, 2, 'the full-page scan past the stop is not claimed as read');
+});
+
+test('an unmeasurable op list keeps the fail-toward-OCR behavior', async () => {
+  // An op list without arguments (an older renderer, an unexpected
+  // shape) cannot size the raster: the typed page is treated as
+  // image-bearing and OCRd, as before the drawn-area test existed.
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 2,
+      textPages: { 1: 'Page 1', 2: 'Page 2' },
+      ops: { 1: ['paintImageXObject'] },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'mix7', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the unmeasurable page was rendered');
 });
 
 test('a typed mixed page the renderer cannot inspect is OCRd too', async () => {

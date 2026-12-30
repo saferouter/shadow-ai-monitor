@@ -476,7 +476,7 @@
           const total = Number(m && m.totalPages) || 0;
           if (total > 0) state.totalPages = total;
           arm(); // a page that arrived is proof of life
-          try { onPage(typeof m.text === 'string' ? m.text : '', page, total); } catch (e) { /* the caller's own bookkeeping */ }
+          try { onPage(typeof m.text === 'string' ? m.text : '', page, total, m.typed ? { typedText: m.typed } : undefined); } catch (e) { /* the caller's own bookkeeping */ }
         });
       }
       arm();

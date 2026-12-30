@@ -173,7 +173,7 @@
   // deadline — keeps the identifiers of every page actually read instead
   // of losing them with the reply. Best effort: a missing relay must
   // never fail a job (the final reply still carries the coverage counts).
-  function emitPage(msg, page, totalPages, text) {
+  function emitPage(msg, page, totalPages, text, typed) {
     try {
       chrome.runtime.sendMessage({
         type: 'sam:ocr-pdf-page',
@@ -181,6 +181,10 @@
         page,
         totalPages,
         text,
+        // A mixed page that was OCRd carries the typed text its render
+        // includes; the client already counted it from extraction and
+        // subtracts it here (null when the page had no text layer).
+        typed: typeof typed === 'string' && typed ? typed : null,
       });
     } catch (e) { /* no relay path: page text stays with the host */ }
   }
@@ -282,14 +286,18 @@
         };
         // A typed page in a mixed PDF can still carry raster content — a
         // scanned ID under a page stamp is the classic case — so a text
-        // layer alone must not let a page pass as read. The operator list
-        // tells the two apart: any image-painting op sends the page through
-        // OCR as well (its typed text was counted from extraction; the OCR
-        // adds the raster part — a repeated page stamp inflates a count,
-        // never hides one). When the operator list cannot be read at all —
-        // an unexpected renderer, an op-list failure — the page is treated
-        // as image-bearing: OCR costs a render, passing unread costs the
-        // finding.
+        // layer alone must not let a page pass as read. But most raster on
+        // typed pages is decoration: a letterhead logo, a signature image.
+        // The operator list tells the two apart by drawn size: pdf.js
+        // paints every image into the unit square under the current
+        // transform, so an op's drawn area is the transform's determinant
+        // in user-space units — a fraction of the page for a logo, the
+        // whole page for a scan. Only a large image sends the page through
+        // OCR; a decorated page's text layer stands for it. When the
+        // operator list cannot be read at all — an unexpected renderer, an
+        // op-list failure, an image op without measurable arguments — the
+        // page is treated as image-bearing: OCR costs a render, passing
+        // unread costs the finding.
         const IMAGE_OP_NAMES = [
           'paintImageXObject', 'paintImageXObjectRepeat',
           'paintInlineImageXObject', 'paintInlineImageXObjectGroup',
@@ -302,25 +310,64 @@
           const ids = IMAGE_OP_NAMES.map((name) => OPS[name]).filter((id) => typeof id === 'number');
           return new Set(ids);
         };
-        const pageHasImageOps = async (page, n) => {
+        // A quarter of the page drawn as raster is scanned content — a
+        // cover sheet, a photo, a pasted scan. Below that, decoration.
+        const PDF_PAGE_IMAGE_AREA = 0.25;
+        const mul2d = (m, t) => [
+          m[0] * t[0] + m[1] * t[2], m[0] * t[1] + m[1] * t[3],
+          m[2] * t[0] + m[3] * t[2], m[2] * t[1] + m[3] * t[3],
+          m[4] * t[0] + m[5] * t[2] + t[4], m[4] * t[1] + m[5] * t[3] + t[5],
+        ];
+        // Fraction of the page covered by drawn raster, or null when the
+        // page's raster cannot be measured (fail toward image-bearing).
+        const pageImageArea = async (page, n) => {
+          const OPS = globalThis.pdfjsLib && globalThis.pdfjsLib.OPS;
           const ids = imageOpIds();
-          if (!ids) return true;
-          if (typeof page.getOperatorList !== 'function') return true;
+          if (!ids || !OPS) return null;
+          if (typeof page.getOperatorList !== 'function') return null;
           try {
             const ops = await pdfStep(page.getOperatorList(), deadline, 'ops ' + n);
             const fns = (ops && ops.fnArray) || [];
-            return fns.some((fn) => ids.has(fn));
+            const argsList = (ops && ops.argsArray) || [];
+            let ctm = [1, 0, 0, 1, 0, 0];
+            const stack = [];
+            let drawn = 0;
+            for (let i = 0; i < fns.length; i++) {
+              const fn = fns[i];
+              const a = argsList[i] || [];
+              if (fn === OPS.save) stack.push(ctm);
+              else if (fn === OPS.restore) ctm = stack.pop() || ctm;
+              else if (fn === OPS.transform && a.length >= 6) ctm = mul2d(ctm, a);
+              else if (ids.has(fn)) {
+                // An image op with no arguments carries nothing measurable
+                // — treat the page as image-bearing rather than guess.
+                if (!a.length) return null;
+                drawn += Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]);
+              }
+            }
+            const view = Array.isArray(page.view) ? page.view : null;
+            const pageArea = view ? Math.abs((view[2] - view[0]) * (view[3] - view[1])) : 0;
+            if (!pageArea) return drawn > 0 ? null : 0;
+            return drawn / pageArea;
           } catch (e) {
             if (e && e.deadline) throw e;
-            return true; // unreadable op list: fail toward OCR
+            return null; // unreadable op list: fail toward OCR
           }
+        };
+        // True when the page paints raster large enough to be its own
+        // content — the thing a text layer cannot stand in for.
+        const pageLargeImage = async (page, n) => {
+          const fraction = await pageImageArea(page, n);
+          return fraction == null || fraction >= PDF_PAGE_IMAGE_AREA;
         };
         // A mixed PDF already had its typed pages read by the content
         // script's stream extractor. Its pages that carry a real text
         // layer are therefore skipped here (an empty page marker still
         // streams so coverage advances), while image-only pages are
         // rendered and OCR'd — no typed-page identifier is counted twice.
-        // A typed page that also paints images is OCRd too (see above).
+        // A typed page that also paints a large image is OCRd too (see
+        // above); the page marker then carries the typed text so the
+        // client can subtract the part it already counted.
         const textLayer = async (page, n) => {
           if (typeof page.getTextContent !== 'function') return null;
           try {
@@ -361,14 +408,19 @@
           const page = await pdfStep(doc.getPage(n), deadline, 'page ' + n);
           let pageContent = null;
           let fromTextLayer = false;
+          let typedText = null;
           if (mixed) {
             pageContent = await textLayer(page, n);
             fromTextLayer = Boolean(pageContent);
-            // A typed page that also paints images is OCRd: the text layer
-            // was counted from extraction, but the raster content under it
-            // only exists in the render.
-            if (fromTextLayer && (await pageHasImageOps(page, n))) {
+            // A typed page that also paints a large image is OCRd: the
+            // text layer covers the typing, but the raster under it is
+            // the page's content. The typed text rides along in the
+            // render, so the page marker carries it — the client already
+            // counted it from extraction and subtracts it here, keeping
+            // one page's identifier at one count.
+            if (fromTextLayer && (await pageLargeImage(page, n))) {
               fromTextLayer = false;
+              typedText = pageContent;
               pageContent = null;
             }
           }
@@ -376,7 +428,7 @@
           pagesScanned = n;
           // A text-layer page's text was already counted from the
           // extracted content; stream only an empty marker for coverage.
-          emitPage(msg, n, total, fromTextLayer ? '' : pageContent);
+          emitPage(msg, n, total, fromTextLayer ? '' : pageContent, typedText);
           if (fromTextLayer) {
             // Typed pages cost no OCR: do not let them count toward the
             // clean-page stop and hide a scanned page later in the file.
@@ -386,6 +438,29 @@
           }
           cleanRun = hits(pageContent) ? 0 : cleanRun + 1;
           if (cleanRun >= PDF_CLEAN_STOP) break;
+        }
+        // Coverage honesty for mixed documents: the pages the stopping
+        // rule never reached were still read by the content script's
+        // extraction when they carry typed text and no large raster — a
+        // six-page letter with a logo on every page must not read as
+        // partly unread because OCR stopped at page two. Classify the
+        // rest cheaply (operator lists only: no render, no OCR) and count
+        // the decorated pages as read. The first page that truly holds a
+        // large unread raster — or the first classifier failure, a
+        // deadline among them — ends the walk: everything past it stays
+        // uncounted, which can only over-report unread, never hide.
+        if (mixed && pagesScanned < total) {
+          for (let n = pagesScanned + 1; n <= total; n++) {
+            let fraction = null;
+            try {
+              const page = await pdfStep(doc.getPage(n), deadline, 'page ' + n);
+              fraction = await pageImageArea(page, n);
+            } catch (e) {
+              break;
+            }
+            if (fraction == null || fraction >= PDF_PAGE_IMAGE_AREA) break;
+            pagesScanned = n;
+          }
         }
         return { ok: true, pagesScanned, totalPages: total, ms: Date.now() - started };
       } finally {
