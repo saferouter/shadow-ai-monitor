@@ -139,7 +139,11 @@ function makeHost({ deadlineMs, firstInitSlow, autoText, pdf } = {}) {
                   if (!pdf.opsMissing) {
                     page.getOperatorList = () => (pdf.opsError
                       ? Promise.reject(new Error(pdf.opsError))
-                      : Promise.resolve({
+                      : Promise.resolve(pdf.malformedOps
+                        // An op list that is not an object with arrays —
+                        // an older renderer's junk, a truncated reply.
+                        ? { fnArray: null, argsArray: null }
+                        : {
                           // An op is a name (no arguments — unmeasurable,
                           // like an older renderer's bare op list) or
                           // { name, args } for the area tests.
@@ -869,4 +873,380 @@ test('an image mask group is sized by its largest member', async () => {
   const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'mask2', mixed: true });
   assert.equal(resp.ok, true);
   assert.equal(state.pdf.rendered, 1, 'a 200x200 member is not stationery');
+});
+
+test('overlapping images cover once, not twice', async () => {
+  // Two identical full-page scans on one page: a summed area would read
+  // 200% of the page; the coverage grid is a union and stays within it.
+  // Either draw alone is content, so the page is OCRd — and the reply's
+  // diagnostic fraction never leaves the page's bounds.
+  const scan = [
+    { name: 'transform', args: [612, 0, 0, 792, 0, 0] },
+    { name: 'paintImageXObject', args: ['Im0', 2550, 3300] },
+    { name: 'paintImageXObject', args: ['Im1', 2550, 3300] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: scan },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'overlap1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the overlap is content');
+  assert.ok(resp.rasterFraction > 0.9 && resp.rasterFraction <= 1,
+    `union coverage stays within the page: ${resp.rasterFraction}`);
+});
+
+test('two half-page images side by side cover about half the page twice over', async () => {
+  // The union semantics made visible: two DISJOINT half-page draws cover
+  // the whole page once — a summed estimate would say 100%, the union says
+  // ~100%; two draws covering the SAME half would have said 100% under a
+  // sum and ~50% here. Both draws are content either way; the fraction is
+  // the honest part.
+  const half = (x) => [
+    { name: 'transform', args: [306, 0, 0, 792, x, 0] },
+    { name: 'paintImageXObject', args: ['Im0', 1275, 3300] },
+  ];
+  const { send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: [...half(0), ...half(306)] },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'overlap2', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.ok(resp.rasterFraction > 0.9, `disjoint halves cover the page: ${resp.rasterFraction}`);
+});
+
+test('a repeat op is content whatever its bitmap size', async () => {
+  // paintImageXObjectRepeat tiles an extent the op list does not name:
+  // the draw's reach is unbounded, so it fails toward content even though
+  // the bitmap itself is tiny.
+  const repeat = [
+    { name: 'transform', args: [20, 0, 0, 20, 0, 700] },
+    { name: 'paintImageXObjectRepeat', args: ['Im0', 24, 24, 24, 0] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: repeat },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'repeat1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the unbounded tiling was inspected');
+});
+
+test('an image drawn mostly outside the page is judged by its visible part', async () => {
+  // A stationery-sized bitmap blown up to forty times the page area but
+  // positioned so only a sliver is inside the crop box: the visible part
+  // is what a viewer shows, and the sliver is under the decoration floor.
+  // A bitmap too big for stationery would still be caught by the pixel
+  // axis — this one is 96x32.
+  const offPage = [
+    { name: 'transform', args: [4920, 0, 0, 1640, -20000, -30000] },
+    { name: 'paintImageXObject', args: ['Im0', 96, 32] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: offPage },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'nothing personal',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'clip1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 0, 'the visible sliver is stationery');
+  assert.ok(resp.rasterFraction <= 0.05, `the sliver does not read as a full page: ${resp.rasterFraction}`);
+});
+
+test('a full-page image hanging off the page is still content', async () => {
+  // The complement: a page-sized scan positioned half off the page. Its
+  // visible part covers most of the crop box — content by area, and its
+  // bitmap is far past the pixel floor anyway.
+  const offPage = [
+    { name: 'transform', args: [612, 0, 0, 792, -400, -500] },
+    { name: 'paintImageXObject', args: ['Im0', 2550, 3300] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: offPage },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'clip2', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the half-visible scan was inspected');
+});
+
+test('deeply nested save and restore pops back to the page transform', async () => {
+  // Real stamp streams nest q/Q several layers deep around a small draw;
+  // the CTM must unwind to what the page's own transform says, not
+  // inherit a full-page scale from an enclosing group.
+  const nested = ['save', 'save', 'save',
+    { name: 'transform', args: [612, 0, 0, 792, 0, 0] },
+    'restore',
+    { name: 'transform', args: [612, 0, 0, 792, 0, 0] },
+    'restore',
+    { name: 'transform', args: [60, 0, 0, 20, 480, 700] },
+    { name: 'paintImageXObject', args: ['Im0', 240, 80] },
+    'restore'];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: nested },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'nothing personal',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'nest1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 0, 'the nested logo stayed stationery');
+  assert.equal(resp.rasterDecorated, 1);
+});
+
+test('an absurd save stack is malformed, not stationery', async () => {
+  // A stream that saves without restoring forever is not a real page:
+  // past the depth cap the op list is treated as unmeasurable and the
+  // page goes through OCR.
+  const ops1 = [];
+  for (let i = 0; i < 600; i++) ops1.push('save');
+  ops1.push({ name: 'transform', args: [60, 0, 0, 20, 480, 700] });
+  ops1.push({ name: 'paintImageXObject', args: ['Im0', 240, 80] });
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: ops1 },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'nest2', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the malformed nesting failed toward OCR');
+});
+
+test('a rotated page measures by area, not orientation', async () => {
+  // /Rotate 90 turns the viewport, not the crop box's area: the same
+  // logo fixture classifies the same way on a rotated page.
+  const logo = [
+    { name: 'transform', args: [60, 0, 0, 20, 480, 700] },
+    { name: 'paintImageXObject', args: ['Im0', 240, 80] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 2,
+      textPages: { 1: 'typed one' },
+      ops: { 1: logo },
+      view: [0, 0, 612, 792],
+      rotate: 90,
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'rot1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'page two (the scanned page) rendered; the rotated logo page did not');
+});
+
+test('a page whose crop box is smaller than its media box measures by the crop box', async () => {
+  // pdf.js's page.view IS the effective visible rect (the crop box the
+  // renderer displays). A logo drawn at 60x20 units on a 300x400 crop box
+  // covers a larger fraction of the visible page than on A4 — here still
+  // under the floor; a draw big in media-box terms but tiny in the
+  // visible box would be judged by the box that matters.
+  const logo = [
+    { name: 'transform', args: [40, 0, 0, 14, 240, 380] },
+    { name: 'paintImageXObject', args: ['Im0', 160, 56] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: logo },
+      view: [0, 0, 300, 400],
+    },
+    autoText: () => 'nothing personal',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'crop1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 0, 'the logo is stationery on the visible page too');
+  // 560 / 120000 = 0.47% of the crop box.
+  assert.ok(resp.rasterFraction < 0.02 && resp.rasterFraction > 0,
+    `coverage is measured against the crop box: ${resp.rasterFraction}`);
+});
+
+test('mirrored and non-uniform transforms keep the same classification', async () => {
+  // A negative determinant (mirror) and a squashed scale change the
+  // picture, not the area: the mirrored logo stays stationery and a
+  // mirrored scan stays content.
+  const mirroredLogo = [
+    { name: 'transform', args: [-60, 0, 0, 20, 540, 700] },
+    { name: 'paintImageXObject', args: ['Im0', 240, 80] },
+  ];
+  const squashedScan = [
+    { name: 'transform', args: [612, 0, 0, 100, 0, 300] },
+    { name: 'paintImageXObject', args: ['Im1', 2550, 3300] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: [...mirroredLogo, ...squashedScan] },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'mirror1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the mirrored scan was inspected');
+});
+
+test('an exploding transform never reads as stationery', async () => {
+  // Extremely large values overflow to Infinity in the determinant and
+  // the bounds; a NaN would compare false against every floor and
+  // silently classify as stationery. The guards fail toward content.
+  const huge = [
+    { name: 'transform', args: [1e300, 0, 0, 1e300, 0, 0] },
+    { name: 'paintImageXObject', args: ['Im0', 240, 80] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: huge },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'huge1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the unmeasurable draw was inspected');
+});
+
+test('a transform that poisons the matrix with NaN fails toward content', async () => {
+  // 0 * Infinity is NaN: a degenerate transform pair can poison every
+  // later comparison. The page must be treated as image-bearing.
+  const poison = [
+    { name: 'transform', args: [Infinity, 0, 0, Infinity, 0, 0] },
+    { name: 'transform', args: [0, 0, 0, 0, 0, 0] },
+    { name: 'paintImageXObject', args: ['Im0', 240, 80] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: poison },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'nan1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the poisoned matrix was inspected');
+});
+
+test('a tiny image mask alone is stationery', async () => {
+  // A small stamp mask with a measurable bitmap: decoration on both axes,
+  // the text layer stands.
+  const mask = [
+    { name: 'transform', args: [50, 0, 0, 16, 480, 700] },
+    { name: 'paintImageMaskXObject', args: [{ width: 100, height: 32 }] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: mask },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'nothing personal',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'mask3', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 0, 'the small mask is stationery');
+  assert.equal(resp.rasterDecorated, 1);
+});
+
+test('a decoration-sized inline image is stationery', async () => {
+  // Inline images carry their bitmap in the op arguments: a 64x64 inline
+  // icon drawn small is stationery like any logo.
+  const inline = [
+    { name: 'transform', args: [40, 0, 0, 40, 500, 700] },
+    { name: 'paintInlineImageXObject', args: [{ width: 64, height: 64 }] },
+  ];
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: inline },
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'nothing personal',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'inline1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 0, 'the inline icon is stationery');
+});
+
+test('a malformed op list fails toward OCR, not toward clean', async () => {
+  // An op list that is not an object with a fnArray is unmeasurable —
+  // treating it as "no raster" would let an unreadable page pass as read.
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      malformedOps: true,
+      view: [0, 0, 612, 792],
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  const resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'bad1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 1, 'the malformed list was treated as image-bearing');
+});
+
+test('a page with no view and no raster is covered by its text layer', async () => {
+  // Without page bounds the coverage fraction is unknown, but a page that
+  // draws no images has nothing the text layer cannot vouch for — while a
+  // page whose image ops carry no arguments stays unmeasurable and is
+  // OCRd, as the fail-safe requires.
+  const { state, send } = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+    },
+    autoText: () => 'nothing personal',
+  });
+  let resp = await send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'noview1', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(state.pdf.rendered, 0, 'no raster: the text layer stands');
+
+  const withBareOps = makeHost({
+    pdf: {
+      numPages: 1,
+      textPages: { 1: 'typed one' },
+      ops: { 1: ['paintImageXObject', 'paintInlineImageXObjectGroup'] },
+    },
+    autoText: () => 'PAN BCDEF2345G',
+  });
+  resp = await withBareOps.send({ type: 'sam:ocr-pdf', pdf: PDF_B64, job: 'noview2', mixed: true });
+  assert.equal(resp.ok, true);
+  assert.equal(withBareOps.state.pdf.rendered, 1, 'argument-less image ops stay unmeasurable');
 });

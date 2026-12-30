@@ -354,20 +354,49 @@
           m[2] * t[0] + m[3] * t[2], m[2] * t[1] + m[3] * t[3],
           m[4] * t[0] + m[5] * t[2] + t[4], m[4] * t[1] + m[5] * t[3] + t[5],
         ];
+        // The unit square an image op paints, under a CTM, covers the
+        // axis-aligned box these four corners span (a rotated or mirrored
+        // draw may exceed its true area there — an overestimate, which for
+        // the content/stationery decision errs the safe way).
+        const squareBounds = (m) => {
+          const xs = [m[4], m[0] + m[4], m[2] + m[4], m[0] + m[2] + m[4]];
+          const ys = [m[5], m[1] + m[5], m[3] + m[5], m[1] + m[3] + m[5]];
+          return [
+            Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys),
+          ];
+        };
         // The page's raster, measured from its operator list:
         //   null                       — the raster cannot be measured at all
-        //                                (unreadable op list, an image op
-        //                                without arguments): fail toward
-        //                                content, never guess stationery;
+        //                                (unreadable or malformed op list, an
+        //                                image op without arguments, page
+        //                                bounds unknown while raster is
+        //                                drawn, a save/restore stack gone
+        //                                absurd): fail toward content, never
+        //                                guess stationery;
         //   { draws: 0 }               — no raster on the page;
-        //   { draws, fraction, decor } — draws image ops, the drawn area as
-        //                                a fraction of the page (summed, so
-        //                                overlaps may double-count — the
-        //                                number is diagnostic; the
-        //                                decoration decision is per draw),
-        //                                and whether EVERY draw is small
-        //                                enough on both axes to be
-        //                                stationery.
+        //   { draws, fraction, decor } — draws image ops, the page area their
+        //                                visible extents cover (a coarse
+        //                                union on a 32×32 grid over the
+        //                                effective page rect, so overlapping
+        //                                draws never stack, null when the
+        //                                page bounds are unknown), and
+        //                                whether EVERY draw is small enough
+        //                                on both axes to be stationery.
+        //
+        // Geometry discipline: the page rect is pdf.js's `view` — the
+        // crop box the renderer actually displays (rotation does not change
+        // its area, so /Rotate pages measure identically). Each draw's
+        // visible area is its bounds CLIPPED to that rect, so an image
+        // mostly outside the page is judged by the sliver a viewer would
+        // show, and the coverage never counts area the page does not have.
+        // Every intermediate value is finite-checked: a malformed or
+        // exploded transform can produce NaN/Infinity, and a NaN compares
+        // false against every floor — which would silently class a broken
+        // matrix as stationery. Non-finite geometry therefore fails toward
+        // content, as does a repeat op (paintImageXObjectRepeat and its
+        // mask twin tile an unbounded extent the op list does not name).
+        const PDF_MAX_Q_DEPTH = 512;
+        const PDF_COVERAGE_GRID = 32;
         const pageRaster = async (page, n) => {
           const OPS = globalThis.pdfjsLib && globalThis.pdfjsLib.OPS;
           const ids = imageOpIds();
@@ -375,42 +404,96 @@
           if (typeof page.getOperatorList !== 'function') return null;
           try {
             const ops = await pdfStep(page.getOperatorList(), deadline, 'ops ' + n);
-            const fns = (ops && ops.fnArray) || [];
-            const argsList = (ops && ops.argsArray) || [];
+            // A malformed op list is not an empty one: without a real
+            // fnArray nothing here is measurable.
+            if (!ops || !Array.isArray(ops.fnArray)) return null;
+            const fns = ops.fnArray;
+            const argsList = Array.isArray(ops.argsArray) ? ops.argsArray : [];
+            const view = Array.isArray(page.view) && page.view.length >= 4
+              && page.view.every(Number.isFinite) ? page.view : null;
+            let pageArea = 0;
+            let viewMinX = 0;
+            let viewMinY = 0;
+            let spanX = 0;
+            let spanY = 0;
+            if (view) {
+              viewMinX = Math.min(view[0], view[2]);
+              viewMinY = Math.min(view[1], view[3]);
+              spanX = Math.abs(view[2] - view[0]);
+              spanY = Math.abs(view[3] - view[1]);
+              pageArea = spanX * spanY;
+              if (!Number.isFinite(pageArea) || pageArea <= 0) pageArea = 0;
+            }
+            const cells = pageArea > 0 ? new Uint8Array(PDF_COVERAGE_GRID * PDF_COVERAGE_GRID) : null;
             let ctm = [1, 0, 0, 1, 0, 0];
             const stack = [];
             let draws = 0;
-            let drawn = 0;
             let allDecor = true;
             for (let i = 0; i < fns.length; i++) {
               const fn = fns[i];
-              const a = argsList[i] || [];
-              if (fn === OPS.save) stack.push(ctm);
-              else if (fn === OPS.restore) ctm = stack.pop() || ctm;
+              const a = (Array.isArray(argsList) && argsList[i]) || [];
+              if (fn === OPS.save) {
+                stack.push(ctm);
+                if (stack.length > PDF_MAX_Q_DEPTH) return null; // malformed nesting
+              } else if (fn === OPS.restore) ctm = stack.pop() || ctm;
               else if (fn === OPS.transform && a.length >= 6) ctm = mul2d(ctm, a);
               else if (ids.has(fn)) {
                 // An image op with no arguments carries nothing measurable
                 // — treat the page as image-bearing rather than guess.
                 if (!a.length) return null;
-                const opArea = Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]);
-                drawn += opArea;
                 draws += 1;
                 const pixels = imageOpPixels(a);
+                const repeat = fn === OPS.paintImageXObjectRepeat
+                  || fn === OPS.paintImageMaskXObjectRepeat;
+                let visibleArea = 0;
+                let finite = false;
+                let bounds = null;
+                if (ctm.every(Number.isFinite)) {
+                  bounds = squareBounds(ctm);
+                  if (bounds.every(Number.isFinite)) finite = true;
+                }
+                if (finite) {
+                  const cx0 = Math.max(bounds[0], viewMinX);
+                  const cy0 = Math.max(bounds[1], viewMinY);
+                  const cx1 = Math.min(bounds[2], viewMinX + spanX);
+                  const cy1 = Math.min(bounds[3], viewMinY + spanY);
+                  if (cx1 > cx0 && cy1 > cy0) {
+                    visibleArea = (cx1 - cx0) * (cy1 - cy0);
+                    if (!Number.isFinite(visibleArea) || visibleArea < 0) visibleArea = 0;
+                  }
+                  if (cells && visibleArea > 0) {
+                    const gx0 = Math.max(0, Math.min(PDF_COVERAGE_GRID - 1, Math.floor(((cx0 - viewMinX) / spanX) * PDF_COVERAGE_GRID)));
+                    const gx1 = Math.max(0, Math.min(PDF_COVERAGE_GRID - 1, Math.floor(((cx1 - viewMinX) / spanX) * PDF_COVERAGE_GRID)));
+                    const gy0 = Math.max(0, Math.min(PDF_COVERAGE_GRID - 1, Math.floor(((cy0 - viewMinY) / spanY) * PDF_COVERAGE_GRID)));
+                    const gy1 = Math.max(0, Math.min(PDF_COVERAGE_GRID - 1, Math.floor(((cy1 - viewMinY) / spanY) * PDF_COVERAGE_GRID)));
+                    for (let gy = gy0; gy <= gy1; gy++) {
+                      const row = gy * PDF_COVERAGE_GRID;
+                      for (let gx = gx0; gx <= gx1; gx++) cells[row + gx] = 1;
+                    }
+                  }
+                }
                 // A draw is stationery only when measurable and small on
                 // both axes; one content-sized draw makes the page's
-                // raster meaningful, and an unmeasurable bitmap fails
-                // toward content.
-                if (pixels == null || pixels >= PDF_DECOR_MAX_PIXELS) allDecor = false;
-                const view = Array.isArray(page.view) ? page.view : null;
-                const pageArea = view ? Math.abs((view[2] - view[0]) * (view[3] - view[1])) : 0;
-                if (!pageArea || opArea / pageArea >= PDF_DECOR_MAX_AREA) allDecor = false;
+                // raster meaningful, and anything unmeasurable — bitmap
+                // size, geometry, the page rect itself — fails toward
+                // content.
+                if (!finite || repeat
+                  || pixels == null || pixels >= PDF_DECOR_MAX_PIXELS
+                  || pageArea <= 0
+                  || visibleArea / pageArea >= PDF_DECOR_MAX_AREA) {
+                  allDecor = false;
+                }
               }
             }
-            const view = Array.isArray(page.view) ? page.view : null;
-            const pageArea = view ? Math.abs((view[2] - view[0]) * (view[3] - view[1])) : 0;
+            let fraction = null;
+            if (cells) {
+              let marked = 0;
+              for (let i = 0; i < cells.length; i++) marked += cells[i];
+              fraction = marked / cells.length;
+            }
             if (draws === 0) return { draws: 0, fraction: 0, decor: false };
-            if (!pageArea) return null; // raster drawn, page bounds unknown: unmeasurable
-            return { draws, fraction: drawn / pageArea, decor: allDecor };
+            if (pageArea <= 0) return null; // raster drawn, page bounds unknown: unmeasurable
+            return { draws, fraction, decor: allDecor };
           } catch (e) {
             if (e && e.deadline) throw e;
             return null; // unreadable op list: fail toward OCR
@@ -468,6 +551,7 @@
         let rasterInspected = 0;   // pages read through the engine (their raster inspected)
         let rasterUninspected = 0; // typed pages known to bear content raster, not looked at
         let rasterDecorated = 0;   // decoration draws skipped by classification
+        let rasterFraction = 0;    // largest classified page coverage (diagnostic, 0..1)
         for (let n = 1; n <= total; n++) {
           const page = await pdfStep(doc.getPage(n), deadline, 'page ' + n);
           let pageContent = null;
@@ -489,6 +573,9 @@
               const raster = await pageRaster(page, n);
               if (raster == null || (raster.draws > 0 && !raster.decor)) classifiedContent = true;
               else if (raster.draws > 0) rasterDecorated += raster.draws;
+              if (raster && typeof raster.fraction === 'number' && Number.isFinite(raster.fraction)) {
+                rasterFraction = Math.max(rasterFraction, raster.fraction);
+              }
             }
           }
           if (!fromTextLayer || classifiedContent) {
@@ -567,6 +654,9 @@
               break;
             }
             if (raster.draws > 0) rasterDecorated += raster.draws;
+            if (typeof raster.fraction === 'number' && Number.isFinite(raster.fraction)) {
+              rasterFraction = Math.max(rasterFraction, raster.fraction);
+            }
             pagesScanned = n;
           }
         }
@@ -577,6 +667,7 @@
           rasterInspected,
           rasterUninspected,
           rasterDecorated,
+          rasterFraction,
           ms: Date.now() - started,
         };
       } finally {
