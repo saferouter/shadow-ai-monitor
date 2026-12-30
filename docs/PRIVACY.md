@@ -1,7 +1,7 @@
 # Privacy policy
 
 *Shadow AI Monitor, a Chrome extension published by SafeRouter
-(https://saferouter.in). Last updated 2026-12-29.*
+(https://saferouter.in). Last updated 2026-12-30.*
 
 ## What the extension accesses
 

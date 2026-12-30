@@ -1,7 +1,12 @@
 # Chrome Web Store listing draft
 
 *Draft for review. Version 0.8.0. Nothing in this file has been submitted or
-published. Privacy-policy URL and legal text need founder/legal approval.*
+published. The published legal privacy policy is
+<https://saferouter.in/privacy.html> — the URL to use for the store's
+Privacy policy URL field; `docs/PRIVACY.md` in this repository is the
+extension's in-product privacy documentation, not the legal policy. The
+Chrome Web Store data-practices declarations still require completion and
+founder/legal approval.*
 
 ## Short description
 
@@ -94,10 +99,15 @@ which the popup displays.
   operator of the configured collector.
 - **Disclosures:** the onboarding screen and settings explain what is scanned,
   what stays local, what can be reported and that blocking is best-effort.
-  See the project privacy policy and `docs/DATA-FLOW.md`.
+  See the published legal privacy policy at
+  <https://saferouter.in/privacy.html> (`docs/PRIVACY.md` is the extension's
+  in-product privacy documentation, not the legal policy) and
+  `docs/DATA-FLOW.md` for the technical data-flow reference.
 
-Chrome Web Store data-practices form should be completed to match these
-statements and the published privacy policy (founder/legal sign-off pending).
+The Chrome Web Store data-practices form must still be completed to match
+these statements and the published legal policy at
+<https://saferouter.in/privacy.html>; completing it, and founder/legal
+sign-off on the declarations, are required before submission.
 
 ## Supported AI applications
 
