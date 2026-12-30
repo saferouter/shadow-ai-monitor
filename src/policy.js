@@ -31,6 +31,41 @@
     }
   };
 
+  // Origin patterns the extension cannot revoke at runtime: declared host
+  // permissions and content-script matches from the manifest. Chrome's
+  // permissions.getAll() returns these alongside optional host grants, so
+  // stale-optional cleanup must filter them out before calling remove().
+  SR.requiredOriginPatterns = function (manifest) {
+    const out = new Set();
+    const add = (patterns) => {
+      if (!Array.isArray(patterns)) return;
+      for (const p of patterns) if (typeof p === 'string' && p) out.add(p);
+    };
+    if (manifest && typeof manifest === 'object') {
+      add(manifest.host_permissions);
+      for (const cs of manifest.content_scripts || []) {
+        if (cs && typeof cs === 'object') add(cs.matches);
+      }
+    }
+    return [...out];
+  };
+
+  // Optional origins present in getAll().origins that are neither required
+  // by the manifest nor kept by the current policy. These are the only
+  // origins safe to pass to chrome.permissions.remove().
+  SR.removableOriginPatterns = function (allOrigins, keepOrigins, manifest) {
+    const keep = new Set(Array.isArray(keepOrigins) ? keepOrigins : []);
+    const required = new Set(SR.requiredOriginPatterns(manifest));
+    const seen = new Set();
+    const out = [];
+    for (const origin of Array.isArray(allOrigins) ? allOrigins : []) {
+      if (typeof origin !== 'string' || !origin || seen.has(origin)) continue;
+      seen.add(origin);
+      if (!keep.has(origin) && !required.has(origin)) out.push(origin);
+    }
+    return out;
+  };
+
   SR.defaultPolicy = function () {
     return {
       schemaVersion: 1,

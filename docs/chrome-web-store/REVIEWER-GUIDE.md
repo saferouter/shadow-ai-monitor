@@ -122,7 +122,10 @@ or a local HTTPS stub. A minimal stub must answer `POST` with `200`,
    Clear the endpoint and Save: the popup returns to local-only, nothing is
    transmitted, and optional collector access is revoked. Revoking permission
    manually in extension details downgrades the popup to **limited** without
-   stopping local detection.
+   stopping local detection. If Chrome refuses a stale-origin revocation, the
+   settings status and the popup's **Site access cleanup** row report the
+   failure rather than claiming success; required AI-site content-script
+   access and AI-site warnings keep working throughout.
 
 ## 6. Privacy spot checks
 

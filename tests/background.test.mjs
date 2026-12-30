@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 const jsonHeaders = { get: (h) => (String(h).toLowerCase() === 'content-type' ? 'application/json' : null) };
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const read = (f) => fs.readFileSync(path.join(root, 'src', f), 'utf8');
+const manifestJson = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const tick = () => new Promise((r) => setImmediate(r));
 
 function makeWorker(opts = {}) {
@@ -29,6 +30,7 @@ function makeWorker(opts = {}) {
     sets: [],
     grantedSet: new Set(opts.grantedOrigins || []),
     removedOrigins: [],
+    removeCalls: [],
     offscreenDoc: false,
     offscreenCreates: 0,
     offscreenCloses: 0,
@@ -119,6 +121,7 @@ function makeWorker(opts = {}) {
         onStartup: { addListener: (f) => listeners.startup.push(f) },
         onMessage: { addListener: (f) => listeners.message.push(f) },
         getURL: (p) => `chrome-extension://test-extension/${p}`,
+        getManifest: () => opts.manifest || manifestJson,
         requestUpdateCheck: (cb) => {
           state.updateChecks += 1;
           if (cb) cb({ status: 'no_update' });
@@ -149,10 +152,14 @@ function makeWorker(opts = {}) {
         }),
         remove: async ({ origins }) => {
           await tick();
+          state.removeCalls.push([...origins]);
+          if (opts.removeError) throw new Error(opts.removeError);
+          if (opts.removeFails) return false;
           for (const o of origins) {
             state.removedOrigins.push(o);
             state.grantedSet.delete(o);
           }
+          return true;
         },
         onRemoved: { addListener: (f) => listeners.permissionsRemoved.push(f) },
         onAdded: { addListener: (f) => listeners.permissionsAdded.push(f) },
@@ -966,6 +973,92 @@ test('an explicit enrollment URL origin participates in delivery mode and reconc
     ['https://enroll.example/*', 'https://events.example/*']
   );
   assert.deepEqual(w.state.removedOrigins, ['https://stale.example/*']);
+});
+
+test('stale cleanup never passes required content-script origins to remove', async () => {
+  const required = manifestJson.content_scripts[0].matches;
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://new.example/events' } },
+    grantedOrigins: [...required, 'https://new.example/*', 'https://old.example/*'],
+  });
+  await w.settle();
+  assert.deepEqual(w.state.removedOrigins, ['https://old.example/*'],
+    'only the stale optional collector origin is removed');
+  const passed = w.state.removeCalls.flat();
+  for (const origin of required) {
+    assert.ok(!passed.includes(origin), `${origin} must never be passed to permissions.remove()`);
+    assert.ok(w.state.grantedSet.has(origin), `${origin} remains granted for AI-site monitoring`);
+  }
+  assert.ok(w.state.grantedSet.has('https://new.example/*'), 'the configured origin is retained');
+  assert.equal(w.state.local.permissionHealth.ok, true);
+});
+
+test('clearing the destination preserves every required AI-site origin', async () => {
+  const required = manifestJson.content_scripts[0].matches;
+  const w = makeWorker({
+    grantedOrigins: [...required, 'https://old.example/*', 'http://localhost:8787/*'],
+  });
+  await w.settle();
+  assert.deepEqual(w.state.removedOrigins.sort(),
+    ['http://localhost:8787/*', 'https://old.example/*']);
+  const passed = new Set(w.state.removeCalls.flat());
+  for (const origin of required) {
+    assert.ok(!passed.has(origin), `${origin} must never be passed to remove()`);
+    assert.ok(w.state.grantedSet.has(origin), `${origin} remains granted`);
+  }
+  assert.equal(w.state.local.deliveryMode.mode, 'none');
+});
+
+test('a failed permission removal is surfaced in diagnostics, not reported as success', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://new.example/events' } },
+    grantedOrigins: ['https://new.example/*', 'https://stale.example/*'],
+    removeFails: true,
+  });
+  await w.settle();
+  assert.deepEqual(w.state.removeCalls, [['https://stale.example/*']]);
+  assert.ok(w.state.grantedSet.has('https://stale.example/*'), 'Chrome refused the removal');
+  const health = w.state.local.permissionHealth;
+  assert.equal(health.ok, false);
+  assert.match(health.error, /stale\.example/);
+  assert.deepEqual([...health.failed], ['https://stale.example/*']);
+});
+
+test('a permissions.remove() rejection is surfaced in diagnostics', async () => {
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://new.example/events' } },
+    grantedOrigins: ['https://new.example/*', 'https://stale.example/*'],
+    removeError: 'permissions API unavailable',
+  });
+  await w.settle();
+  const health = w.state.local.permissionHealth;
+  assert.equal(health.ok, false);
+  assert.match(health.error, /permissions API unavailable/);
+  assert.deepEqual([...health.failed], ['https://stale.example/*']);
+});
+
+test('a managed-policy destination change reconciles old grants and preserves required origins', async () => {
+  const required = manifestJson.content_scripts[0].matches.slice(0, 4);
+  const w = makeWorker({
+    managed: { governance: { endpoint: 'https://first.example/events' } },
+    grantedOrigins: [...required, 'https://first.example/*'],
+  });
+  await w.settle();
+  assert.equal(w.state.local.deliveryMode.mode, 'full');
+  assert.deepEqual(w.state.removedOrigins, [], 'the initially configured origin is kept');
+
+  w.state.managed = { governance: { endpoint: 'https://second.example/events' } };
+  await w.storageChange({}, 'managed');
+  await w.settle();
+  assert.deepEqual(w.state.removedOrigins, ['https://first.example/*'],
+    'the managed destination move revokes the old optional origin');
+  assert.equal(w.state.local.deliveryMode.mode, 'limited',
+    'the new managed destination has not been granted');
+  for (const origin of required) {
+    assert.ok(!w.state.removeCalls.flat().includes(origin), `${origin} never removed`);
+    assert.ok(w.state.grantedSet.has(origin), `${origin} still granted`);
+  }
+  assert.equal(w.state.local.permissionHealth.ok, true);
 });
 
 test('a discard concurrent with quarantine parking neither loses nor double-counts events (P2-6)', async () => {

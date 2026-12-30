@@ -26,6 +26,7 @@
     for (const u of urls) {
       if (!u) continue;
       try {
+        if (!window.SR.isEndpointUrl(u)) continue;
         const origin = new URL(u).origin;
         if (origin.startsWith('https:') || origin.startsWith('http:')) out.add(origin + '/*');
       } catch (e) { /* validation already rejected malformed URLs */ }
@@ -41,24 +42,98 @@
     return value;
   }
 
-  async function revokeStaleAccess(keepOrigins) {
-    if (!chrome.permissions || !chrome.permissions.getAll || !chrome.permissions.remove) return;
-    try {
-      const all = await chrome.permissions.getAll();
-      const keep = new Set(keepOrigins);
-      const stale = (all.origins || []).filter((o) => !keep.has(o));
-      if (stale.length) await chrome.permissions.remove({ origins: stale });
-    } catch (e) { /* permissions API unavailable */ }
+  function permissionError(e) {
+    return String((e && e.message) || e || 'permission request failed');
   }
 
-  async function requestSiteAccess(urls) {
-    const origins = originsFor(urls);
-    if (!origins.length || !chrome.permissions || !chrome.permissions.request) return null;
+  async function recordPermissionHealth(result) {
+    const record = Object.assign({ at: new Date().toISOString() }, result);
     try {
-      return await chrome.permissions.request({ origins });
-    } catch (e) {
-      return false; // prompt declined or unavailable: limited mode
+      await chrome.storage.local.set({ permissionHealth: record });
+    } catch (e) { /* diagnostics are best-effort */ }
+    return record;
+  }
+
+  // Remove optional origins that are not in keepOrigins. getAll() also
+  // includes the manifest's required content-script site matches — those
+  // are filtered out and must never be passed to permissions.remove().
+  async function revokeStaleAccess(keepOrigins) {
+    if (!chrome.permissions || !chrome.permissions.getAll || !chrome.permissions.remove) {
+      return { ok: true, skipped: true, removed: [] };
     }
+    let manifest;
+    try {
+      manifest = chrome.runtime && chrome.runtime.getManifest
+        ? chrome.runtime.getManifest()
+        : null;
+      if (!manifest) throw new Error('extension manifest unavailable');
+    } catch (e) {
+      const error = `could not read extension permissions metadata: ${permissionError(e)}`;
+      await recordPermissionHealth({ ok: false, error, failed: [] });
+      return { ok: false, error };
+    }
+    let stale;
+    try {
+      const all = await chrome.permissions.getAll();
+      stale = window.SR.removableOriginPatterns(
+        (all && all.origins) || [], keepOrigins, manifest
+      );
+    } catch (e) {
+      const error = `could not list permissions: ${permissionError(e)}`;
+      await recordPermissionHealth({ ok: false, error, failed: [] });
+      return { ok: false, error };
+    }
+    if (!stale.length) {
+      await recordPermissionHealth({ ok: true, removed: [], failed: [] });
+      return { ok: true, removed: [] };
+    }
+    let removed;
+    try {
+      removed = await chrome.permissions.remove({ origins: stale });
+    } catch (e) {
+      const error = `could not remove stale site access: ${permissionError(e)}`;
+      await recordPermissionHealth({ ok: false, error, failed: stale });
+      return { ok: false, error, failed: stale };
+    }
+    if (removed !== true) {
+      // A concurrent cleanup (background reconciliation) may have already
+      // removed them; only report failure if they are still present.
+      let remaining = stale;
+      try {
+        const after = await chrome.permissions.getAll();
+        const present = new Set((after && after.origins) || []);
+        remaining = stale.filter((o) => present.has(o));
+      } catch (e) { /* keep the attempted origins as failed */ }
+      if (remaining.length) {
+        const error = `Chrome did not remove stale site access: ${remaining.join(', ')}`;
+        await recordPermissionHealth({ ok: false, error, failed: remaining });
+        return { ok: false, error, failed: remaining };
+      }
+    }
+    await recordPermissionHealth({ ok: true, removed: stale, failed: [] });
+    return { ok: true, removed: stale };
+  }
+
+  // Call chrome.permissions.request() synchronously. Chrome only displays
+  // the prompt when the request is made inside the click's user gesture, so
+  // click handlers call this before any awaited operation. Resolves to a
+  // status object so an API failure is distinguishable from a user denial.
+  function requestOrigins(origins) {
+    const list = [...new Set(origins || [])];
+    if (!list.length) return Promise.resolve({ status: 'none' });
+    if (!chrome.permissions || !chrome.permissions.request) {
+      return Promise.resolve({ status: 'error', error: 'permissions API unavailable' });
+    }
+    let request;
+    try {
+      request = chrome.permissions.request({ origins: list });
+    } catch (e) {
+      return Promise.resolve({ status: 'error', error: permissionError(e) });
+    }
+    return Promise.resolve(request).then(
+      (granted) => ({ status: granted === true ? 'granted' : 'denied' }),
+      (e) => ({ status: 'error', error: permissionError(e) })
+    );
   }
 
   // The effective policy (managed takes precedence) — also used by the
@@ -70,11 +145,23 @@
       managed = await chrome.storage.managed.get(null);
     } catch (e) { /* managed storage unavailable */ }
     const { policyOverrides } = await chrome.storage.local.get('policyOverrides');
-    let p = window.SR.mergePolicy(window.SR.defaultPolicy(), policyOverrides || {});
-    if (managed && Object.keys(managed).length) {
-      p = window.SR.mergePolicy(p, managed);
-    }
-    return [p.governance.endpoint, p.governance.enrollmentUrl, p.governance.policyUrl];
+    const managedSource = managed && Object.keys(managed).length ? managed : null;
+    const p = window.SR.composePolicy({
+      local: policyOverrides || {},
+      managed: managedSource,
+      remote: null,
+    });
+    const gov = (p && p.governance) || {};
+    return [gov.endpoint, gov.enrollmentUrl, gov.policyUrl];
+  }
+
+  // The grant button needs its origins synchronously inside the click
+  // handler (to preserve the user gesture). Preload them from effective
+  // (managed-authoritative) policy on page load and on storage changes.
+  let grantOrigins = [];
+  async function refreshGrantTargets() {
+    grantOrigins = originsFor(await configuredEndpoints());
+    return grantOrigins;
   }
 
   // ── What to detect ─────────────────────────────────────────────────────
@@ -353,19 +440,29 @@
     $('uploadScan').checked = p.uploadScan !== false;
     $('perSite').value = Object.keys(p.perSite).length ? JSON.stringify(p.perSite, null, 2) : '';
     $('perClass').value = Object.keys(p.perClass).length ? JSON.stringify(p.perClass, null, 2) : '';
+    await refreshGrantTargets();
     window.__samOptionsLoaded = true;
+  }
+
+  // Keep the Grant button's origins current without reading storage inside
+  // the click (the request must stay in the original user gesture). Managed
+  // policy is authoritative through configuredEndpoints().
+  if (chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      const relevant = area === 'managed' ||
+        (area === 'local' && changes && (changes.policyOverrides || changes.policySecrets));
+      if (relevant) refreshGrantTargets().catch(() => {});
+    });
   }
 
   $('save').addEventListener('click', async () => {
     try {
+      // Validate and compute the request synchronously: chrome.permissions
+      // .request() must run in this click's user gesture, before any storage
+      // read, WebCrypto open/seal or other await.
       const endpoint = validateEndpoint($('endpoint').value.trim(), 'Event endpoint');
       const enrollmentUrl = validateEndpoint($('enrollmentUrl').value.trim(), 'Enrollment URL');
       const policyUrl = validateEndpoint($('policyUrl').value.trim(), 'Remote policy URL');
-      const existing = await chrome.storage.local.get(['policyOverrides', 'policySecrets']);
-      let openedSecrets = {};
-      try {
-        openedSecrets = (await window.SR.openValue(existing.policySecrets)) || {};
-      } catch (e) { /* no sealed record */ }
       const form = {
         defaultAction: $('defaultAction').value,
         uploadAction: $('uploadAction').value,
@@ -384,6 +481,18 @@
           enrollmentToken: $('enrollmentToken').value,
         },
       };
+      const origins = originsFor([endpoint, enrollmentUrl, policyUrl]);
+      const access = requestOrigins(origins);
+
+      // The permission outcome never blocks saving: a denial or an API
+      // failure leaves the configured policy persisted and clarifies that
+      // limited mode applies instead of claiming full access.
+      const permission = await access;
+      const existing = await chrome.storage.local.get(['policyOverrides', 'policySecrets']);
+      let openedSecrets = {};
+      try {
+        openedSecrets = (await window.SR.openValue(existing.policySecrets)) || {};
+      } catch (e) { /* no sealed record */ }
       // Merge over what is stored (never reset what the form does not
       // manage) and seal the secrets at rest.
       const { overrides, secrets: secretsOut } =
@@ -397,17 +506,25 @@
         overrides.governance = Object.assign(overrides.governance || {}, secretsOut);
         await chrome.storage.local.set({ policyOverrides: overrides });
       }
-      const granted = await requestSiteAccess([endpoint, enrollmentUrl, policyUrl]);
-      await revokeStaleAccess(originsFor([endpoint, enrollmentUrl, policyUrl]));
+      await refreshGrantTargets();
+      const revoked = await revokeStaleAccess(origins);
       status.style.color = '';
-      if (granted === true) {
+      const hasDestination = Boolean(endpoint || enrollmentUrl || policyUrl);
+      if (permission.status === 'granted') {
         status.textContent = 'Saved with site access (full mode). Reload open AI tabs to pick it up.';
-      } else if (granted === false && (endpoint || policyUrl)) {
+      } else if (permission.status === 'denied' && hasDestination) {
         status.textContent = 'Saved in limited mode: delivery relies on the collector sending permissive CORS headers. "Grant site access" below enables full mode.';
+      } else if (permission.status === 'error') {
+        status.textContent = `Saved, but site access could not be requested (${permission.error}); delivery stays in limited mode (collector CORS).`;
+        status.style.color = '#ef4444';
       } else {
         status.textContent = 'Saved. Reload open AI tabs to pick it up.';
       }
-      setTimeout(() => { status.textContent = ''; }, 6000);
+      if (revoked && revoked.ok === false) {
+        status.textContent += ` Warning: old site access could not be revoked (${revoked.error}).`;
+        status.style.color = '#ef4444';
+      }
+      setTimeout(() => { status.textContent = ''; }, 8000);
     } catch (e) {
       status.textContent = String(e.message || e);
       status.style.color = '#ef4444';
@@ -416,19 +533,24 @@
 
   // Works even when the managed lock disables the form: granting site
   // access for the (admin-pushed) destinations is a browser permission,
-  // not a policy change.
+  // not a policy change. Origins are preloaded so the request stays in the
+  // click's user gesture (no configuredEndpoints() await here).
   $('grant').addEventListener('click', async () => {
     try {
-      const granted = await requestSiteAccess(await configuredEndpoints());
+      const access = requestOrigins(grantOrigins);
+      const permission = await access;
       status.style.color = '';
-      if (granted === true) {
+      if (permission.status === 'granted') {
         status.textContent = 'Site access granted (full mode).';
-      } else if (granted === false) {
+      } else if (permission.status === 'denied') {
         status.textContent = 'Not granted: delivery stays in limited mode (collector CORS).';
+      } else if (permission.status === 'error') {
+        status.textContent = `Site access request failed: ${permission.error}. Delivery stays in limited mode (collector CORS).`;
+        status.style.color = '#ef4444';
       } else {
         status.textContent = 'No destinations configured.';
       }
-      setTimeout(() => { status.textContent = ''; }, 6000);
+      setTimeout(() => { status.textContent = ''; }, 8000);
     } catch (e) {
       status.textContent = String(e.message || e);
       status.style.color = '#ef4444';
@@ -436,14 +558,24 @@
   });
 
   $('reset').addEventListener('click', async () => {
-    // Both records: the overrides carry no tokens, so the sealed secret
-    // record must go too — otherwise the old tokens reappear in the form
-    // and would authenticate the next endpoint the user saves.
-    await chrome.storage.local.remove(['policyOverrides', 'policySecrets']);
-    await revokeStaleAccess([]);
-    await load();
-    status.textContent = 'Reset.';
-    setTimeout(() => { status.textContent = ''; }, 3000);
+    try {
+      // Both records: the overrides carry no tokens, so the sealed secret
+      // record must go too — otherwise the old tokens reappear in the form
+      // and would authenticate the next endpoint the user saves.
+      await chrome.storage.local.remove(['policyOverrides', 'policySecrets']);
+      const revoked = await revokeStaleAccess([]);
+      await load();
+      status.style.color = '';
+      status.textContent = 'Reset.';
+      if (revoked && revoked.ok === false) {
+        status.textContent = `Reset, but old site access could not be revoked (${revoked.error}).`;
+        status.style.color = '#ef4444';
+      }
+      setTimeout(() => { status.textContent = ''; }, 8000);
+    } catch (e) {
+      status.textContent = String(e.message || e);
+      status.style.color = '#ef4444';
+    }
   });
 
   loadDetection();

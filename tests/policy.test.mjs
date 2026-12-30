@@ -317,3 +317,40 @@ test('endpoint URLs are https anywhere, http only on loopback', () => {
   assert.equal(SR.isEndpointUrl('not a url'), false);
   assert.equal(SR.isEndpointUrl(''), false);
 });
+
+
+test('requiredOriginPatterns lists declared host and content-script origins', () => {
+  const manifest = {
+    host_permissions: ['https://declared.example/*'],
+    content_scripts: [
+      { matches: ['https://chatgpt.com/*', 'https://chatgpt.com/*'] },
+      { matches: ['https://gemini.google.com/*'] },
+      { matches: 'not-an-array' },
+    ],
+  };
+  assert.deepEqual(SR.requiredOriginPatterns(manifest).sort(), [
+    'https://chatgpt.com/*',
+    'https://declared.example/*',
+    'https://gemini.google.com/*',
+  ]);
+  assert.deepEqual(SR.requiredOriginPatterns(null), []);
+});
+
+test('removableOriginPatterns removes only stale optional origins', () => {
+  const manifest = {
+    content_scripts: [{ matches: ['https://chatgpt.com/*'] }],
+  };
+  const all = [
+    'https://chatgpt.com/*',
+    'https://keep.example/*',
+    'https://stale-a.example/*',
+    'https://stale-b.example/*',
+    'https://stale-a.example/*',
+    '',
+    null,
+  ];
+  assert.deepEqual(
+    SR.removableOriginPatterns(all, ['https://keep.example/*'], manifest).sort(),
+    ['https://stale-a.example/*', 'https://stale-b.example/*']
+  );
+});

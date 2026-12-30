@@ -630,21 +630,76 @@ function configuredOriginPatterns() {
   return [...patterns];
 }
 
+async function recordPermissionHealth(result) {
+  const record = Object.assign({ at: new Date().toISOString() }, result);
+  try {
+    await chrome.storage.local.set({ permissionHealth: record });
+  } catch (e) { /* diagnostics are best-effort */ }
+  return record;
+}
+
 // A permission granted for an old destination (or before reporting was
 // disabled) must not linger once the effective policy no longer names that
 // origin. Options save/reset already revokes stale origins; this covers
 // managed-policy changes, endpoint moves and deletions that happen without
 // the options form (granting still requires a user gesture and happens in
-// the options page). Origins are removed only when they are not in the
-// current configured set.
+// the options page). Only optional origins are removed: Chrome's getAll()
+// also lists the required content-script site matches, which must never be
+// passed to permissions.remove().
 async function reconcileOptionalOrigins() {
-  if (!chrome.permissions || !chrome.permissions.getAll || !chrome.permissions.remove) return;
-  const keep = new Set(configuredOriginPatterns());
+  if (!chrome.permissions || !chrome.permissions.getAll || !chrome.permissions.remove) {
+    return { ok: true, skipped: true, removed: [] };
+  }
+  const keep = configuredOriginPatterns();
+  let manifest;
+  try {
+    manifest = chrome.runtime && chrome.runtime.getManifest
+      ? chrome.runtime.getManifest()
+      : null;
+    if (!manifest) throw new Error('extension manifest unavailable');
+  } catch (e) {
+    const error = `could not read extension permissions metadata: ${String((e && e.message) || e)}`;
+    await recordPermissionHealth({ ok: false, error, failed: [] });
+    return { ok: false, error };
+  }
+  let stale;
   try {
     const all = await chrome.permissions.getAll();
-    const stale = ((all && all.origins) || []).filter((o) => !keep.has(o));
-    if (stale.length) await chrome.permissions.remove({ origins: stale });
-  } catch (e) { /* permissions API unavailable: nothing to reconcile */ }
+    stale = SR.removableOriginPatterns((all && all.origins) || [], keep, manifest);
+  } catch (e) {
+    const error = `could not list permissions: ${String((e && e.message) || e)}`;
+    await recordPermissionHealth({ ok: false, error, failed: [] });
+    return { ok: false, error };
+  }
+  if (!stale.length) {
+    await recordPermissionHealth({ ok: true, removed: [], failed: [] });
+    return { ok: true, removed: [] };
+  }
+  let removed;
+  try {
+    removed = await chrome.permissions.remove({ origins: stale });
+  } catch (e) {
+    const error = `could not remove stale site access: ${String((e && e.message) || e)}`;
+    await recordPermissionHealth({ ok: false, error, failed: stale });
+    return { ok: false, error, failed: stale };
+  }
+  if (removed !== true) {
+    // A concurrent cleanup (e.g. options save) may have already removed
+    // them; verify before reporting a failure.
+    let remaining = stale;
+    try {
+      const after = await chrome.permissions.getAll();
+      const present = new Set((after && after.origins) || []);
+      remaining = stale.filter((o) => present.has(o));
+    } catch (e) { /* keep the attempted origins as failed */ }
+    if (remaining.length) {
+      const error = `Chrome did not remove stale site access: ${remaining.join(', ')}`;
+      await recordPermissionHealth({ ok: false, error, failed: remaining });
+      return { ok: false, error, failed: remaining };
+    }
+  }
+  await recordPermissionHealth({ ok: true, removed: stale, failed: [] });
+  return { ok: true, removed: stale };
 }
 
 // Delivery mode records whether the extension holds optional host

@@ -14,6 +14,11 @@
  *      headers (impossible in limited mode).
  *   D. auth pause — a 401 endpoint pauses reporting; the popup shows
  *      PAUSED with the reason.
+ *   E. permission lifecycle — Save opens the real prompt and grants an
+ *      endpoint that sends no CORS headers; changing the endpoint revokes
+ *      the old optional grant; clearing it revokes optional collector
+ *      grants; required AI-site content-script origins survive every
+ *      reconciliation and warning detection stays operational.
  *
  * Usage:  node scripts/chrome-pass.mjs [--headed]
  * Needs:  playwright (npm i -D playwright && npx playwright install chromium),
@@ -39,6 +44,9 @@ const COLLECTOR_DIR = process.env.SAM_COLLECTOR_DIR ||
   path.resolve(ROOT, '../shadow-ai-collector');
 const WORK = process.env.SAM_PASS_WORK || '/tmp/sam-chrome-pass';
 const HEADLESS = !process.argv.includes('--headed');
+const REQUIRED_ORIGINS = JSON.parse(
+  fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8')
+).content_scripts.flatMap((cs) => cs.matches || []);
 
 const results = [];
 function record(leg, what, ok, detail = '') {
@@ -229,6 +237,25 @@ async function waitForDeliveryMode(worker, ms = 15000) {
   }, ms);
 }
 
+async function waitForMode(worker, mode, origins = null, ms = 15000) {
+  return pollUntil(async () => {
+    const s = await worker.evaluate(() => chrome.storage.local.get('deliveryMode'));
+    const dm = s.deliveryMode;
+    if (!dm || dm.mode !== mode) return null;
+    if (origins && JSON.stringify([...dm.origins].sort()) !== JSON.stringify([...origins].sort())) {
+      return null;
+    }
+    return dm;
+  }, ms);
+}
+
+async function requiredOriginsStatus(worker) {
+  const all = await worker.evaluate(() => chrome.permissions.getAll());
+  const origins = new Set((all && all.origins) || []);
+  const missing = REQUIRED_ORIGINS.filter((o) => !origins.has(o));
+  return { ok: missing.length === 0, missing, origins };
+}
+
 // The queue lives in the worker's storage; events are queued by the paste
 // handler asynchronously after the toast.
 async function waitForQueueDepth(worker, min = 1, ms = 10000) {
@@ -278,6 +305,21 @@ async function pasteOnFakeChatGPT(page, text) {
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+V' : 'Control+V');
 }
 
+// A fresh tab avoids the per-tab toast gate, so this is a clean check that
+// AI-site monitoring still injects and warns after a permission reconciliation.
+async function monitoringWorks(ctx, label) {
+  const page = await ctx.newPage();
+  try {
+    await pasteOnFakeChatGPT(page, `PAN ABCDE1234F ${label}`);
+    const shown = await pollUntil(
+      () => page.evaluate(() => !!document.querySelector('#sam-toast')).catch(() => false),
+      8000);
+    return !!shown;
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
 // In a headed run, saving the options page calls chrome.permissions.request
 // and opens the optional-site-access bubble. Decline it (Escape = Deny) so
 // Legs A/B stay in limited mode and the bubble does not sit in front of the
@@ -290,12 +332,34 @@ async function saveOptions(page, xdo) {
   xdo(['key', 'Escape']);
   // Wait for the save handler to finish (the permission request resolves
   // once the bubble is denied). Retry Escape if the bubble was slow to open.
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 12; i++) {
     await page.waitForTimeout(500);
     const text = (await page.textContent('#status').catch(() => '')) || '';
     if (/Saved|Saved with|limited mode|must be/.test(text)) break;
     xdo(['key', 'Escape']);
   }
+}
+
+// Save with the real permission bubble answered Allow. Proves the click
+// handler kept Chrome's user gesture through to the prompt; the caller
+// verifies the grant via Chrome's permissions API.
+async function saveOptionsWithAllow(page, xdo, worker, originPattern) {
+  await page.bringToFront();
+  await page.click('#save');
+  if (!xdo) return false;
+  await page.waitForTimeout(2000);
+  xdo(['key', 'Tab']); xdo(['key', 'Return']); // Deny has focus → Tab lands on Allow
+  const check = () => worker.evaluate(
+    (o) => chrome.permissions.contains({ origins: [o] }), originPattern);
+  let granted = await pollUntil(check, 8000);
+  if (!granted) {
+    xdo(['mousemove', '810', '253', 'click', '1']);
+    granted = await pollUntil(check, 8000);
+    if (granted) console.log('   save prompt answered via coordinate click');
+  } else {
+    console.log('   save prompt answered via keyboard');
+  }
+  return !!granted;
 }
 
 // --- the pass ----------------------------------------------------------------
@@ -308,12 +372,14 @@ const collector = startReferenceCollector(8793, `${WORK}/collector.db`);
 const noCorsSink = startNoCorsSink(8795);
 const authSink = startUnauthorizedSink(8796);
 const failSink = startFailingSink(8797);
+const saveSink = startNoCorsSink(8798);
 // TLS front-ends: :8443 → collector(8793), :8444 → no-CORS(8795),
-// :8445 → 401(8796), :8446 → 500-fail(8797)
+// :8445 → 401(8796), :8446 → 500-fail(8797), :8448 → no-CORS save sink(8798)
 const frontCollector = startTlsFront(8443, 8793);
 const frontNoCors = startTlsFront(8444, 8795);
 const frontAuth = startTlsFront(8445, 8796);
 const frontFail = startTlsFront(8446, 8797);
+const frontSave = startTlsFront(8448, 8798);
 
 try {
   section('starting services');
@@ -321,13 +387,15 @@ try {
   await noCorsSink.listen();
   await authSink.listen();
   await failSink.listen();
+  await saveSink.listen();
   await frontCollector.listen();
   await frontNoCors.listen();
   await frontAuth.listen();
   await frontFail.listen();
+  await frontSave.listen();
   console.log('https://localhost:8443 → collector :8793 (CORS-permissive, token auth);');
   console.log('https://localhost:8444 → no-CORS sink :8795; https://localhost:8445 → 401 sink :8796;');
-  console.log('https://localhost:8446 → 500-fail sink :8797');
+  console.log('https://localhost:8446 → 500-fail sink :8797; https://localhost:8448 → save-prompt no-CORS sink :8798');
 
   const executablePath = process.env.SAM_CHROMIUM_PATH || undefined;
   const ctx = await chromium.launchPersistentContext(`${WORK}/profile`, {
@@ -601,16 +669,93 @@ try {
   }, 8000);
   record('D', 'popup shows PAUSED', !!pausedShown, pausedShown || 'not shown');
 
+  // ---- Leg E — Save prompt, revocation, and AI-site monitoring -----------
+  section('Leg E — Save prompt, stale-grant revocation and AI-site monitoring');
+  const optionsE = await openExtensionPage(ctx, worker, 'src/options.html');
+  await optionsE.fill('#endpoint', 'https://localhost:8448/events');
+  await optionsE.fill('#token', 'pass-token-123456');
+  const saveGranted = await saveOptionsWithAllow(optionsE, xdo, worker, 'https://localhost:8448/*');
+  const grantedViaSave = await worker.evaluate(() =>
+    chrome.permissions.contains({ origins: ['https://localhost:8448/*'] }));
+  record('E', 'Save opens the real Chrome permission prompt and grants on Allow',
+    grantedViaSave === true,
+    `granted=${grantedViaSave} (save prompt ${saveGranted ? 'answered' : 'not answered'})`);
+
+  const statusE = await pollUntil(async () => {
+    const t = (await optionsE.textContent('#status').catch(() => '')).trim();
+    return /^Saved with site access \(full mode\)/.test(t) ? t : null;
+  }, 15000);
+  record('E', 'Save reports full mode only after the actual grant', !!statusE,
+    statusE || 'status never reported full mode');
+
+  const modeE = await waitForMode(worker, 'full', ['https://localhost:8448/*'], 15000);
+  record('E', 'deliveryMode records the granted destination as full', !!modeE,
+    modeE ? `origins=${modeE.origins.join(',')}` : 'full mode not recorded');
+
+  const pageE = await ctx.newPage();
+  await pasteOnFakeChatGPT(pageE, 'PAN EEEEE1111E save-prompt-no-cors');
+  await waitForQueueDepth(worker, 1);
+  const popupE = await openExtensionPage(ctx, worker, 'src/popup.html');
+  await popupE.click('#flushBtn');
+  await pollUntil(() => (saveSink.got.length > 0 ? true : null), 10000);
+  record('E', 'grant via Save delivers to a collector with no CORS headers',
+    saveSink.got.length > 0, `sink got ${saveSink.got.length} envelope(s)`);
+
+  const monitoringAfterGrant = await monitoringWorks(ctx, 'monitoring-after-grant');
+  record('E', 'AI-site monitoring remains operational after the Save grant',
+    monitoringAfterGrant);
+
+  // Change endpoint to a different origin and deny the prompt: the old
+  // optional grant must be revoked, the required registry origins kept.
+  await optionsE.fill('#endpoint', 'https://localhost:8443/events');
+  await saveOptions(optionsE, xdo);
+  const oldGrantGone = await pollUntil(async () => {
+    const r = await worker.evaluate(() => chrome.permissions.contains({
+      origins: ['https://localhost:8448/*'],
+    }));
+    return r === false ? true : null;
+  }, 10000);
+  const requiredAfterChange = await requiredOriginsStatus(worker);
+  record('E', 'changing the endpoint revokes the old optional grant', oldGrantGone === true,
+    oldGrantGone ? 'old origin no longer granted' : 'old origin still granted');
+  record('E', 'required AI-site content-script origins survive endpoint reconciliation',
+    requiredAfterChange.ok,
+    requiredAfterChange.ok ? `${REQUIRED_ORIGINS.length} required origins present`
+      : `missing: ${requiredAfterChange.missing.slice(0, 4).join(', ')}`);
+  const monitoringAfterChange = await monitoringWorks(ctx, 'monitoring-after-endpoint-change');
+  record('E', 'AI-site monitoring remains operational after endpoint reconciliation',
+    monitoringAfterChange);
+
+  // Clear the endpoint: all optional collector origins are revoked, the
+  // extension returns to local-only mode, and detection still warns.
+  await optionsE.fill('#endpoint', '');
+  await saveOptions(optionsE, xdo);
+  const clearedMode = await waitForMode(worker, 'none', [], 15000);
+  const allAfterClear = await requiredOriginsStatus(worker);
+  const leftoverOptional = [...allAfterClear.origins].filter((o) => !REQUIRED_ORIGINS.includes(o));
+  record('E', 'clearing the endpoint removes optional collector grants',
+    clearedMode !== null && leftoverOptional.length === 0,
+    leftoverOptional.length ? `leftover: ${leftoverOptional.join(', ')}` : 'no optional origins left');
+  record('E', 'required AI-site content-script origins survive clearing the endpoint',
+    allAfterClear.ok,
+    allAfterClear.ok ? `${REQUIRED_ORIGINS.length} required origins present`
+      : `missing: ${allAfterClear.missing.slice(0, 4).join(', ')}`);
+  const monitoringAfterClear = await monitoringWorks(ctx, 'monitoring-after-clear');
+  record('E', 'AI-site monitoring remains operational in local-only mode after clearing',
+    monitoringAfterClear);
+
   await ctx.close();
 } finally {
   collector.stop();
   await noCorsSink.close();
   await authSink.close();
   await failSink.close();
+  await saveSink.close();
   await frontCollector.close();
   await frontNoCors.close();
   await frontAuth.close();
   await frontFail.close();
+  await frontSave.close();
 }
 
 const fails = results.filter((r) => !r.ok);

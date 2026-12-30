@@ -254,10 +254,11 @@ test('the options page loads the recognizer and configuration adapter', () => {
 test('the popup exposes monitoring scope and reporting state', () => {
   const root = new URL('..', import.meta.url).pathname;
   const html = fs.readFileSync(path.join(root, 'src/popup.html'), 'utf8');
-  for (const id of ['scope', 'reporting']) {
+  for (const id of ['scope', 'reporting', 'permissionRow']) {
     assert.ok(html.includes(`id="${id}"`), `popup must carry the ${id} row`);
   }
   const js = fs.readFileSync(path.join(root, 'src/popup.js'), 'utf8');
+  assert.match(js, /permissionHealth/, 'popup surfaces stale-site-access cleanup failures');
   assert.match(js, /resolveDetectionConfig/, 'popup resolves the stored configuration');
   assert.match(js, /legacyDetectionConfig/, 'popup falls back to the upgrade default');
   assert.match(js, /normalizeDetectionConfig/, 'popup normalizes stored values like the scanner');

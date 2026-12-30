@@ -120,8 +120,8 @@
       // Quarantined events were queued for a previous reporting destination
       // and are held — never sent — until a person discards them here.
       chrome.storage.local.get(
-        ['eventQueue', 'reporterHealth', 'eventQueue:quarantined', 'quarantineStats', 'deliveryMode', 'heartbeatHealth'],
-        ({ eventQueue, reporterHealth, 'eventQueue:quarantined': quarantine, quarantineStats, deliveryMode, heartbeatHealth }) => {
+        ['eventQueue', 'reporterHealth', 'eventQueue:quarantined', 'quarantineStats', 'deliveryMode', 'heartbeatHealth', 'permissionHealth'],
+        ({ eventQueue, reporterHealth, 'eventQueue:quarantined': quarantine, quarantineStats, deliveryMode, heartbeatHealth, permissionHealth }) => {
           const depth = (eventQueue || []).length;
           if (governed) {
             $('queue').textContent = depth
@@ -192,6 +192,21 @@
             }
           } else {
             $('accessRow').style.display = 'none';
+          }
+
+          // Stale-origin cleanup failures (Chrome refused remove() or the
+          // permissions API errored): surfaced so a lingering grant is not
+          // mistaken for a successful revocation.
+          if (permissionHealth && permissionHealth.ok === false) {
+            $('permissionRow').style.display = 'flex';
+            $('permission').textContent = 'failed';
+            $('permission').className = 'bad';
+            const failed = Array.isArray(permissionHealth.failed) && permissionHealth.failed.length
+              ? ` (${permissionHealth.failed.join(', ')})`
+              : '';
+            $('permission').title = `${permissionHealth.error || 'site access cleanup failed'}${failed}`;
+          } else {
+            $('permissionRow').style.display = 'none';
           }
 
           // Daily liveness ping: a failed one means the collector (or the
