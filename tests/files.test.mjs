@@ -1012,6 +1012,80 @@ test('PDF: promotions land in the partial snapshots and keep the arithmetic', as
   assert.equal(scan.strongTotal, 1);
 });
 
+test('PDF: an occurrence strong in extraction stays strong when the page re-scan disagrees', async (t) => {
+  // The context-window divergence: the keyword ends page one and the
+  // number starts page two, so the whole-document extraction's window
+  // spans the page boundary and counts the PAN strong. The host relays
+  // page two's own text layer — the number alone, weak — and the OCR
+  // render reads it with context, strong. The merge owes a promotion the
+  // aggregate cannot pay (the occurrence was already counted strong; no
+  // weak slot exists), and the clamp suppresses it: the count must not
+  // break and the strong evidence must not double — one detection, one
+  // strong, exactly what the document holds.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const s1 = 'q BT /F1 12 Tf (PAN see over) Tj ET Q';
+  const s2 = 'q BT /F1 12 Tf (BCDEF2345G) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from(`1 0 obj\n<< /Length ${s1.length} >>\nstream\n${s1}\nendstream\nendobj\n`),
+    Buffer.from(`2 0 obj\n<< /Length ${s2.length} >>\nstream\n${s2}\nendstream\nendobj\n%%EOF\n`),
+  ]);
+  const mixed = file('across-pages.pdf', [bytes], 'application/pdf');
+  const partials = [];
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('', 1, 2, { typedText: 'PAN see over' });
+    opts.onPage('PAN BCDEF2345G', 2, 2, { typedText: 'BCDEF2345G' });
+    return { ok: true, pagesScanned: 2, totalPages: 2 };
+  };
+  const scan = await SR.scanFiles([mixed], {
+    onProgress: (snap) => partials.push({
+      pan: snap.classes.pan || 0,
+      strongPan: snap.strongCounts.pan || 0,
+      total: snap.total,
+      strongTotal: snap.strongTotal,
+    }),
+  });
+  assert.equal(scan.classes.pan, 1, 'one occurrence, counted once');
+  assert.equal(scan.total, 1);
+  assert.equal(scan.strongCounts.pan, 1, 'the extraction\'s strong evidence stands');
+  assert.equal(scan.strongTotal, 1, 'the spurious promotion did not double the strong count');
+  for (const [i, p] of partials.entries()) {
+    assert.ok(p.strongPan <= p.pan, `partial ${i}: strong never exceeds count`);
+    assert.equal(p.strongTotal, p.strongPan, `partial ${i}: strongTotal stays the sum of the strong counts`);
+    assert.equal(p.total, p.pan, `partial ${i}: total stays the sum of the class counts`);
+  }
+});
+
+test('PDF: a sibling weak occurrence still promotes alongside the divergence', async (t) => {
+  // The same divergence, plus a second PAN the extraction read bare
+  // (weak) and the OCR read with context (strong). The clamp has one
+  // weak slot for the class; the promotion that takes it must be the
+  // legitimate one in effect — whatever the emission order, the net
+  // strong count is the truth: PAN A strong (extraction saw it strong,
+  // OCR agrees), PAN B promoted weak-to-strong. Two detections, two
+  // strong — and the legitimate promotion is never lost to the clamp.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const page2 = 'BCDEF2345G ' + 'x '.repeat(20) + 'ABCDE1234F';
+  const s1 = 'q BT /F1 12 Tf (PAN see over) Tj ET Q';
+  const s2 = `q BT /F1 12 Tf (${page2}) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q`;
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from(`1 0 obj\n<< /Length ${s1.length} >>\nstream\n${s1}\nendstream\nendobj\n`),
+    Buffer.from(`2 0 obj\n<< /Length ${s2.length} >>\nstream\n${s2}\nendstream\nendobj\n%%EOF\n`),
+  ]);
+  const mixed = file('across-pages-two.pdf', [bytes], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('', 1, 2, { typedText: 'PAN see over' });
+    opts.onPage('PAN BCDEF2345G ' + 'x '.repeat(20) + 'PAN ABCDE1234F', 2, 2, { typedText: page2 });
+    return { ok: true, pagesScanned: 2, totalPages: 2 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 2, 'two occurrences, each counted once');
+  assert.equal(scan.total, 2);
+  assert.equal(scan.strongCounts.pan, 2, 'A strong as extracted; B promoted by the OCR context');
+  assert.equal(scan.strongTotal, 2, 'the legitimate promotion landed despite the divergence');
+});
+
 
 test('PDF: a letter with a logo on every page scans fully once the host covers it', async (t) => {
   // Six typed pages, each stream drawing a small letterhead logo: files.js

@@ -947,12 +947,19 @@
                 // upgrades the aggregate's strong side only — clamped to
                 // the class's weak slots, so a page re-scan whose
                 // context differs from the extraction-time count can
-                // never push strongCounts past counts — and lands
-                // before the snapshot below publishes, so enforcement
-                // and events see the promoted strength this page, not a
-                // page later or never. Counts and total are untouched
-                // by a promotion: the occurrence was already counted
-                // once. This function only ever adds.
+                // never push strongCounts past counts. The divergence
+                // itself (a keyword on the page before puts the
+                // whole-document scan's context window across a page
+                // boundary the per-page re-scan cannot see) is pinned by
+                // test: extraction strong + re-scan weak + OCR strong
+                // suppresses the promotion, and the occurrence's strong
+                // evidence stands anyway — it was already counted
+                // strong. The promotion lands before the snapshot below
+                // publishes, so enforcement and events see the promoted
+                // strength this page, not a page later or never. Counts
+                // and total are untouched by a promotion: the occurrence
+                // was already counted once. This function only ever
+                // adds.
                 const merged = SR.mergeLayerDetections(
                   SR.scanPIIItems(typeof pageText === 'string' ? pageText : ''),
                   meta && typeof meta.typedText === 'string' ? SR.scanPIIItems(meta.typedText) : null,
