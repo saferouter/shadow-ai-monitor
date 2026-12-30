@@ -12,8 +12,11 @@
   and file sizes. File contents are read only in memory and only up to 5 MB per
   submission (up to 256 files). Images are OCR'd on-device at the moment of
   submission — a Tesseract engine and English language data packaged inside the
-  extension, running in an extension-owned offscreen document — and scanned
-  PDFs are rendered and read in that same document. Both the image/PDF and the
+  extension, running in an extension-owned offscreen document — and PDFs are
+  read in that same document: typed text is extracted on-device, scanned pages
+  are rendered and OCR'd there, and a typed page carrying more than a
+  decoration-sized raster (a pasted scan rather than a letterhead logo) is
+  rendered and OCR'd too. Both the image/PDF and the
   recognized text are discarded after counting. The engine loads nothing from
   the network. Archives and other binaries are measured by size alone.
 

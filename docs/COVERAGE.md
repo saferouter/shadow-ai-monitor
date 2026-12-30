@@ -15,8 +15,8 @@ input hooks), and a one-shot visit report. Only browser-trusted events
 | Submission path | Reported | Enforcement available | Notes |
 |---|---|---|---|
 | Paste: text | yes | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | counts computed on-device; toast on warn/block; only browser-trusted events are inspected; text beyond 1 MiB is scanned for its first 1 MiB and is at least warned, failing closed to block when the policy blocks any identifier class (the cap is not a bypass); editors embedded in origin-less frames (about:blank/srcdoc) are injected via the manifest's origin fallback and attributed to the creator origin (script-populated about:blank frames depend on the Chromium injection window — srcdoc is the verified path) |
-| Paste: file(s) (screenshot, PDF copied from the desktop) | yes (as `upload`) | **upload-wide block** (site/`uploadAction` decision) — synchronous, before content is known; the scan only enriches the report afterward | a clipboard can carry text alongside the file: both are reported as separate events; pasted images are OCR'd on-device and scanned (image-only) PDFs are rendered and OCR'd page by page — pages in order, stopping at two consecutive identifier-free pages, never past five — with each page counted as it streams back; the event is settled within the upload's overall scan budget (~10 s) or at `pagehide`, with unreached files counted unscanned |
-| Drag-and-drop: file(s) | yes (as `drop`) | **upload-wide block** (site/`uploadAction` decision) — a drop cannot be withdrawn once handled; scan only enriches the report | only browser-trusted drops are inspected; dropped images are OCR'd on-device and scanned (image-only) PDFs are rendered and OCR'd page by page under the same stopping rule and streaming as pastes; same scan budget and `pagehide` settlement as pasted files |
+| Paste: file(s) (screenshot, PDF copied from the desktop) | yes (as `upload`) | **upload-wide block** (site/`uploadAction` decision) — synchronous, before content is known; the scan only enriches the report afterward | a clipboard can carry text alongside the file: both are reported as separate events; pasted images are OCR'd on-device and scanned; PDFs are read in layers — typed text is extracted, pages without a text layer are rendered and OCR'd, and a typed page whose raster is more than decoration (a pasted scan, not a logo) is OCR'd too — pages in order, stopping at two consecutive identifier-free OCR pages, with the engine reading at most five pages of one document however deep they sit; each page is counted as it streams back, and raster the host detected but could not inspect keeps the file unscanned with the reason recorded; the event is settled within the upload's overall scan budget (~10 s) or at `pagehide`, with unreached files counted unscanned |
+| Drag-and-drop: file(s) | yes (as `drop`) | **upload-wide block** (site/`uploadAction` decision) — a drop cannot be withdrawn once handled; scan only enriches the report | only browser-trusted drops are inspected; dropped images are OCR'd on-device and scanned; PDFs are read in layers under the same rules as pastes — typed extraction, scanned-page OCR, raster-on-typed-page OCR, a five-page engine budget — with the same streaming, scan budget and `pagehide` settlement as pasted files |
 | Drag-and-drop: text | yes (as `drop`) | per-class **block** (preventDefault) when a governed identifier is detected — content-conditional | a file drag exposes its local path as text/plain — deliberately not scanned (a filename is not submitted text) |
 | File picker (`<input type="file">`) | yes (as `upload`) | upload-wide **stop** when the decision is block; the per-class scan applies block rules to whatever it has found, as soon as it finds it — mid-scan the input is cleared the moment a block-level class appears (per page for a scanned PDF: each page streams through the progress callback while the job is still reading), at the budget/`pagehide` settlement the rule is judged on the counts known then, and a block-level match that only turns up after the report still clears the input and is recorded as a second, final event carrying the deltas (per-class counts and scanned bytes; `unscannedFiles` 0, the first event already claimed the files it could not scan) under the same `submissionId` — recorded as **warned**, never blocked: the submission was not stopped and clearing the input cannot un-send File objects the page already holds (**best-effort**) — sites that upload the moment a file is selected run their own handler first, and while the scan runs the site-level decision is shown immediately and the event is settled by one overall scan budget (~10 s per submission, unreached files counted unscanned; `pagehide` settles the same way) rather than by one OCR pass per image — so the upload-wide stop is the reliable path | inputs in shadow DOM (open or closed, via `chrome.dom.openOrClosedShadowRoot`) are hooked best-effort, including late-attached roots and content added later (click-time discovery plus a throttled idle sweep; disconnected roots are dropped); the input is cleared after the scan, which stops submit-time upload flows; both the `input` and `change` events of a file selection are intercepted (deduplicated), so a site reading files in an `input` handler is governed by the same decision |
 | Page visit | yes (once per load, when policy enables) | none — audit only | carries no identifier counts by contract |
@@ -114,14 +114,26 @@ in-browser gap is hand-typed text, listed in the gaps below.
   throttled idle sweep for late-attached roots and
   `chrome.dom.openOrClosedShadowRoot` (closed roots where that API is
   unavailable, and inputs never attached to the page, are missed).
-- **PDF scanning is best-effort text extraction plus scanned-page OCR.**
-  FlateDecode content-stream text operators are read; pages without a
-  text layer (image-only, or scanned pages in a mixed typed+scanned
-  document) are rendered and OCR'd when the OCR client is available,
-  otherwise counted in `unscannedFiles` rather than claimed as scanned.
-  Encrypted, non-Flate and glyph-ID-only PDFs (no usable ToUnicode
-  mapping) yield no text and are counted unscanned. Large PDFs over
-  the 5 MB scan cap stay size-only and are reported unscanned.
+- **PDF scanning is layered, bounded and partial by design.** Typed text
+  comes from FlateDecode content-stream text operators. Pages without a
+  text layer (image-only, or the scanned pages of a mixed typed+scanned
+  document) are rendered and OCR'd. A typed page is not read as fully
+  covered just because its text layer extracted: its raster is classified
+  from the operator list against the visible page, and only a provably
+  decoration-sized raster — small in drawn area and bitmap size alike,
+  measurable, clipped to the page — lets the text layer stand. A pasted
+  scan on a typed page is OCR'd like any scanned page; raster that cannot
+  be measured fails toward OCR; tiny logos are skipped by classification
+  and counted, never in silence. The engine reads at most five pages of
+  one document — a budget on engine-read pages, not a position cap — and
+  pages past the stopping rule are claimed only when a text layer vouches
+  for them and their raster is decoration or absent. Raster the host
+  detected but could not inspect (budget spent, or the coverage walk
+  stopped at content) is recorded in the skipped reasons and keeps the
+  file in `unscannedFiles` rather than claimed as scanned. Encrypted,
+  non-Flate and glyph-ID-only PDFs (no usable ToUnicode mapping) yield no
+  text and are counted unscanned. Large PDFs over the 5 MB scan cap stay
+  size-only and are reported unscanned.
 - **Office scanning reads text nodes only.** DOCX/XLSX/PPTX parts are
   inflated under a cap and text nodes extracted; macros, charts,
   comments and embedded objects are not scanned, and legacy binary

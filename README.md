@@ -196,12 +196,18 @@ Stated plainly, verified in code (see
   the reliable path, and it is still a browser-side control.
 - **File inspection is bounded and partial by design.** The first 5 MB per
   submission is scanned, PDFs stop at the first two consecutive
-  identifier-free pages (never past five), OCR runs under a pixel budget,
-  and files that cannot be inspected are reported as *unscanned* — never
-  silently treated as clean. A document that was only partly readable (a
-  scanned page when OCR is unavailable or the stopping rule never reached
-  it, an Office part over the decompression cap) is also reported as not
-  fully scanned, with the reason recorded.
+  identifier-free pages, the OCR engine reads at most five pages of one
+  document however deep they sit, OCR runs under a pixel budget, and files
+  that cannot be inspected are reported as *unscanned* — never silently
+  treated as clean. Mixed typed+scanned PDFs are read in layers: typed
+  text is extracted, scanned pages are OCR'd, and a typed page carrying
+  more than a decoration-sized raster is OCR'd too, so a pasted scan is
+  not skipped behind its text layer; raster the host detected but could
+  not inspect keeps the file unscanned with the reason recorded. A
+  document that was only partly readable (a scanned page when OCR is
+  unavailable or the stopping rule never reached it, an Office part over
+  the decompression cap) is also reported as not fully scanned, with the
+  reason recorded.
 - **Detection is statistical, not verification.** A check digit confirms
   the number is self-consistent, not that it was issued; heuristic classes
   (addresses, names) need nearby context keywords.
