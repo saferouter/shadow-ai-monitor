@@ -268,3 +268,53 @@ test('public regex getters cannot leak scanner state', () => {
   assert.equal(SR.REGEX.pan.lastIndex, 0);
   assert.equal(SR.scanPII('PAN ABCDE1234F').counts.pan, 1);
 });
+
+test('detection identity folds per class without erasing distinctions', () => {
+  // Separators and case fold away; digits and letters never do. Leading
+  // zeros, check digits and country prefixes all survive — two different
+  // identifiers of a class cannot fold into one.
+  const key = (t) => SR.detectionIdentity({ class: 'pan', text: t });
+  assert.equal(key('ABCDE1234F'), key('abcde-1234-f'), 'case and separators fold');
+  assert.equal(key('0123456789'), key('0123 4567 89'), 'leading zeros survive');
+  assert.notEqual(key('ABCDE1234F'), key('ABCDE1234E'), 'a changed check digit is another identity');
+  assert.notEqual(key('0012345678'), key('12345678'), 'a shorter value is another identity');
+  // Classes whose separators carry meaning keep them: a personnummer's
+  // century marker distinguishes two different people.
+  const pn = (t) => SR.detectionIdentity({ class: 'personnummer', text: t });
+  assert.equal(pn('811228-9874'), pn('811228-9874'));
+  assert.notEqual(pn('811228-9874'), pn('811228+9874'), 'the century marker is not a separator');
+  assert.notEqual(
+    SR.detectionIdentity({ class: 'pan', text: 'ABCDE1234F' }),
+    SR.detectionIdentity({ class: 'aadhaar', text: 'ABCDE1234F' }),
+    'identity never crosses classes',
+  );
+});
+
+test('deduplication drops only what the typed layer vouches for', () => {
+  const items = (t) => SR.scanPIIItems(t);
+  // A re-read of the typed identifier is absorbed one-to-one; a second
+  // occurrence of the same identifier survives as a new detection.
+  assert.deepEqual(
+    SR.dedupeDetections(items('PAN ABCDE1234F PAN ABCDE1234F'), items('PAN ABCDE1234F')).length,
+    1,
+    'one absorbed, one kept',
+  );
+  // A different identifier of the same class is never removed.
+  assert.deepEqual(
+    SR.dedupeDetections(items('PAN BCDEF2345G'), items('PAN ABCDE1234F')).map((i) => i.text),
+    ['BCDEF2345G'],
+  );
+  // Class counts never decide: the OCR layer found only the raster PAN
+  // while fumbling the typed one — the raster PAN survives.
+  assert.deepEqual(
+    SR.dedupeDetections(items('PAN BCDEF2345G'), items('PAN ABCDE1234F')).map((i) => i.class),
+    ['pan'],
+  );
+  // No typed layer: everything is new.
+  assert.equal(SR.dedupeDetections(items('PAN ABCDE1234F'), null).length, 1);
+  // Strong/weak strength rides along for the aggregate.
+  assert.deepEqual(
+    SR.dedupeDetections(items('acct 1234 5678 9012'), []).map((i) => [i.class, i.strength]),
+    [['bank', 'strong']],
+  );
+});

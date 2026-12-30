@@ -593,6 +593,160 @@ test('PDF: an OCR page counts what it found beyond its typed layer', async (t) =
   assert.equal(scan.classes.pan, 2, 'the raster PAN is new content and counts');
 });
 
+test('PDF: a raster PAN survives when the OCR fumbles the typed PAN (no class subtraction)', async (t) => {
+  // The case class-count subtraction erased: typed layer holds PAN A, the
+  // render's raster holds PAN B, and the OCR reads only PAN B. Typed
+  // counts 1, OCR counts 1 — subtracting per class produced zero and the
+  // scanned identifier was lost. Deduplicating by identity keeps it: the
+  // two PANs are different identifiers, so nothing is absorbed.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('stamp.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    // The OCR render sees the typed PAN but fails to recognise it; the
+    // raster's PAN B comes through clean.
+    opts.onPage('PAN BCDEF2345G', 1, 1, { typedText: 'PAN ABCDE1234F' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 2, 'both PANs are represented — nothing was subtracted away');
+  assert.equal(scan.total, 2);
+  assert.equal(scan.strongTotal, 2);
+});
+
+test('PDF: two same-class identifiers across layers each count', async (t) => {
+  // Typed PAN A and raster PAN B are two people, not one number seen
+  // twice: distinct identifiers of one class are never removed.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('stamp.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN BCDEF2345G', 1, 1, { typedText: 'PAN ABCDE1234F' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 2, 'distinct same-class identifiers both count');
+});
+
+test('PDF: a repeated identifier is absorbed once per occurrence, not once ever', async (t) => {
+  // The typed layer holds PAN A once; the OCR render shows PAN A twice
+  // (typed text plus the same PAN in the raster). One rendering is the
+  // typed layer's, absorbed; the second is a genuinely new occurrence.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('stamp.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN ABCDE1234F PAN ABCDE1234F', 1, 1, { typedText: 'PAN ABCDE1234F' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 2, 'the typed occurrence plus the raster occurrence');
+});
+
+test('PDF: OCR finds an identifier the text extraction missed', async (t) => {
+  // The typed layer holds only an invoice reference; the raster holds the
+  // PAN. Extraction saw nothing sensitive; the OCR page must count it.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (invoice 2026-12-30 ref 4471) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('stamp.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN BCDEF2345G', 1, 1, { typedText: 'invoice 2026-12-30 ref 4471' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 1, 'the OCR-only identifier counts');
+  assert.equal(scan.total, 1);
+});
+
+test('PDF: extraction finds an identifier the OCR missed', async (t) => {
+  // The raster rendered as noise, but the typed layer's PAN rides along
+  // in the page marker. It was already counted from extraction; the OCR
+  // page must not lose it — nor add it a second time.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const combined = 'q BT /F1 12 Tf (PAN ABCDE1234F) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q';
+  const mixed = file('stamp.pdf', [Buffer.concat([
+    Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${combined.length} >>\nstream\n${combined}\nendstream\nendobj\n%%EOF\n`),
+  ])], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    // OCR read the page as blur; the typed text is what it re-read.
+    opts.onPage('.', 1, 1, { typedText: 'PAN ABCDE1234F' });
+    return { ok: true, pagesScanned: 1, totalPages: 1 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 1, 'the typed PAN counted once, from extraction');
+  assert.equal(scan.total, 1);
+});
+
+test('PDF: repeated and distinct identifiers across pages count per page', async (t) => {
+  // Page 1 typed PAN A (OCR re-reads it, counts once). Page 2 typed PAN A
+  // again plus raster PAN B. A appears on two pages — two occurrences;
+  // B appears once.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const page = (text) => `q BT /F1 12 Tf (${text}) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q`;
+  const s1 = page('PAN ABCDE1234F');
+  const s2 = page('PAN ABCDE1234F');
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from(`1 0 obj\n<< /Length ${s1.length} >>\nstream\n${s1}\nendstream\nendobj\n`),
+    Buffer.from(`2 0 obj\n<< /Length ${s2.length} >>\nstream\n${s2}\nendstream\nendobj\n%%EOF\n`),
+  ]);
+  const mixed = file('twice.pdf', [bytes], 'application/pdf');
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN ABCDE1234F', 1, 2, { typedText: 'PAN ABCDE1234F' });
+    opts.onPage('PAN ABCDE1234F PAN BCDEF2345G', 2, 2, { typedText: 'PAN ABCDE1234F' });
+    return { ok: true, pagesScanned: 2, totalPages: 2 };
+  };
+  const scan = await SR.scanFiles([mixed]);
+  assert.equal(scan.classes.pan, 3, 'A on page one, A on page two, B in page two\'s raster');
+  assert.equal(scan.total, 3);
+  assert.equal(scan.strongTotal, 3);
+  assert.equal(scan.strongCounts.pan, 3, 'strong counts stay consistent with totals');
+});
+
+test('PDF: page-streaming dedupe keeps strong/total arithmetic consistent', async (t) => {
+  // Mixed strengths across pages: every page's dedupe keeps counts and
+  // strongCounts in lockstep — strongTotal is always the sum of
+  // strongCounts and total the sum of counts, also mid-stream in the
+  // partial snapshots.
+  t.after(() => { delete SR.ocrRecognizeScannedPdf; });
+  const page = (text) => `q BT /F1 12 Tf (${text}) Tj ET Q q 612 0 0 792 0 0 cm /Im0 Do Q`;
+  const s = page('statement');
+  const bytes = Buffer.concat([
+    Buffer.from('%PDF-1.4\n'),
+    Buffer.from(`1 0 obj\n<< /Length ${s.length} >>\nstream\n${s}\nendstream\nendobj\n`),
+    Buffer.from(`2 0 obj\n<< /Length ${s.length} >>\nstream\n${s}\nendstream\nendobj\n%%EOF\n`),
+  ]);
+  const mixed = file('stmt.pdf', [bytes], 'application/pdf');
+  const partials = [];
+  SR.ocrRecognizeScannedPdf = async (f, opts) => {
+    opts.onPage('PAN ABCDE1234F acct 1234 5678 9012', 1, 2, { typedText: 'statement' });
+    opts.onPage('PAN ABCDE1234F card 4111 1111 1111 1111', 2, 2, { typedText: 'statement' });
+    return { ok: true, pagesScanned: 2, totalPages: 2 };
+  };
+  const scan = await SR.scanFiles([mixed], { onProgress: (snapshot) => partials.push({ ...snapshot.classes, total: snapshot.total, strongTotal: snapshot.strongTotal }) });
+  for (const [i, p] of partials.entries()) {
+    assert.equal(p.strongTotal <= p.total, true, `partial ${i}: strong never exceeds total`);
+  }
+  const sums = Object.values(scan.classes).reduce((a, b) => a + b, 0);
+  assert.equal(scan.total, sums, 'total is the sum of the class counts');
+  const strongSums = Object.values(scan.strongCounts).reduce((a, b) => a + b, 0);
+  assert.equal(scan.strongTotal, strongSums, 'strongTotal is the sum of the strongCounts');
+  // The second page re-read the first page's PAN? No — separate pages,
+  // each occurrence counts: pan 2, bank 1, creditcard 1.
+  assert.equal(scan.classes.pan, 2);
+  assert.equal(scan.classes.bank, 1);
+  assert.equal(scan.classes.creditcard, 1);
+});
+
+
 test('PDF: a letter with a logo on every page scans fully once the host covers it', async (t) => {
   // Six typed pages, each stream drawing a small letterhead logo: files.js
   // starts the OCR job because streams draw raster, and the host's page

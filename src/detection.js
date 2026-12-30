@@ -438,6 +438,76 @@
     return { counts, total, strongCounts, strongTotal };
   };
 
+  // ── Detection identity (mixed-PDF OCR deduplication) ───────────────────
+  //
+  // A mixed page's OCR render re-reads the typed text around its raster,
+  // and the typed part was already counted from the stream extraction.
+  // Collapsing the two layers by class counts cannot work: an OCR re-read
+  // of the typed PAN and a NEW PAN found only in the raster are the same
+  // class with the same count, and per-class subtraction erased the real
+  // raster detection whenever the OCR fumbled the typed one. Aggregation
+  // therefore works on identifier identity: a detection is dropped only
+  // when the same underlying identifier was already counted from the
+  // typed layer, matched one-to-one.
+  //
+  // Identity folds are per class, deliberately conservative: letters
+  // upper-case, separators and non-alphanumerics dropped — which keeps
+  // leading zeros, check digits, country prefixes and every digit of the
+  // value intact, so two different identifiers of a class can never fold
+  // into one. The only exceptions are classes where a separator itself
+  // carries meaning: a Swedish personnummer's `+`/`-` century marker and
+  // a Finnish hetu's century marker distinguish different people, so
+  // those fold whitespace only and keep every punctuation mark. Folded
+  // values exist in memory for the length of one page's aggregation;
+  // they are never logged, sent anywhere, or retained.
+  const IDENTITY_FOLD_PUNCT = new Set(['personnummer', 'hetu']);
+  function identityKey(item) {
+    const value = String(item.text || '').toUpperCase();
+    const folded = IDENTITY_FOLD_PUNCT.has(item.class)
+      ? value.replace(/\s+/g, '')
+      : value.replace(/[^0-9A-Z]/g, '');
+    return `${item.class}:${folded}`;
+  }
+  SR.detectionIdentity = identityKey;
+
+  // Detections of one layer, reduced to what aggregation needs: the
+  // monitor class name, the matched value, its span and its strength.
+  // Internal to the scanning pipeline — a detection's text lives only as
+  // long as the aggregation that consumes it.
+  SR.scanPIIItems = function (text) {
+    return (SR.detect(typeof text === 'string' ? text : '', { classes: scopeClasses() })).map((item) => ({
+      class: monitorClass(item.class),
+      text: item.text,
+      start: item.start,
+      end: item.end,
+      strength: item.strength === 'strong' ? 'strong' : 'weak',
+    }));
+  };
+
+  // Drop from `items` every detection whose identity the typed layer
+  // already holds, one-to-one: the first occurrence is absorbed, a second
+  // occurrence of the same identifier survives (two renderings of one
+  // PAN on a page are two detections). Every detection the typed layer
+  // cannot vouch for — a different value, a different class, or one the
+  // OCR found where the extraction read nothing — is kept whole. Counts
+  // are never reduced by this function; it only decides which detections
+  // are new.
+  SR.dedupeDetections = function (items, typedItems) {
+    const absorbed = new Map();
+    for (const item of Array.isArray(typedItems) ? typedItems : []) {
+      const key = identityKey(item);
+      absorbed.set(key, (absorbed.get(key) || 0) + 1);
+    }
+    const kept = [];
+    for (const item of Array.isArray(items) ? items : []) {
+      const key = identityKey(item);
+      const pending = absorbed.get(key) || 0;
+      if (pending > 0) absorbed.set(key, pending - 1);
+      else kept.push(item);
+    }
+    return kept;
+  };
+
   // ── Persistence wiring ─────────────────────────────────────────────────
   //
   // In the browser (content scripts, offscreen document, options page),

@@ -930,39 +930,27 @@
                 // the same text (mergeCounts' max would drop repeats).
                 // One exception: a page whose typed text rides along in
                 // its OCR render. That typed part was already counted
-                // from extraction, so only what the OCR found beyond it
-                // is new — per class, never below zero. Subtraction can
-                // only shrink an inflated count, and the typed layer and
-                // the extraction read the same underlying text.
-                const found = SR.scanPII(typeof pageText === 'string' ? pageText : '');
-                const typedText = meta && typeof meta.typedText === 'string' ? meta.typedText : '';
-                let counts = found.counts;
-                let strongCounts = found.strongCounts;
-                let total = found.total || 0;
-                let strongTotal = found.strongTotal || 0;
-                if (typedText) {
-                  const typedFound = SR.scanPII(typedText);
-                  counts = {};
-                  for (const [klass, count] of Object.entries(found.counts || {})) {
-                    const extra = count - ((typedFound.counts && typedFound.counts[klass]) || 0);
-                    if (extra > 0) counts[klass] = extra;
+                // from extraction, so detections are deduplicated by
+                // identifier identity, one-to-one: an OCR re-read of the
+                // typed PAN adds nothing, while every detection the
+                // typed layer cannot vouch for — a different PAN the
+                // raster holds, even one the OCR reads while fumbling
+                // the typed value — is kept and counted. Class-count
+                // subtraction would have erased it (a PAN lost to a
+                // fumbled PAN of the same class); identity never does,
+                // and this function only ever adds.
+                const kept = SR.dedupeDetections(
+                  SR.scanPIIItems(typeof pageText === 'string' ? pageText : ''),
+                  meta && typeof meta.typedText === 'string' ? SR.scanPIIItems(meta.typedText) : null,
+                );
+                for (const item of kept) {
+                  result.counts[item.class] = (result.counts[item.class] || 0) + 1;
+                  result.total += 1;
+                  if (item.strength === 'strong') {
+                    result.strongCounts[item.class] = (result.strongCounts[item.class] || 0) + 1;
+                    result.strongTotal += 1;
                   }
-                  strongCounts = {};
-                  for (const [klass, count] of Object.entries(found.strongCounts || {})) {
-                    const extra = count - ((typedFound.strongCounts && typedFound.strongCounts[klass]) || 0);
-                    if (extra > 0) strongCounts[klass] = extra;
-                  }
-                  total = Object.values(counts).reduce((a, b) => a + b, 0);
-                  strongTotal = Object.values(strongCounts).reduce((a, b) => a + b, 0);
                 }
-                for (const [klass, count] of Object.entries(counts || {})) {
-                  result.counts[klass] = (result.counts[klass] || 0) + count;
-                }
-                result.total += total;
-                for (const [klass, count] of Object.entries(strongCounts || {})) {
-                  result.strongCounts[klass] = (result.strongCounts[klass] || 0) + count;
-                }
-                result.strongTotal += strongTotal;
                 // Coverage grows with each page actually read, so a
                 // partial snapshot reports the fraction read so far —
                 // not the whole file, not zero.
