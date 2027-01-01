@@ -12,7 +12,7 @@
     "test:e2e": "node --test test/e2e/extension.e2e.mjs test/e2e/collector.e2e.mjs"
   },
   "devDependencies": {
-    "@saferouter/pii-recognizers": "git+https://github.com/saferouter/pii-recognizers.git#c392f5c1328c01b6284efa30aa912ced4c6c2e05",
+    "@saferouter/pii-recognizers": "git+https://github.com/saferouter/pii-recognizers.git#7e35b01e7de7a7bb75681ff7eeaf1d0a888900e2",
     "playwright": "^1.66.1"
   }
 }

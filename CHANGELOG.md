@@ -2,7 +2,7 @@
 
 Format roughly follows Keep a Changelog; dates are the commit dates.
 
-## 0.8.0 — Unreleased
+## 0.8.0 — 2027-01-02
 
 ### Fixed
 
@@ -168,6 +168,10 @@ Format roughly follows Keep a Changelog; dates are the commit dates.
   Indian mobile claims, so a US phone scope no longer splits an account
   run. Regression tests cover the cases through the Monitor's adapter;
   the bundle checksum was recomputed for the new pin.
+- **Recognizer dependency refreshed to the `v0.5.0` release
+  (`7e35b01e7de7a7bb75681ff7eeaf1d0a888900e2`)** — test and evaluation
+  material only; the engine bundle is unchanged from the previous pin,
+  so the checksum asserted below still applies.
 
 ### Fixed
 
